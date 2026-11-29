@@ -93,10 +93,18 @@ impl SessionMeta {
 
     /// `dir` is the project's folder of journals ([`super::location`]).
     pub fn path(dir: &Path, id: &SessionId) -> PathBuf {
+        // Invariant: callers validate `SessionId::is_valid` before joining into paths.
+        assert!(
+            SessionId::is_valid(id.as_str()),
+            "invalid session id: {id}"
+        );
         dir.join(format!("{id}.meta.json"))
     }
 
     pub fn load(dir: &Path, id: &SessionId) -> Option<SessionMeta> {
+        if !SessionId::is_valid(id.as_str()) {
+            return None;
+        }
         let text = std::fs::read_to_string(SessionMeta::path(dir, id)).ok()?;
         serde_json::from_str(&text).ok()
     }
@@ -104,6 +112,12 @@ impl SessionMeta {
     /// Written aside and renamed: a half-written index read by the panel is
     /// worse than an index that is one turn behind.
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        if !SessionId::is_valid(self.id.as_str()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("invalid session id: {}", self.id),
+            ));
+        }
         std::fs::create_dir_all(dir)?;
         let target = SessionMeta::path(dir, &self.id);
         let temp = dir.join(format!("{}.meta.json.tmp", self.id));

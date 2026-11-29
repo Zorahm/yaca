@@ -85,6 +85,12 @@ pub struct MessageLog {
 impl MessageLog {
     /// `dir` is the project's folder of journals ([`super::location`]).
     pub fn open(dir: &Path, id: &SessionId) -> std::io::Result<Self> {
+        if !SessionId::is_valid(id.as_str()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("invalid session id: {id}"),
+            ));
+        }
         std::fs::create_dir_all(dir)?;
         let file = OpenOptions::new()
             .create(true)
@@ -96,6 +102,11 @@ impl MessageLog {
     }
 
     pub fn path(dir: &Path, id: &SessionId) -> PathBuf {
+        // Invariant: callers validate `SessionId::is_valid` before joining into paths.
+        assert!(
+            SessionId::is_valid(id.as_str()),
+            "invalid session id: {id}"
+        );
         dir.join(format!("{id}.messages.jsonl"))
     }
 

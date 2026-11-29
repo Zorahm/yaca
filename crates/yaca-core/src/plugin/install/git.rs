@@ -49,12 +49,49 @@ fn run(dir: &Path, args: &[&str]) -> std::io::Result<Output> {
 /// one commit of history. `None` means the default branch. Returns the
 /// commit's sha.
 pub(super) fn fetch(url: &str, revision: Option<&str>, dir: &Path) -> Result<String, String> {
+    let url_trimmed = url.trim();
+    if url_trimmed.is_empty() || url_trimmed.starts_with('-') {
+        return Err("invalid git repository URL".into());
+    }
+    let url_lower = url_trimmed.to_ascii_lowercase();
+    if url_lower.starts_with("ext::") || url_lower.starts_with("fd::") {
+        return Err("unsupported git remote-helper protocol".into());
+    }
+    let what = revision.unwrap_or("HEAD").trim();
+    if what.is_empty() || what.starts_with('-') {
+        return Err("invalid git revision".into());
+    }
+
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     git(dir, &["init", "--quiet"])?;
     // A sha is fetched by itself; servers that allow it (GitHub does) give
     // exactly that commit, and the shallow depth keeps it one commit.
-    let what = revision.unwrap_or("HEAD");
-    git(dir, &["fetch", "--quiet", "--depth", "1", url, what])?;
+    // Restrict remote protocols to standard transports and separate positional args
+    // with `--` so URLs/revisions cannot inject git options or ext:: helpers.
+    git(
+        dir,
+        &[
+            "-c",
+            "protocol.allow=never",
+            "-c",
+            "protocol.https.allow=always",
+            "-c",
+            "protocol.http.allow=always",
+            "-c",
+            "protocol.ssh.allow=always",
+            "-c",
+            "protocol.git.allow=always",
+            "-c",
+            "protocol.file.allow=always",
+            "fetch",
+            "--quiet",
+            "--depth",
+            "1",
+            "--",
+            url_trimmed,
+            what,
+        ],
+    )?;
     git(dir, &["checkout", "--quiet", "--detach", "FETCH_HEAD"])?;
     git(dir, &["rev-parse", "HEAD"])
 }
@@ -119,6 +156,38 @@ fn clear_read_only(dir: &Path) {
             if meta.is_dir() {
                 clear_read_only(&path);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::TempDir;
+
+    #[test]
+    fn fetch_rejects_option_injection_and_remote_helper_urls() {
+        let dir = TempDir::new();
+        let target = dir.path().join("clone");
+
+        for bad_url in [
+            "",
+            "   ",
+            "--upload-pack=echo",
+            " -oProxyCommand=evil",
+            "ext::sh -c id",
+            "EXT::sh -c id",
+            "fd::12",
+        ] {
+            let err = fetch(bad_url, None, &target).unwrap_err();
+            assert!(!err.is_empty(), "expected error for {bad_url:?}");
+            assert!(!target.exists(), "must not create dir for {bad_url:?}");
+        }
+
+        for bad_rev in ["", "   ", "--upload-pack=echo", "-n"] {
+            let err = fetch("https://example.com/repo.git", Some(bad_rev), &target).unwrap_err();
+            assert!(!err.is_empty(), "expected error for rev {bad_rev:?}");
+            assert!(!target.exists(), "must not create dir for rev {bad_rev:?}");
         }
     }
 }

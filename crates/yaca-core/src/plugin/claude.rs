@@ -109,6 +109,9 @@ fn read_manifest(root: &Path) -> Result<Option<serde_json::Map<String, Value>>, 
 /// What a component's name may be prefixed with: it is typed after a slash.
 pub fn is_namespace(name: &str) -> bool {
     (1..=64).contains(&name.len())
+        && !name.starts_with('.')
+        && !name.ends_with('.')
+        && !name.contains("..")
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
@@ -181,8 +184,9 @@ fn commands(root: &Path, namespace: &str, files: &[PathBuf]) -> Vec<SlashCommand
     let mut out: Vec<SlashCommand> = files
         .iter()
         .filter_map(|file| {
+            let safe_file = contained(root, file)?;
             let stem = file.file_stem()?.to_str()?;
-            let text = std::fs::read_to_string(file).ok()?;
+            let text = std::fs::read_to_string(&safe_file).ok()?;
             let mut command = crate::slash::parse(format!("{namespace}:{stem}"), &text);
             command.body = substitute(&command.body, &root_text);
             crate::slash::is_command_name(&command.name).then_some(command)

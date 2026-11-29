@@ -125,6 +125,10 @@ async fn log_in(servers: &Mcp, name: &str) {
 }
 
 fn open_browser(url: &str) {
+    if yaca_core::mcp::oauth::validate_endpoint_url(url).is_err() {
+        eprintln!("refused to open non-HTTP(S) login address");
+        return;
+    }
     let spawned = if cfg!(windows) {
         // Not `cmd /C start`: cmd would cut the address at its first `&`.
         std::process::Command::new("rundll32")

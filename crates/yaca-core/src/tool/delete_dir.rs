@@ -178,12 +178,20 @@ fn refusal(ws: &Workspace, abs: &Path) -> Option<ToolError> {
         ));
     }
     let name = abs.file_name()?;
-    KEPT.iter().any(|kept| name == OsStr::new(kept)).then(|| {
+    is_kept(name).then(|| {
         ToolError::rejected(format!(
             "{} — snapshots do not store it, and rollback will not restore it",
             ws.display(abs)
         ))
     })
+}
+
+fn is_kept(name: &OsStr) -> bool {
+    let folded = name
+        .to_string_lossy()
+        .trim_end_matches(['.', ' '])
+        .to_ascii_lowercase();
+    KEPT.iter().any(|kept| folded == *kept)
 }
 
 /// A real directory, not a link to one.
@@ -220,7 +228,7 @@ fn survey(dir: &Path, cap: Option<u32>) -> std::io::Result<Contents> {
         for entry in std::fs::read_dir(&current)? {
             let entry = entry?;
             let name = entry.file_name();
-            if KEPT.iter().any(|kept| name == OsStr::new(kept)) {
+            if is_kept(&name) {
                 contents.kept = Some(entry.path());
                 return Ok(contents);
             }
@@ -452,5 +460,29 @@ mod guard_tests {
             .unwrap();
         assert_eq!(need.invariant, None);
         assert_eq!(need.unsaved, None);
+    }
+
+    #[test]
+    fn folded_git_and_yaca_names_are_refused_and_found_by_survey() {
+        let dir = TempDir::new();
+        let ws = Workspace::open(dir.path()).unwrap();
+        for variant in [".GIT", ".YACA", ".git.", ".yaca "] {
+            assert!(
+                refusal(&ws, &ws.root().join(variant)).is_some(),
+                "refusal should reject {variant:?}"
+            );
+        }
+
+        for (idx, variant) in [".GIT", ".YACA", ".git.", ".yaca "].iter().enumerate() {
+            let parent = dir.mkdir(&format!("case_{idx}"));
+            let child = parent.join(variant);
+            if std::fs::create_dir_all(&child).is_ok() {
+                let contents = survey(&parent, None).unwrap();
+                assert!(
+                    contents.kept.is_some(),
+                    "survey should detect {variant:?} as kept"
+                );
+            }
+        }
     }
 }

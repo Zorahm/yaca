@@ -291,9 +291,86 @@ impl Workspace {
                 None => break,
             }
         }
+        self.check_symlinks(&normalized, raw)?;
         // Returned in the form the roots are stored in, so an absolute path
         // typed by the model is the same key as the one `canonicalize` gives.
         Ok(roots::in_root_form(&normalized, &self.root))
+    }
+
+    /// Walks from the matched workspace root down to `path`, resolving any
+    /// symlinks (including dangling ones) up to 16 hops and verifying every
+    /// target stays inside the workspace.
+    fn check_symlinks(&self, path: &Path, raw: &str) -> Result<(), ToolError> {
+        let mut hops_left = 16usize;
+        let mut active = std::collections::HashSet::new();
+        self.walk_symlinks(path, raw, &mut hops_left, &mut active)
+    }
+
+    fn walk_symlinks(
+        &self,
+        path: &Path,
+        raw: &str,
+        hops_left: &mut usize,
+        active: &mut std::collections::HashSet<PathBuf>,
+    ) -> Result<(), ToolError> {
+        let form = roots::in_root_form(path, &self.root);
+        let Some(base) = self.base_for(&form) else {
+            return Err(ToolError::rejected(format!(
+                "path outside the project: {raw} → {}",
+                path.display()
+            )));
+        };
+        let Ok(rel) = form.strip_prefix(base) else {
+            return Ok(());
+        };
+        let mut cur = base.to_path_buf();
+        for comp in rel.components() {
+            cur.push(comp);
+            let Ok(meta) = std::fs::symlink_metadata(&cur) else {
+                break;
+            };
+            if meta.file_type().is_symlink() {
+                if *hops_left == 0 {
+                    return Err(ToolError::rejected(format!(
+                        "too many symlink hops: {raw}"
+                    )));
+                }
+                if !active.insert(cur.clone()) {
+                    return Err(ToolError::rejected(format!("symlink loop: {raw}")));
+                }
+                *hops_left -= 1;
+                let target = std::fs::read_link(&cur).map_err(|e| {
+                    ToolError::rejected(format!("cannot read symlink {raw}: {e}"))
+                })?;
+                let next = if target.is_absolute() {
+                    normalize(&target)
+                } else {
+                    let parent = cur.parent().unwrap_or(base);
+                    normalize(&parent.join(target))
+                };
+                let checked = (|| {
+                    self.ensure_inside(&next, raw)?;
+                    self.walk_symlinks(&next, raw, hops_left, active)
+                })();
+                active.remove(&cur);
+                checked?;
+                cur = roots::in_root_form(&next, &self.root);
+            }
+        }
+        Ok(())
+    }
+
+    fn base_for(&self, form: &Path) -> Option<&Path> {
+        if form.starts_with(&self.root) {
+            return Some(&self.root);
+        }
+        if let Some(extra) = self.extra.iter().find(|root| form.starts_with(root)) {
+            return Some(extra.as_path());
+        }
+        if self.is_isolated() && form.starts_with(self.own_dir()) {
+            return Some(&self.home);
+        }
+        None
     }
 
     fn join(&self, raw: &str) -> PathBuf {
@@ -673,5 +750,42 @@ mod tests {
         return std::os::unix::fs::symlink(target, link);
         #[cfg(windows)]
         return std::os::windows::fs::symlink_file(target, link);
+    }
+
+    #[test]
+    fn dangling_symlink_pointing_outside_is_refused_by_resolve_new() {
+        let dir = TempDir::new();
+        let outside = TempDir::new();
+        let ws = Workspace::open(dir.path()).unwrap();
+
+        let link = dir.path().join("dangling.txt");
+        let missing_target = outside.path().join("does_not_exist.txt");
+        if make_file_link(&missing_target, &link).is_err() {
+            eprintln!("skipped: the host cannot create symbolic links");
+            return;
+        }
+
+        let err = ws.resolve_new("dangling.txt").unwrap_err();
+        assert!(matches!(err, ToolError::Rejected(_)), "got {err:?}");
+
+        let err_nested = ws.resolve_new("dangling.txt/sub.txt").unwrap_err();
+        assert!(
+            matches!(err_nested, ToolError::Rejected(_)),
+            "got {err_nested:?}"
+        );
+    }
+
+    #[test]
+    fn symlink_loop_is_refused_by_resolve_new() {
+        let dir = TempDir::new();
+        let ws = Workspace::open(dir.path()).unwrap();
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        if make_file_link(&b, &a).is_err() || make_file_link(&a, &b).is_err() {
+            eprintln!("skipped: the host cannot create symbolic links");
+            return;
+        }
+        let err = ws.resolve_new("a").unwrap_err();
+        assert!(matches!(err, ToolError::Rejected(_)), "got {err:?}");
     }
 }

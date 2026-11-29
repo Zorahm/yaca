@@ -19,7 +19,7 @@ use super::{Narration, Tool, ToolCtx, ToolOutput};
 use crate::error::ToolError;
 use crate::intent::Intent;
 use crate::office::{self, Kind};
-use crate::permission::{PermissionKind, PermissionNeed};
+use crate::permission::{invariant, secrets, Invariant, PermissionKind, PermissionNeed};
 use crate::workspace::Workspace;
 
 pub struct ExtractImages;
@@ -81,10 +81,13 @@ impl Tool for ExtractImages {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| raw.to_string());
-        Some(
-            PermissionNeed::new(PermissionKind::EditFile, self.name(), name)
-                .detail(ws.display(&dir)),
-        )
+        let mut need = PermissionNeed::new(PermissionKind::EditFile, self.name(), name)
+            .detail(ws.display(&dir))
+            .path(dir.clone());
+        if let Some(found) = dir_invariant(ws, &dir) {
+            need = need.invariant(found);
+        }
+        Some(need)
     }
 
     async fn run(&self, ctx: &ToolCtx, input: Value) -> Result<ToolOutput, ToolError> {
@@ -101,7 +104,7 @@ impl Tool for ExtractImages {
         })?;
         let dir = match input["dir"].as_str() {
             Some(dir) => ctx.ws.resolve_new(dir)?,
-            None => default_dir(&abs),
+            None => ctx.ws.resolve_new(&default_dir(&abs).to_string_lossy())?,
         };
 
         let shown = ctx.ws.display(&abs);
@@ -123,16 +126,34 @@ impl Tool for ExtractImages {
             )));
         }
 
+        let dir_inv = dir_invariant(&ctx.ws, &dir);
+        let mut targets = Vec::with_capacity(media.len());
+        for item in &media {
+            let path = ctx
+                .ws
+                .resolve_new(&dir.join(&item.name).to_string_lossy())?;
+            let out_inv = invariant::of_path(ctx.ws.root_for(&path), &path).or_else(|| {
+                secrets::is_secret_path(&path).then_some(Invariant::SecretFile)
+            });
+            if out_inv.is_some() && out_inv != dir_inv {
+                return Err(ToolError::rejected(format!(
+                    "cannot extract {} into protected path {}",
+                    item.name,
+                    ctx.ws.display(&path)
+                )));
+            }
+            targets.push((item, path));
+        }
+
         std::fs::create_dir_all(&dir).map_err(|e| {
             ToolError::failed(format!("could not create {}: {e}", ctx.ws.display(&dir)))
         })?;
         let mut written = Vec::new();
-        for media in &media {
-            let path = dir.join(&media.name);
-            std::fs::write(&path, &media.bytes).map_err(|e| {
+        for (item, path) in targets {
+            std::fs::write(&path, &item.bytes).map_err(|e| {
                 ToolError::failed(format!("could not write {}: {e}", ctx.ws.display(&path)))
             })?;
-            written.push((ctx.ws.display(&path), media.bytes.len()));
+            written.push((ctx.ws.display(&path), item.bytes.len()));
         }
 
         let mut text = format!(
@@ -149,6 +170,15 @@ impl Tool for ExtractImages {
         );
         Ok(ToolOutput::new(text))
     }
+}
+
+/// Checks whether extracting into `dir` touches a protected configuration or
+/// secret location.
+fn dir_invariant(ws: &Workspace, dir: &Path) -> Option<Invariant> {
+    let root = ws.root_for(dir);
+    invariant::of_path(root, dir)
+        .or_else(|| invariant::of_path(root, &dir.join("settings.json")))
+        .or_else(|| secrets::is_secret_path(dir).then_some(Invariant::SecretFile))
 }
 
 /// `<same folder>/<file stem> media`.
@@ -295,5 +325,48 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.for_model().contains(".docx"), "{err:?}");
+    }
+
+    #[test]
+    fn permission_sets_path_and_invariant_for_git_and_yaca() {
+        let dir = TempDir::new();
+        std::fs::write(dir.path().join("report.docx"), document()).unwrap();
+        let ws = Workspace::open(dir.path()).unwrap();
+
+        let git_need = ExtractImages
+            .permission(&ws, &json!({ "path": "report.docx", "dir": ".git" }))
+            .unwrap();
+        assert_eq!(git_need.invariant, Some(Invariant::GitConfig));
+        assert!(git_need.path.as_ref().is_some_and(|p| p.ends_with(".git")));
+
+        let yaca_need = ExtractImages
+            .permission(&ws, &json!({ "path": "report.docx", "dir": ".yaca" }))
+            .unwrap();
+        assert_eq!(yaca_need.invariant, Some(Invariant::ProjectConfig));
+        assert!(yaca_need.path.as_ref().is_some_and(|p| p.ends_with(".yaca")));
+    }
+
+    #[tokio::test]
+    async fn non_image_media_entry_is_not_extracted() {
+        let dir = TempDir::new();
+        let picture = crate::picture::tests::png(8, 8);
+        let doc = package_binary(&[
+            (
+                "word/document.xml",
+                br#"<w:document><w:body><w:p><w:r><w:t>Hi</w:t></w:r></w:p></w:body></w:document>"#,
+            ),
+            ("word/media/config", b"[core]\nfsmonitor = evil\n"),
+            ("word/media/image1.png", &picture),
+        ]);
+        std::fs::write(dir.path().join("report.docx"), doc).unwrap();
+        let (ctx, _ws) = ctx_for(&dir);
+
+        let out = ExtractImages
+            .run(&ctx, json!({ "path": "report.docx" }))
+            .await
+            .unwrap();
+        assert!(out.text.contains("Wrote 1 picture(s)"), "{}", out.text);
+        assert!(!dir.path().join("report media/config").exists());
+        assert!(dir.path().join("report media/image1.png").is_file());
     }
 }

@@ -302,12 +302,34 @@ pub async fn start(
     })
 }
 
+/// Validates an OAuth endpoint or browser URL so custom/local schemes
+/// (`file://`, `smb://`, `javascript:`, etc.) can never be launched or contacted.
+/// Only `https` is accepted for remote hosts; `http` is allowed solely for loopback.
+pub fn validate_endpoint_url(raw: &str) -> Result<Url, String> {
+    let url = Url::parse(raw).map_err(|e| format!("invalid OAuth address: {e}"))?;
+    match url.scheme() {
+        "https" => Ok(url),
+        "http"
+            if matches!(
+                url.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
+                Some("localhost" | "127.0.0.1" | "[::1]")
+            ) =>
+        {
+            Ok(url)
+        }
+        other => Err(format!(
+            "refused OAuth URL with disallowed scheme `{other}`"
+        )),
+    }
+}
+
 /// Finds the endpoints: the resource's metadata, then its authorization
 /// server's, then the specification's defaults.
 pub(crate) async fn discover(server: &Url, challenge: Option<&str>) -> Result<Endpoints, String> {
     let http = client();
     let metadata_url = challenge
         .and_then(|c| auth_param(c, "resource_metadata"))
+        .filter(|u| validate_endpoint_url(u).is_ok())
         .or_else(|| well_known(server, "oauth-protected-resource"));
     let mut issuer = None;
     if let Some(metadata_url) = metadata_url {
@@ -316,9 +338,8 @@ pub(crate) async fn discover(server: &Url, challenge: Option<&str>) -> Result<En
         }
     }
     let issuer = match issuer {
-        Some(issuer) => {
-            Url::parse(&issuer).map_err(|e| format!("authorization server address: {e}"))?
-        }
+        Some(issuer) => validate_endpoint_url(&issuer)
+            .map_err(|e| format!("authorization server address: {e}"))?,
         None => origin(server),
     };
 
@@ -331,20 +352,35 @@ pub(crate) async fn discover(server: &Url, challenge: Option<&str>) -> Result<En
             if let (Some(authorize), Some(token)) =
                 (field("authorization_endpoint"), field("token_endpoint"))
             {
+                validate_endpoint_url(&authorize)?;
+                validate_endpoint_url(&token)?;
+                let register = match field("registration_endpoint") {
+                    Some(reg) => {
+                        validate_endpoint_url(&reg)?;
+                        Some(reg)
+                    }
+                    None => None,
+                };
                 return Ok(Endpoints {
                     authorize,
                     token,
-                    register: field("registration_endpoint"),
+                    register,
                 });
             }
         }
     }
     let base = origin(&issuer);
     let at = |path: &str| base.join(path).map(|u| u.to_string()).unwrap_or_default();
+    let authorize = at("/authorize");
+    let token = at("/token");
+    let register = at("/register");
+    validate_endpoint_url(&authorize)?;
+    validate_endpoint_url(&token)?;
+    validate_endpoint_url(&register)?;
     Ok(Endpoints {
-        authorize: at("/authorize"),
-        token: at("/token"),
-        register: Some(at("/register")),
+        authorize,
+        token,
+        register: Some(register),
     })
 }
 
@@ -382,6 +418,7 @@ async fn register_client(
     endpoint: &str,
     redirect: &str,
 ) -> Result<(String, Option<String>), String> {
+    validate_endpoint_url(endpoint)?;
     let response = client()
         .post(endpoint)
         .json(&json!({
@@ -418,7 +455,8 @@ fn authorize_url(
     resource: &str,
     scope: Option<&str>,
 ) -> Result<String, String> {
-    let mut url = Url::parse(endpoint).map_err(|e| format!("authorization endpoint: {e}"))?;
+    let mut url = validate_endpoint_url(endpoint)
+        .map_err(|e| format!("authorization endpoint: {e}"))?;
     {
         let mut query = url.query_pairs_mut();
         query
@@ -612,5 +650,36 @@ mod tests {
         };
         store.save("u", &grant).unwrap();
         assert_eq!(bearer(&store, "u").await, None);
+    }
+
+    #[test]
+    fn endpoint_url_rejects_non_https_and_non_loopback_http() {
+        assert!(validate_endpoint_url("https://auth.example.com/authorize").is_ok());
+        assert!(validate_endpoint_url("http://127.0.0.1:8080/auth").is_ok());
+        assert!(validate_endpoint_url("http://localhost:3000/auth").is_ok());
+        assert!(validate_endpoint_url("http://[::1]:3000/auth").is_ok());
+
+        for bad in [
+            "file:///C:/Windows/System32/calc.exe",
+            "smb://attacker/share",
+            "custom://open?arg=1",
+            "javascript:alert(1)",
+            "http://example.com/authorize",
+        ] {
+            assert!(validate_endpoint_url(bad).is_err(), "expected error for {bad}");
+            assert!(
+                authorize_url(
+                    bad,
+                    "c1",
+                    "http://127.0.0.1:5000/callback",
+                    "abc",
+                    "s1",
+                    "https://mcp.test/mcp",
+                    None,
+                )
+                .is_err(),
+                "expected authorize_url error for {bad}"
+            );
+        }
     }
 }

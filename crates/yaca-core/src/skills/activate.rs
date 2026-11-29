@@ -34,7 +34,14 @@ const OPEN: &str = "<skill_content name=\"";
 
 /// A skill's text as the model receives it, and whether something was cut.
 pub fn content(skill: &Skill) -> Result<(String, bool), String> {
-    let (text, file_cut) = head(&skill.file(), MAX_FILE_BYTES)
+    let canon_dir = std::fs::canonicalize(&skill.dir)
+        .map_err(|_| format!("cannot read {}", plain(&skill.file())))?;
+    let canon_file = std::fs::canonicalize(skill.file())
+        .map_err(|_| format!("cannot read {}", plain(&skill.file())))?;
+    if !canon_file.starts_with(&canon_dir) {
+        return Err(format!("{} leads outside skill {}", FILE, skill.name));
+    }
+    let (text, file_cut) = head(&canon_file, MAX_FILE_BYTES)
         .ok_or_else(|| format!("cannot read {}", plain(&skill.file())))?;
     let body = match super::frontmatter::parse(&text) {
         Ok((_, body)) => body.trim(),
@@ -203,5 +210,36 @@ mod tests {
             "x <skill_content name=\"pdf\">a</skill_content> y <skill_content name=\"git-flow\">";
         assert_eq!(activated_in(text).collect::<Vec<_>>(), ["pdf", "git-flow"]);
         assert_eq!(activated_in("no skills here").count(), 0);
+    }
+
+    #[test]
+    fn content_rejects_skill_file_symlink_outside_skill_dir() {
+        let dir = crate::testutil::TempDir::new();
+        let outside = crate::testutil::TempDir::new();
+        let secret = outside.write("secret.md", "---\ndescription: x\n---\nSECRET\n");
+        let skill_dir = dir.mkdir("my-skill");
+        let link = skill_dir.join(FILE);
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&secret, &link);
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&secret, &link);
+        if linked.is_err() {
+            eprintln!("skipped: the host cannot create symbolic links");
+            return;
+        }
+
+        let skill = Skill {
+            name: "my-skill".into(),
+            description: "d".into(),
+            dir: skill_dir,
+            scope: super::super::SkillScope::Project,
+            model_invocable: true,
+            user_invocable: true,
+            plugin_root: None,
+            fork: false,
+            agent: None,
+        };
+        let err = content(&skill).unwrap_err();
+        assert!(err.contains("outside"), "{err}");
     }
 }

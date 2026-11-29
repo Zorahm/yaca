@@ -472,4 +472,37 @@ fn a_marketplace_address_is_a_folder_a_github_repo_or_a_git_url() {
         Ok(MarketplaceSource::Git { .. })
     ));
     assert!(MarketplaceSource::parse("just words").is_err());
+    assert!(MarketplaceSource::parse("--upload-pack=evil.git").is_err());
+    assert!(MarketplaceSource::parse("ext::sh -c id://x").is_err());
+}
+
+#[test]
+fn namespace_validation_rejects_dot_and_traversal() {
+    use crate::plugin::claude::is_namespace;
+
+    assert!(is_namespace("tools"));
+    assert!(is_namespace("my-plugin_1.0"));
+    assert!(!is_namespace(""));
+    assert!(!is_namespace("."));
+    assert!(!is_namespace(".."));
+    assert!(!is_namespace(".hidden"));
+    assert!(!is_namespace("trailing."));
+    assert!(!is_namespace("a..b"));
+    assert!(!is_namespace("../evil"));
+}
+
+#[test]
+fn remove_install_dir_refuses_traversal_outside_cache() {
+    let config = TempDir::new();
+    let outside = config.mkdir("outside");
+    let marker = outside.join("keep.txt");
+    std::fs::write(&marker, "keep").unwrap();
+
+    let cache = config.mkdir(CACHE_DIR);
+    let inside = cache.join("x");
+    std::fs::create_dir_all(&inside).unwrap();
+
+    let escaped = cache.join("x").join("..").join("..").join("outside");
+    installer(&config).remove_install_dir(&escaped);
+    assert!(marker.exists(), "traversal outside cache must not delete");
 }

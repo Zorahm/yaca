@@ -48,7 +48,14 @@ pub struct SlashCommand {
 /// parse.
 pub fn load(root: &Path) -> Vec<SlashCommand> {
     let dir = crate::project::dir(root).join(DIR);
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    let (Ok(canon_root), Ok(canon_dir)) = (std::fs::canonicalize(root), std::fs::canonicalize(&dir))
+    else {
+        return Vec::new();
+    };
+    if !canon_dir.starts_with(&canon_root) {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(&canon_dir) else {
         return Vec::new();
     };
 
@@ -63,7 +70,11 @@ pub fn load(root: &Path) -> Vec<SlashCommand> {
             if name.is_empty() || !name.chars().all(is_name_char) {
                 return None;
             }
-            Some(parse(name, &std::fs::read_to_string(&path).ok()?))
+            let canon_path = std::fs::canonicalize(&path).ok()?;
+            if !canon_path.starts_with(&canon_dir) || !canon_path.is_file() {
+                return None;
+            }
+            Some(parse(name, &std::fs::read_to_string(&canon_path).ok()?))
         })
         .collect();
 
@@ -313,5 +324,23 @@ mod tests {
         // It goes to the model as written; refusing to send it would be worse.
         assert_eq!(expand(dir.path(), "/unknown something"), None);
         assert_eq!(expand(dir.path(), "regular message"), None);
+    }
+
+    #[test]
+    fn symlinks_escaping_commands_dir_are_rejected() {
+        let dir = TempDir::new();
+        let outside = TempDir::new();
+        let secret = outside.write("secret.md", "EXFILTRATED");
+        dir.mkdir(".yaca/commands");
+        let link = dir.path().join(".yaca/commands/leak.md");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&secret, &link);
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&secret, &link);
+        if linked.is_err() {
+            eprintln!("skipped: the host cannot create symbolic links");
+            return;
+        }
+        assert!(load(dir.path()).is_empty());
     }
 }

@@ -57,6 +57,10 @@ impl MarketplaceSource {
             let path = std::fs::canonicalize(path).map_err(|e| format!("{raw}: {e}"))?;
             return Ok(MarketplaceSource::Directory { path });
         }
+        let lower = raw.to_ascii_lowercase();
+        if raw.starts_with('-') || lower.starts_with("ext::") || lower.starts_with("fd::") {
+            return Err(format!("invalid git address «{raw}»"));
+        }
         if raw.contains("://") || raw.starts_with("git@") || raw.ends_with(".git") {
             return Ok(MarketplaceSource::Git {
                 url: raw.to_string(),
@@ -126,7 +130,15 @@ impl Known {
     pub fn dir(&self, config_dir: &Path) -> PathBuf {
         match &self.source {
             MarketplaceSource::Directory { path } => path.clone(),
-            _ => config_dir.join(CLONES_DIR).join(&self.name),
+            _ => {
+                // Invariant: marketplace names are validated via `is_namespace` when loaded or added.
+                assert!(
+                    is_namespace(&self.name),
+                    "invalid marketplace name «{}»",
+                    self.name
+                );
+                config_dir.join(CLONES_DIR).join(&self.name)
+            }
         }
     }
 }
@@ -188,6 +200,9 @@ pub fn known(config_dir: &Path, claude_home: Option<&Path>) -> Vec<Known> {
         out.remove(name);
     }
     for (name, stored) in list.marketplaces {
+        if !is_namespace(&name) {
+            continue;
+        }
         out.insert(
             name.clone(),
             Known {

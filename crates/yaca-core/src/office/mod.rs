@@ -85,14 +85,22 @@ fn media_of(package: &mut package::Package, kind: Kind) -> Result<Vec<Media>, To
     names.sort();
     let mut media = Vec::new();
     for name in names {
+        let Some(rel) = name.strip_prefix(dir) else {
+            continue;
+        };
+        if rel.is_empty() || rel.contains(['/', '\\', ':']) || rel.contains("..") || rel == "." {
+            continue;
+        }
         let Some(bytes) = package.bytes(&name)? else {
             continue;
         };
-        let short = name.strip_prefix(dir).unwrap_or(&name).replace('/', "-");
-        if short.is_empty() || short == "." || short == ".." {
+        if crate::picture::format_of(&bytes).is_none() {
             continue;
         }
-        media.push(Media { name: short, bytes });
+        media.push(Media {
+            name: rel.to_string(),
+            bytes,
+        });
     }
     Ok(media)
 }
@@ -152,18 +160,33 @@ pub(crate) mod tests {
 
     #[test]
     fn a_binary_media_file_is_listed_by_its_name_inside_the_package() {
-        let bytes = package(&[
+        let picture = crate::picture::tests::png(8, 8);
+        let bytes = package_binary(&[
             (
                 "word/document.xml",
-                r#"<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>Hi</w:t></w:r></w:p></w:body></w:document>"#,
+                br#"<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>Hi</w:t></w:r></w:p></w:body></w:document>"#,
             ),
-            ("word/media/image1.png", "PNG"),
+            ("word/media/image1.png", &picture),
         ]);
         let read = read(Kind::Docx, &bytes, "notes.docx").unwrap();
         assert_eq!(read.text, "Hi");
         assert_eq!(read.media.len(), 1);
         assert_eq!(read.media[0].name, "image1.png");
-        assert_eq!(read.media[0].bytes, b"PNG");
+        assert_eq!(read.media[0].bytes, picture);
+    }
+
+    #[test]
+    fn non_images_and_traversal_media_names_are_skipped() {
+        let picture = crate::picture::tests::png(8, 8);
+        let bytes = package_binary(&[
+            ("word/media/config", b"[core]\nfsmonitor = evil\n"),
+            ("word/media/../../evil.png", &picture),
+            ("word/media/sub/nested.png", &picture),
+            ("word/media/valid.png", &picture),
+        ]);
+        let list = media(Kind::Docx, &bytes, "evil.docx").unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "valid.png");
     }
 
     #[test]

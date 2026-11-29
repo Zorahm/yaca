@@ -6,8 +6,20 @@ use ts_rs::TS;
 
 macro_rules! string_id {
     ($(#[$meta:meta])* $name:ident, $prefix:literal) => {
+        string_id!(@base $(#[$meta])* $name, $prefix);
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                Ok(Self(String::deserialize(deserializer)?))
+            }
+        }
+    };
+    (@base $(#[$meta:meta])* $name:ident, $prefix:literal) => {
         $(#[$meta])*
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS)]
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, TS)]
         #[ts(export)]
         pub struct $name(pub String);
 
@@ -49,10 +61,41 @@ macro_rules! string_id {
 }
 
 string_id!(
+    @base
     /// Session — one conversation in the project.
     SessionId,
     "ses"
 );
+
+impl SessionId {
+    /// Whether `s` is a safe single-segment identifier without path traversal or
+    /// control characters.
+    pub fn is_valid(s: &str) -> bool {
+        !s.is_empty()
+            && s.len() <= 128
+            && s != "."
+            && s != ".."
+            && !s.contains("..")
+            && !s
+                .chars()
+                .any(|c| matches!(c, '/' | '\\' | ':' | '\0') || c.is_control())
+    }
+}
+
+impl<'de> Deserialize<'de> for SessionId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        if !Self::is_valid(&raw) {
+            return Err(serde::de::Error::custom(format!(
+                "invalid session id: {raw:?}"
+            )));
+        }
+        Ok(Self(raw))
+    }
+}
 
 string_id!(
     /// An immutable file delivery, independent of the source path.
@@ -97,4 +140,41 @@ pub fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_id_validation_and_deserialization_reject_traversal() {
+        assert!(SessionId::is_valid("ses_abc123"));
+        assert!(SessionId::is_valid("s-1"));
+        assert!(SessionId::is_valid("drafts-test"));
+
+        let long = "a".repeat(129);
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../evil",
+            "a..b",
+            "a/b",
+            "a\\b",
+            "C:evil",
+            "a\0b",
+            "a\nb",
+            &long,
+        ] {
+            assert!(!SessionId::is_valid(bad), "expected invalid: {bad:?}");
+            let json = serde_json::to_string(bad).unwrap();
+            assert!(
+                serde_json::from_str::<SessionId>(&json).is_err(),
+                "expected deserialization failure for {bad:?}"
+            );
+        }
+
+        let valid: SessionId = serde_json::from_str("\"ses_ok\"").unwrap();
+        assert_eq!(valid.as_str(), "ses_ok");
+    }
 }

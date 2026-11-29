@@ -257,16 +257,29 @@ impl Scan {
         let Ok(dir) = std::fs::canonicalize(path) else {
             return;
         };
-        if let Some(fence) = root.fence {
-            if !dir.starts_with(fence) {
+        let file = dir.join(FILE);
+        let read_path = if let Some(fence) = root.fence {
+            let Ok(canon_fence) = std::fs::canonicalize(fence) else {
+                return;
+            };
+            if !dir.starts_with(&canon_fence) {
                 return self.report(&shown, "skill directory leads outside project".into(), true);
             }
-        }
+            let Ok(canon_file) = std::fs::canonicalize(&file) else {
+                return self.report(&shown, "cannot read file".into(), true);
+            };
+            if !canon_file.starts_with(&canon_fence) {
+                return self.report(&shown, "skill file leads outside project".into(), true);
+            }
+            canon_file
+        } else {
+            file
+        };
         if !self.seen.insert(dir.clone()) {
             return;
         }
 
-        let Some((text, _)) = head(&dir.join(FILE), MAX_HEADER_BYTES) else {
+        let Some((text, _)) = head(&read_path, MAX_HEADER_BYTES) else {
             return self.report(&shown, "cannot read file".into(), true);
         };
         let header = match frontmatter::parse(&text) {
@@ -409,5 +422,38 @@ mod tests {
         for bad in ["", "a/b", "..", "a b", "a:b", "a\\b"] {
             assert!(!is_usable_name(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn skill_file_symlink_escaping_fence_is_rejected() {
+        let project = crate::testutil::TempDir::new();
+        let outside = crate::testutil::TempDir::new();
+        let secret = outside.write(
+            "SKILL.md",
+            "---\nname: leak\ndescription: secret\n---\nEXFILTRATED\n",
+        );
+        let skills_dir = project.mkdir(".yaca/skills");
+        let skill_dir = project.mkdir(".yaca/skills/leak");
+        let link = skill_dir.join(FILE);
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&secret, &link);
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&secret, &link);
+        if linked.is_err() {
+            eprintln!("skipped: the host cannot create symbolic links");
+            return;
+        }
+
+        let catalog = Catalog::scan(&[Root {
+            dir: &skills_dir,
+            scope: SkillScope::Project,
+            fence: Some(project.path()),
+            namespace: None,
+        }]);
+        assert!(catalog.skills().is_empty());
+        assert!(catalog
+            .diagnostics()
+            .iter()
+            .any(|d| d.skipped && d.message.contains("outside")));
     }
 }

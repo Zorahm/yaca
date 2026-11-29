@@ -61,9 +61,14 @@ impl Kind {
     }
 }
 
+const MAX_PREALLOC_BYTES: usize = 1024 * 1024;
+const MAX_ENTRY_BYTES: usize = 32 * 1024 * 1024;
+const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+
 /// An opened package.
 pub struct Package<'a> {
     zip: ZipArchive<Cursor<&'a [u8]>>,
+    total_read: usize,
 }
 
 impl<'a> Package<'a> {
@@ -78,19 +83,39 @@ impl<'a> Package<'a> {
                 ),
             )
         })?;
-        Ok(Package { zip })
+        Ok(Package { zip, total_read: 0 })
     }
 
     /// The bytes of one part, or `None` when the package has no such part.
     pub fn bytes(&mut self, name: &str) -> Result<Option<Vec<u8>>, ToolError> {
-        let mut file = match self.zip.by_name(name) {
+        let file = match self.zip.by_name(name) {
             Ok(file) => file,
             Err(zip::result::ZipError::FileNotFound) => return Ok(None),
             Err(e) => return Err(ToolError::failed(format!("{name} could not be read: {e}"))),
         };
-        let mut bytes = Vec::with_capacity(file.size() as usize);
-        file.read_to_end(&mut bytes)
+        let remaining = MAX_TOTAL_BYTES.saturating_sub(self.total_read);
+        let limit = MAX_ENTRY_BYTES.min(remaining);
+        let cap = usize::try_from(file.size())
+            .unwrap_or(MAX_PREALLOC_BYTES)
+            .min(MAX_PREALLOC_BYTES)
+            .min(limit);
+        let mut bytes = Vec::with_capacity(cap);
+        file.take((limit + 1) as u64)
+            .read_to_end(&mut bytes)
             .map_err(|e| ToolError::failed(format!("{name} could not be read: {e}")))?;
+        if bytes.len() > MAX_ENTRY_BYTES {
+            return Err(ToolError::failed(format!(
+                "{name} exceeds the {} MiB per-part limit",
+                MAX_ENTRY_BYTES / (1024 * 1024)
+            )));
+        }
+        if self.total_read.saturating_add(bytes.len()) > MAX_TOTAL_BYTES {
+            return Err(ToolError::failed(format!(
+                "office archive exceeds the {} MiB total decompressed limit",
+                MAX_TOTAL_BYTES / (1024 * 1024)
+            )));
+        }
+        self.total_read += bytes.len();
         Ok(Some(bytes))
     }
 
@@ -235,5 +260,47 @@ pub fn next_element<'a>(reader: &mut Reader<&'a [u8]>) -> Result<Event<'a>, Tool
             | Event::GeneralRef(_)) => return Ok(other),
             _ => continue,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    fn deflated_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            for (name, data) in entries {
+                writer.start_file(*name, opts).unwrap();
+                writer.write_all(data).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn oversized_entry_fails_cleanly_at_limit() {
+        let payload = vec![0u8; MAX_ENTRY_BYTES + 1024];
+        let archive = deflated_zip(&[("word/bomb.xml", &payload)]);
+        let mut pkg = Package::open(&archive, "bomb.docx").unwrap();
+        let err = pkg.bytes("word/bomb.xml").unwrap_err();
+        assert!(err.for_model().contains("limit"), "{err:?}");
+    }
+
+    #[test]
+    fn cumulative_decompressed_size_is_capped() {
+        let chunk = vec![0u8; 25 * 1024 * 1024];
+        let archive = deflated_zip(&[("a.xml", &chunk), ("b.xml", &chunk), ("c.xml", &chunk)]);
+        let mut pkg = Package::open(&archive, "many.docx").unwrap();
+        assert!(pkg.bytes("a.xml").unwrap().is_some());
+        assert!(pkg.bytes("b.xml").unwrap().is_some());
+        let err = pkg.bytes("c.xml").unwrap_err();
+        assert!(err.for_model().contains("limit"), "{err:?}");
     }
 }

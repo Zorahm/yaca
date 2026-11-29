@@ -28,6 +28,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use futures_util::StreamExt;
 use reqwest::Url;
 
 use super::net;
@@ -231,6 +232,24 @@ fn origin_of(url: &Url) -> String {
     url.origin().ascii_serialization()
 }
 
+/// Only follow redirects on the same host (either identical origin or a standard
+/// `http` -> `https` upgrade). Blocks SSRF pivots to loopback/metadata IPs or
+/// non-HTTP(S) schemes.
+fn redirect_allowed(from: &Url, to: &Url) -> bool {
+    if !matches!(to.scheme(), "http" | "https") {
+        return false;
+    }
+    if origin_of(from) == origin_of(to) {
+        return true;
+    }
+    from.scheme() == "http"
+        && to.scheme() == "https"
+        && from.host_str().is_some()
+        && from.host_str() == to.host_str()
+        && from.port_or_known_default() == Some(80)
+        && to.port_or_known_default() == Some(443)
+}
+
 /// Checks the URL and, if disallowed, returns a rejection error.
 ///
 /// [`ToolError::Rejected`], not `Failed`: a safeguard tripped.
@@ -294,7 +313,8 @@ async fn fetch(ctx: &ToolCtx, url: &Url) -> Rules {
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
-                .and_then(|v| at.join(v).ok());
+                .and_then(|v| at.join(v).ok())
+                .filter(|next| redirect_allowed(&at, next));
             match next {
                 Some(next) => {
                     at = next;
@@ -309,14 +329,31 @@ async fn fetch(ctx: &ToolCtx, url: &Url) -> Rules {
             return Rules::allow_all();
         }
 
-        let Ok(body) = response.bytes().await else {
+        let Some(body) = read_capped_body(ctx, response).await else {
             return Rules::allow_all();
         };
-        let text = String::from_utf8_lossy(&body[..body.len().min(MAX_BYTES)]);
+        let text = String::from_utf8_lossy(&body);
         return Rules::parse(&text, net::PRODUCT_TOKEN);
     }
 
     Rules::allow_all()
+}
+
+async fn read_capped_body(ctx: &ToolCtx, response: reqwest::Response) -> Option<Vec<u8>> {
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    while body.len() < MAX_BYTES {
+        let next = tokio::select! {
+            _ = ctx.cancel.cancelled() => return None,
+            next = stream.next() => next,
+        };
+        let Some(chunk) = next else { break };
+        let Ok(chunk) = chunk else { return None };
+        let remaining = MAX_BYTES - body.len();
+        let take = chunk.len().min(remaining);
+        body.extend_from_slice(&chunk[..take]);
+    }
+    Some(body)
 }
 
 #[cfg(test)]
@@ -444,5 +481,38 @@ mod tests {
         let r = rules("User-agent: *\nDisallow: /docs\nAllow: /docs/ok\n");
         assert_eq!(r.blocking("/docs/ok"), None);
         assert_eq!(r.blocking("/docs/no"), Some("/docs"));
+    }
+
+    #[test]
+    fn redirects_stay_on_the_same_origin_or_upgrade_to_https() {
+        let http = Url::parse("http://example.com/robots.txt").unwrap();
+        let https = Url::parse("https://example.com/robots.txt").unwrap();
+
+        assert!(redirect_allowed(
+            &https,
+            &Url::parse("https://example.com/other/robots.txt").unwrap()
+        ));
+        assert!(redirect_allowed(&http, &https));
+
+        assert!(!redirect_allowed(
+            &https,
+            &Url::parse("http://example.com/robots.txt").unwrap()
+        ));
+        assert!(!redirect_allowed(
+            &https,
+            &Url::parse("https://other.example.com/robots.txt").unwrap()
+        ));
+        assert!(!redirect_allowed(
+            &https,
+            &Url::parse("http://127.0.0.1/robots.txt").unwrap()
+        ));
+        assert!(!redirect_allowed(
+            &https,
+            &Url::parse("http://169.254.169.254/latest/meta-data/").unwrap()
+        ));
+        assert!(!redirect_allowed(
+            &https,
+            &Url::parse("file:///etc/passwd").unwrap()
+        ));
     }
 }

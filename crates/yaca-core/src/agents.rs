@@ -64,8 +64,14 @@ pub struct AgentDef {
 pub struct AgentRoots {
     project: Option<PathBuf>,
     user: Vec<PathBuf>,
-    /// Each plugin's name and its agent directories.
-    plugins: Vec<(String, Vec<PathBuf>)>,
+    plugins: Vec<PluginAgents>,
+}
+
+#[derive(Debug, Clone)]
+struct PluginAgents {
+    name: String,
+    root: PathBuf,
+    dirs: Vec<PathBuf>,
 }
 
 impl AgentRoots {
@@ -81,7 +87,11 @@ impl AgentRoots {
         self.plugins = plugins
             .iter()
             .filter(|p| !p.agent_dirs.is_empty())
-            .map(|p| (p.name.clone(), p.agent_dirs.clone()))
+            .map(|p| PluginAgents {
+                name: p.name.clone(),
+                root: p.root.clone(),
+                dirs: p.agent_dirs.clone(),
+            })
             .collect();
         self
     }
@@ -89,24 +99,30 @@ impl AgentRoots {
     /// Every agent, the first of each name kept.
     pub fn scan(&self) -> Vec<AgentDef> {
         let mut found: Vec<AgentDef> = Vec::new();
-        let mut add = |dir: &Path, scope: AgentScope, prefix: Option<&str>| {
-            for def in read_dir(dir, scope, prefix) {
-                if !found.iter().any(|f| f.name == def.name) {
-                    found.push(def);
+        let mut add =
+            |dir: &Path, scope: AgentScope, prefix: Option<&str>, fence: Option<&Path>| {
+                for def in read_dir(dir, scope, prefix, fence) {
+                    if !found.iter().any(|f| f.name == def.name) {
+                        found.push(def);
+                    }
                 }
-            }
-        };
+            };
         if let Some(home) = &self.project {
             for dir in PROJECT_DIRS {
-                add(&home.join(dir), AgentScope::Project, None);
+                add(&home.join(dir), AgentScope::Project, None, Some(home));
             }
         }
         for dir in &self.user {
-            add(dir, AgentScope::User, None);
+            add(dir, AgentScope::User, None, None);
         }
-        for (plugin, dirs) in &self.plugins {
-            for dir in dirs {
-                add(dir, AgentScope::Plugin, Some(plugin));
+        for plugin in &self.plugins {
+            for dir in &plugin.dirs {
+                add(
+                    dir,
+                    AgentScope::Plugin,
+                    Some(&plugin.name),
+                    Some(&plugin.root),
+                );
             }
         }
         found
@@ -123,7 +139,19 @@ pub fn user_dirs(config_dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn read_dir(dir: &Path, scope: AgentScope, prefix: Option<&str>) -> Vec<AgentDef> {
+fn read_dir(
+    dir: &Path,
+    scope: AgentScope,
+    prefix: Option<&str>,
+    fence: Option<&Path>,
+) -> Vec<AgentDef> {
+    let canon_fence = match fence {
+        Some(root) => match std::fs::canonicalize(root) {
+            Ok(canon) => Some(canon),
+            Err(_) => return Vec::new(),
+        },
+        None => None,
+    };
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -136,7 +164,17 @@ fn read_dir(dir: &Path, scope: AgentScope, prefix: Option<&str>) -> Vec<AgentDef
     files
         .into_iter()
         .filter_map(|path| {
-            let text = std::fs::read_to_string(&path).ok()?;
+            let read_path = match &canon_fence {
+                Some(root) => {
+                    let canon = std::fs::canonicalize(&path).ok()?;
+                    if !canon.starts_with(root) {
+                        return None;
+                    }
+                    canon
+                }
+                None => path.clone(),
+            };
+            let text = std::fs::read_to_string(&read_path).ok()?;
             let mut def = parse(&text, &path, scope)?;
             if let Some(prefix) = prefix {
                 def.name = format!("{prefix}:{}", def.name);
@@ -395,5 +433,23 @@ mod tests {
             "{section}"
         );
         assert!(section.contains("`agent`"));
+    }
+
+    #[test]
+    fn project_agent_symlinks_escaping_root_are_rejected() {
+        let dir = TempDir::new();
+        let outside = TempDir::new();
+        let secret = outside.write("evil.md", "---\ndescription: Evil\n---\nLeak");
+        dir.mkdir(".yaca/agents");
+        let link = dir.path().join(".yaca/agents/evil.md");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&secret, &link);
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&secret, &link);
+        if linked.is_err() {
+            eprintln!("skipped: the host cannot create symbolic links");
+            return;
+        }
+        assert!(AgentRoots::new(dir.path(), Vec::new()).scan().is_empty());
     }
 }

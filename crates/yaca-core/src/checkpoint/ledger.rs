@@ -43,6 +43,11 @@ const SUFFIX: &str = ".checkpoints.json";
 /// `<id>.checkpoints.json` in the project's folder of journals `dir`
 /// ([`crate::store::location`]).
 pub fn path(dir: &Path, id: &SessionId) -> PathBuf {
+    // Invariant: callers validate `SessionId::is_valid` before joining into paths.
+    assert!(
+        SessionId::is_valid(id.as_str()),
+        "invalid session id: {id}"
+    );
     dir.join(format!("{id}{SUFFIX}"))
 }
 

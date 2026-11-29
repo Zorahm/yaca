@@ -21,6 +21,12 @@ impl EventLog {
     /// Opens `<dir>/<id>.jsonl` for appending, `dir` being the project's
     /// folder of journals (`store::location`).
     pub fn open(dir: &Path, id: &SessionId) -> std::io::Result<Self> {
+        if !SessionId::is_valid(id.as_str()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("invalid session id: {id}"),
+            ));
+        }
         std::fs::create_dir_all(dir)?;
         let path = dir.join(format!("{id}.jsonl"));
         let file = OpenOptions::new().create(true).append(true).open(&path)?;

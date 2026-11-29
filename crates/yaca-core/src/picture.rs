@@ -95,12 +95,7 @@ pub fn load(path: &Path) -> Result<Picture, PictureError> {
 /// The same from bytes already in hand.
 pub fn prepare(bytes: Vec<u8>) -> Result<Picture, PictureError> {
     let format = format_of(&bytes).ok_or(PictureError::NotAPicture)?;
-    let (width, height) = reader(&bytes, format)
-        .into_dimensions()
-        .map_err(|e| PictureError::Broken(e.to_string()))?;
-    if u64::from(width) * u64::from(height) > MAX_PIXELS {
-        return Err(PictureError::TooManyPixels(width, height));
-    }
+    let (width, height) = check_dimensions(&bytes, format)?;
 
     // Decoded even when it will go as it is: a header that reads fine says
     // nothing about the rest of the file, and an image the provider cannot
@@ -157,12 +152,7 @@ pub fn preview(path: &Path) -> Result<String, PictureError> {
     }
     let bytes = std::fs::read(path)?;
     let format = format_of(&bytes).ok_or(PictureError::NotAPicture)?;
-    let (width, height) = reader(&bytes, format)
-        .into_dimensions()
-        .map_err(|e| PictureError::Broken(e.to_string()))?;
-    if u64::from(width) * u64::from(height) > MAX_PIXELS {
-        return Err(PictureError::TooManyPixels(width, height));
-    }
+    check_dimensions(&bytes, format)?;
     let decoded = reader(&bytes, format)
         .decode()
         .map_err(|e| PictureError::Broken(e.to_string()))?;
@@ -237,6 +227,7 @@ pub fn original(path: &Path) -> Result<String, PictureError> {
             BASE64.encode(&bytes)
         ));
     }
+    check_dimensions(&bytes, format)?;
     let decoded = reader(&bytes, format)
         .decode()
         .map_err(|e| PictureError::Broken(e.to_string()))?;
@@ -282,7 +273,7 @@ pub fn tokens(width: u32, height: u32) -> u32 {
     (u64::from(width) * u64::from(height) / 750).min(u64::from(u32::MAX)) as u32
 }
 
-fn format_of(bytes: &[u8]) -> Option<ImageFormat> {
+pub(crate) fn format_of(bytes: &[u8]) -> Option<ImageFormat> {
     let format = image::guess_format(bytes).ok()?;
     matches!(
         format,
@@ -293,6 +284,16 @@ fn format_of(bytes: &[u8]) -> Option<ImageFormat> {
             | ImageFormat::Bmp
     )
     .then_some(format)
+}
+
+fn check_dimensions(bytes: &[u8], format: ImageFormat) -> Result<(u32, u32), PictureError> {
+    let (width, height) = reader(bytes, format)
+        .into_dimensions()
+        .map_err(|e| PictureError::Broken(e.to_string()))?;
+    if u64::from(width) * u64::from(height) > MAX_PIXELS {
+        return Err(PictureError::TooManyPixels(width, height));
+    }
+    Ok((width, height))
 }
 
 /// The formats both wire shapes accept. BMP is read, and sent as PNG.
@@ -517,5 +518,24 @@ pub(crate) mod tests {
     fn a_screenshot_weighs_about_what_the_provider_says() {
         // 1568×882 is what a 4K screenshot becomes: a little under 2k tokens.
         assert_eq!(tokens(1_568, 882), 1_843);
+    }
+
+    #[test]
+    fn original_rejects_bmp_claiming_excessive_dimensions() {
+        let dir = TempDir::new();
+        let source = image::load_from_memory(&png(1, 1)).unwrap();
+        let mut bmp = encode(&source, ImageFormat::Bmp).unwrap();
+        // Patch BITMAPINFOHEADER width and height (offsets 18..26) to 12,000 x 12,000
+        // (144,000,000 pixels > MAX_PIXELS) without inflating the file bytes.
+        bmp[18..22].copy_from_slice(&12_000i32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&12_000i32.to_le_bytes());
+
+        let path = dir.path().join("bomb.bmp");
+        std::fs::write(&path, bmp).unwrap();
+
+        assert!(matches!(
+            original(&path),
+            Err(PictureError::TooManyPixels(12_000, 12_000))
+        ));
     }
 }

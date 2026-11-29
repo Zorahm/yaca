@@ -33,11 +33,12 @@ pub use review::PluginPreview;
 #[cfg(test)]
 mod tests;
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
 use crate::error::CoreError;
+use crate::plugin::claude::is_namespace;
 use crate::plugin::{read_package, set_enabled, PluginSources, PluginSummary};
 use crate::workspace::roots::plain;
 use marketplace::{Known, MarketplaceOrigin, MarketplaceSource};
@@ -129,6 +130,9 @@ impl Installer {
                     let url = remote.url().unwrap_or_default();
                     git::fetch(&url, remote.reference(), &staging.join("repo")).map_err(err)?;
                     let name = marketplace::read(&staging.join("repo")).map_err(err)?.name;
+                    if !is_namespace(&name) {
+                        return Err(err(format!("invalid marketplace name «{name}»")));
+                    }
                     let target = self.config_dir.join(marketplace::CLONES_DIR).join(&name);
                     git::remove_tree(&target);
                     std::fs::create_dir_all(target.parent().unwrap_or(&self.config_dir))
@@ -154,6 +158,9 @@ impl Installer {
     /// Claude Code, is hidden rather than forgotten. What was installed from it
     /// stays installed; it can no longer be updated from it.
     pub fn remove_marketplace(&self, name: &str) -> Result<(), CoreError> {
+        if !is_namespace(name) {
+            return Err(err(format!("invalid marketplace name «{name}»")));
+        }
         let known = self.find(name)?;
         let mut list = marketplace::ListFile::load(&self.config_dir);
         list.marketplaces.remove(name);
@@ -161,7 +168,8 @@ impl Installer {
             list.hidden.push(name.to_string());
         }
         list.save(&self.config_dir)?;
-        if !matches!(known.source, MarketplaceSource::Directory { .. }) {
+        if !matches!(known.source, MarketplaceSource::Directory { .. }) && is_namespace(&known.name)
+        {
             git::remove_tree(&known.dir(&self.config_dir));
         }
         Ok(())
@@ -176,6 +184,9 @@ impl Installer {
     }
 
     fn fetch_marketplace(&self, known: &Known) -> Result<(), CoreError> {
+        if !is_namespace(&known.name) {
+            return Err(err(format!("invalid marketplace name «{}»", known.name)));
+        }
         let Some(url) = known.source.url() else {
             return Ok(());
         };
@@ -237,6 +248,9 @@ impl Installer {
         let (entry_name, market) = id
             .split_once('@')
             .ok_or_else(|| err(format!("«{id}» is not plugin@marketplace")))?;
+        if !is_namespace(entry_name) || !is_namespace(market) {
+            return Err(err(format!("invalid plugin id «{id}»")));
+        }
         let known = self.find(market)?;
         let manifest = self.manifest(&known)?;
         let entry = manifest
@@ -355,6 +369,9 @@ impl Installer {
         from: From,
         get: impl FnOnce(&Path) -> Result<fetch::Fetched, String>,
     ) -> Result<(PluginSummary, bool), CoreError> {
+        if !is_namespace(market) || !is_namespace(name) {
+            return Err(err(format!("invalid plugin or marketplace name: {name}@{market}")));
+        }
         let staging = self.staging("install")?;
         let result = (|| -> Result<bool, CoreError> {
             let fetched = get(&staging).map_err(err)?;
@@ -444,8 +461,19 @@ impl Installer {
     /// never deleted, whatever the registry says.
     fn remove_install_dir(&self, path: &Path) {
         let cache = self.config_dir.join(CACHE_DIR);
-        if path.starts_with(&cache) && path != cache {
-            git::remove_tree(path);
+        if !path.starts_with(&cache)
+            || path == cache
+            || path.components().any(|c| matches!(c, Component::ParentDir))
+        {
+            return;
+        }
+        let (Ok(canon_cache), Ok(canon_path)) =
+            (std::fs::canonicalize(&cache), std::fs::canonicalize(path))
+        else {
+            return;
+        };
+        if canon_path.starts_with(&canon_cache) && canon_path != canon_cache {
+            git::remove_tree(&canon_path);
         }
     }
 }

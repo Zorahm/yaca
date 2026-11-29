@@ -116,10 +116,16 @@ impl SessionStore {
 
     /// The index of one session, rebuilt from the journals if it is missing.
     pub fn meta(&self, id: &SessionId) -> Option<SessionMeta> {
+        if !SessionId::is_valid(id.as_str()) {
+            return None;
+        }
         SessionMeta::load(&self.root, id).or_else(|| rebuild(&self.root, id))
     }
 
     pub fn records(&self, id: &SessionId) -> Vec<Record> {
+        if !SessionId::is_valid(id.as_str()) {
+            return Vec::new();
+        }
         history::replay(&history::MessageLog::path(&self.root, id)).unwrap_or_default()
     }
 
@@ -129,6 +135,9 @@ impl SessionStore {
     }
 
     pub fn events(&self, id: &SessionId) -> Vec<AgentEvent> {
+        if !SessionId::is_valid(id.as_str()) {
+            return Vec::new();
+        }
         log::replay(&events_path(&self.root, id)).unwrap_or_default()
     }
 
@@ -139,6 +148,9 @@ impl SessionStore {
     /// session will hold, so its dividers are the ones that can be rolled back
     /// to.
     pub fn feed(&self, id: &SessionId) -> Vec<AgentEvent> {
+        if !SessionId::is_valid(id.as_str()) {
+            return Vec::new();
+        }
         let held = crate::checkpoint::ledger::alive(
             &crate::checkpoint::ledger::path(&self.root, id),
             self.project.as_deref(),
@@ -152,6 +164,9 @@ impl SessionStore {
     /// memory and writes it whole at the end of a turn, over whatever is put
     /// here: it is renamed through `SessionHandle::rename`.
     pub fn rename(&self, id: &SessionId, title: &str) -> Result<(), CoreError> {
+        if !SessionId::is_valid(id.as_str()) {
+            return Err(CoreError::Config(format!("invalid session id {id}")));
+        }
         let mut meta = self
             .meta(id)
             .ok_or_else(|| CoreError::Config(format!("session {id} not found")))?;
@@ -170,6 +185,9 @@ impl SessionStore {
     /// The saved checkpoint list goes with them, which is what frees its
     /// snapshots: the next sweep no longer finds anything that names them.
     pub fn delete(&self, id: &SessionId) -> Result<(), CoreError> {
+        if !SessionId::is_valid(id.as_str()) {
+            return Err(CoreError::Config(format!("invalid session id {id}")));
+        }
         let workspace = self.chat_workspace(id);
         match std::fs::remove_dir_all(workspace) {
             Ok(()) => {}
@@ -225,7 +243,7 @@ impl SessionStore {
         };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if !name.starts_with("ses_") {
+            if !name.starts_with("ses_") || !SessionId::is_valid(&name) {
                 continue;
             }
             let id = SessionId::from(name);
@@ -246,6 +264,9 @@ impl SessionStore {
         id: &SessionId,
         through: Option<&TurnId>,
     ) -> Result<SessionMeta, CoreError> {
+        if !SessionId::is_valid(id.as_str()) {
+            return Err(CoreError::Config(format!("invalid session id {id}")));
+        }
         let source = self
             .meta(id)
             .ok_or_else(|| CoreError::Config(format!("session {id} not found")))?;
@@ -309,6 +330,9 @@ impl SessionStore {
     /// caller's question, and a core that opened a file dialog would be a core
     /// that grew a window.
     pub fn export_markdown(&self, id: &SessionId) -> Result<String, CoreError> {
+        if !SessionId::is_valid(id.as_str()) {
+            return Err(CoreError::Config(format!("invalid session id {id}")));
+        }
         let meta = self
             .meta(id)
             .ok_or_else(|| CoreError::Config(format!("session {id} not found")))?;
@@ -365,6 +389,9 @@ impl SessionStore {
 /// session whose last turn was cut short by a crash comes back through here
 /// with everything the journals hold.
 pub fn rebuild(root: &Path, id: &SessionId) -> Option<SessionMeta> {
+    if !SessionId::is_valid(id.as_str()) {
+        return None;
+    }
     let events = log::replay(&events_path(root, id)).unwrap_or_default();
     let records = history::replay(&history::MessageLog::path(root, id)).unwrap_or_default();
     if events.is_empty() && records.is_empty() {
@@ -410,13 +437,18 @@ fn fold(id: SessionId, model: &str, events: &[AgentEvent], records: &[Record]) -
 /// `<id>.jsonl`, but not `<id>.messages.jsonl`.
 fn session_id_of(file_name: &str) -> Option<SessionId> {
     let stem = file_name.strip_suffix(".jsonl")?;
-    if stem.is_empty() || stem.ends_with(".messages") {
+    if stem.is_empty() || stem.ends_with(".messages") || !SessionId::is_valid(stem) {
         return None;
     }
     Some(SessionId::from(stem))
 }
 
 fn events_path(root: &Path, id: &SessionId) -> PathBuf {
+    // Invariant: callers validate `SessionId::is_valid` before joining into paths.
+    assert!(
+        SessionId::is_valid(id.as_str()),
+        "invalid session id: {id}"
+    );
     root.join(format!("{id}.jsonl"))
 }
 
@@ -666,5 +698,26 @@ mod tests {
         let dir = TempDir::new();
         assert!(store(&dir).list().is_empty());
         assert!(store(&dir).search("anything", 10).is_empty());
+    }
+
+    #[test]
+    fn store_refuses_traversal_session_ids() {
+        let dir = TempDir::new();
+        let outside = dir.mkdir("outside");
+        let victim = outside.join("victim.jsonl");
+        std::fs::write(&victim, "keep").unwrap();
+
+        let s = store(&dir);
+        let evil = SessionId::from("../outside/victim");
+        assert!(s.meta(&evil).is_none());
+        assert!(s.records(&evil).is_empty());
+        assert!(s.events(&evil).is_empty());
+        assert!(s.feed(&evil).is_empty());
+        assert!(s.rename(&evil, "x").is_err());
+        assert!(s.delete(&evil).is_err());
+        assert!(s.duplicate(&evil, None).is_err());
+        assert!(s.export_markdown(&evil).is_err());
+        assert!(rebuild(dir.path(), &evil).is_none());
+        assert!(victim.exists(), "traversal must not delete outside file");
     }
 }

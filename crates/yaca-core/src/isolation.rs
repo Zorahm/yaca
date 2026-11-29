@@ -69,6 +69,11 @@ fn worktrees_dir(home: &Path) -> PathBuf {
 
 /// Where the worktree of `id` is.
 fn worktree_of(home: &Path, id: &SessionId) -> PathBuf {
+    // Invariant: callers validate `SessionId::is_valid` before joining into paths.
+    assert!(
+        SessionId::is_valid(id.as_str()),
+        "invalid session id: {id}"
+    );
     worktrees_dir(home).join(id.as_str())
 }
 
@@ -83,6 +88,9 @@ fn branch_of(id: &SessionId) -> String {
 /// isolated has to land in the tree its work is in. `Ok(None)`: none, and none
 /// asked for.
 pub fn open(home: &Path, id: &SessionId, create: bool) -> Result<Option<Isolation>, CoreError> {
+    if !SessionId::is_valid(id.as_str()) {
+        return Err(CoreError::Config(format!("invalid session id {id}")));
+    }
     let worktree = worktree_of(home, id);
     let exists = worktree.join(".git").exists();
     if !exists && !create {
@@ -141,6 +149,9 @@ pub fn open(home: &Path, id: &SessionId, create: bool) -> Result<Option<Isolatio
 /// Deletes the chat's checkout and git's record of it. Its branch stays: the
 /// commits on it are the chat's work, and merging them is the human's call.
 pub fn remove(home: &Path, id: &SessionId) -> Result<(), CoreError> {
+    if !SessionId::is_valid(id.as_str()) {
+        return Err(CoreError::Config(format!("invalid session id {id}")));
+    }
     let worktree = worktree_of(home, id);
     if !worktree.exists() {
         // A checkout removed by hand leaves git's registration behind, and the
