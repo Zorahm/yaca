@@ -14,12 +14,12 @@ dist-ssr
 
 # Rust
 /target
-# ts-rs exports to src/core/bindings (see .cargo/config.toml); a copy at the root is stale
+# ts-rs exports to apps/desktop/src/core/bindings (see .cargo/config.toml)
 /bindings/
 
-# Данные проекта: журнал сессий, теневой репозиторий
+# Project data: session journals and shadow repository
 .yaca/
-# То же под прежним именем, пока его не перенесли (crates/yaca-core/src/legacy.rs)
+# Same under the legacy name until migrated (crates/yaca-core/src/legacy.rs)
 .edoc/
 
 # Editor directories and files
@@ -36,6 +36,4 @@ dist-ssr
 .claude/
 .superpowers/
 .impeccable/
-
-# Landing page kept on disk only, not in the repository
-/site/
+/.scratch/

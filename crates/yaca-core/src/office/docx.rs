@@ -78,22 +78,20 @@ pub fn read(pkg: &mut Package) -> Result<String, ToolError> {
                         row.push(cell.trim().to_string());
                     }
                 }
-                b"tr" if table_depth > 0 => {
-                    if !row.is_empty() {
-                        out.push_str("| ");
-                        out.push_str(&row.join(" | "));
-                        out.push_str(" |\n");
-                        rows_in_table += 1;
-                        if rows_in_table == 1 {
-                            // The first row of a Word table is the header in
-                            // nearly every report, and Markdown needs the rule
-                            // for the table to render as one.
-                            out.push('|');
-                            for _ in 0..row.len() {
-                                out.push_str(" --- |");
-                            }
-                            out.push('\n');
+                b"tr" if table_depth > 0 && !row.is_empty() => {
+                    out.push_str("| ");
+                    out.push_str(&row.join(" | "));
+                    out.push_str(" |\n");
+                    rows_in_table += 1;
+                    if rows_in_table == 1 {
+                        // The first row of a Word table is the header in
+                        // nearly every report, and Markdown needs the rule
+                        // for the table to render as one.
+                        out.push('|');
+                        for _ in 0..row.len() {
+                            out.push_str(" --- |");
                         }
+                        out.push('\n');
                     }
                 }
                 b"tbl" if table_depth > 0 => {

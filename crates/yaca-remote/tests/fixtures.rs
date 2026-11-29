@@ -2,10 +2,10 @@
 //!
 //! The phone's Kotlin types are written by hand from the Rust ones, so they can
 //! drift apart without a compile error on either side. This test writes one
-//! example of every wire variant into `android/core/src/test/resources/fixtures`,
+//! example of every wire variant into `apps/android/core/src/test/resources/fixtures`,
 //! one compact JSON value per line, and the Kotlin test decodes and re-encodes
 //! every line. Running it rewrites those files, the way ts-rs regenerates
-//! `src/core/bindings`: the files are committed, so a change in a Rust type
+//! `apps/desktop/src/core/bindings`: the files are committed, so a change in a Rust type
 //! shows up as a diff in them. Everything written is fixed (ids, instants,
 //! values), so a run that changes nothing leaves the files as they are.
 //!
@@ -56,7 +56,7 @@ use crate::names_nested as nested;
 #[test]
 fn write_wire_fixtures() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../android/core/src/test/resources/fixtures");
+        .join("../../apps/android/core/src/test/resources/fixtures");
     fs::create_dir_all(&dir).expect("create the fixtures directory");
 
     check_names(

@@ -227,6 +227,20 @@ pub fn strip_thinking(messages: &mut Vec<Message>) {
     messages.retain(|m| !m.content.is_empty());
 }
 
+/// Combines adjacent messages of the same role so strict OpenAI-compatible
+/// chat templates never receive consecutive `user` or `assistant` messages.
+pub fn merge_adjacent_roles(messages: &mut Vec<Message>) {
+    let mut out: Vec<Message> = Vec::with_capacity(messages.len());
+    for message in messages.drain(..) {
+        if let Some(prev) = out.last_mut().filter(|prev| prev.role == message.role) {
+            prev.content.extend(message.content);
+        } else {
+            out.push(message);
+        }
+    }
+    *messages = out;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,5 +410,21 @@ mod tests {
         let before = history.clone();
         answer_dangling_calls(&mut history);
         assert_eq!(history, before);
+    }
+
+    #[test]
+    fn adjacent_same_role_messages_are_merged() {
+        let mut messages = vec![
+            Message::user_text("q"),
+            Message::user_text("extra"),
+            Message::assistant(vec![text("part1")]),
+            Message::assistant(vec![text("part2")]),
+        ];
+        merge_adjacent_roles(&mut messages);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].role, Role::User);
+        assert_eq!(messages[0].content.len(), 2);
+        assert_eq!(messages[1].role, Role::Assistant);
+        assert_eq!(messages[1].content.len(), 2);
     }
 }

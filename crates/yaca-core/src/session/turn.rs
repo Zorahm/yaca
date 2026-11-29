@@ -251,6 +251,9 @@ impl Worker {
             None => self.hear_checked(turn_id, text, attachments, cancel).await,
         };
         let Some(mut opening) = opening else {
+            if cancel.is_cancelled() {
+                return End::Cancelled;
+            }
             // A plugin's hook kept the message from the model, and said why.
             return End::Finished(StopReason::EndTurn);
         };
@@ -311,6 +314,7 @@ impl Worker {
             let request = self.build_request(turn_id, retry_note);
             let mut stream = match self.open_stream(request, cancel).await {
                 Ok(s) => s,
+                Err(_) if cancel.is_cancelled() => return End::Cancelled,
                 // The provider measured what the estimate did not. Compacted
                 // and sent again, once: refused again, what is left does not
                 // fit either, and the provider's words are the answer.
@@ -501,7 +505,7 @@ impl Worker {
     fn pricing_of(&self, routed: Option<&(String, String)>) -> Pricing {
         let session = self.shared.state.lock().unwrap().model.clone();
         self.shared
-            .pricing_of(routed, self.shared.model_info(&session).pricing)
+            .pricing_of(routed, self.shared.model_info(&session).effective_pricing())
     }
 
     /// Background commands that ended on their own since the model last heard
@@ -736,6 +740,7 @@ impl Worker {
                 _ => messages.push(Message::user_text(note)),
             }
         }
+        crate::message::merge_adjacent_roles(&mut messages);
         ProviderRequest {
             model: state.model,
             system,

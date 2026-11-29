@@ -180,7 +180,15 @@ pub fn commit_all(tree: &Path, subject: &str) -> Result<bool, String> {
     };
     let out = run(
         tree,
-        &["commit", "--quiet", "--no-verify", "-m", &message],
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "--no-verify",
+            "-m",
+            &message,
+        ],
         true,
     )
     .map_err(|e| e.to_string())?;
@@ -252,6 +260,8 @@ mod tests {
                 "user.name=t",
                 "-c",
                 "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
                 "commit",
                 "-q",
                 "-m",
@@ -414,6 +424,8 @@ mod tests {
                 "user.name=t",
                 "-c",
                 "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
                 "commit",
                 "-q",
                 "-m",
@@ -426,5 +438,23 @@ mod tests {
 
         let iso = open(&home, &SessionId::new(), true).unwrap().unwrap();
         assert!(Path::new(&iso.path).join("a.txt").exists(), "{}", iso.path);
+    }
+
+    #[test]
+    fn commit_all_ignores_gpg_signing_config() {
+        let dir = repo();
+        git(dir.path(), &["config", "commit.gpgsign", "true"]).unwrap();
+        git(
+            dir.path(),
+            &["config", "gpg.program", "nonexistent-yaca-gpg"],
+        )
+        .unwrap();
+
+        let id = SessionId::new();
+        let iso = open(dir.path(), &id, true).unwrap().unwrap();
+        let tree = PathBuf::from(&iso.path);
+        std::fs::write(tree.join("signed.txt"), "ok\n").unwrap();
+
+        assert!(commit_all(&tree, "should not invoke gpg").unwrap());
     }
 }

@@ -178,34 +178,45 @@ fn matches(pattern: &str, path: &str) -> bool {
     };
 
     let parts: Vec<&str> = pattern.split('*').collect();
-    let mut at = 0usize;
+    if anchored && parts.len() == 1 {
+        return path == parts[0];
+    }
 
-    for (index, part) in parts.iter().enumerate() {
+    let (body_parts, end_bound) = if anchored {
+        match parts.last() {
+            Some(last) if !last.is_empty() => {
+                let Some(prefix) = path.strip_suffix(last) else {
+                    return false;
+                };
+                (&parts[..parts.len() - 1], prefix.len())
+            }
+            _ => (parts.as_slice(), path.len()),
+        }
+    } else {
+        (parts.as_slice(), path.len())
+    };
+
+    let prefix = &path[..end_bound];
+    let mut at = 0usize;
+    for (index, part) in body_parts.iter().enumerate() {
         if part.is_empty() {
             continue;
         }
         // First part must match at the beginning if pattern lacks leading `*`.
         if index == 0 {
-            if !path[at..].starts_with(part) {
+            if !prefix[at..].starts_with(part) {
                 return false;
             }
             at += part.len();
             continue;
         }
-        let Some(found) = path[at..].find(part) else {
+        let Some(found) = prefix[at..].find(part) else {
             return false;
         };
         at += found + part.len();
     }
 
-    if !anchored {
-        return true;
-    }
-    // With `$`, last part must reach the end if it is not `*`.
-    match parts.last() {
-        Some(last) if !last.is_empty() => at == path.len(),
-        _ => true,
-    }
+    true
 }
 
 /// Cache by origin. Key is `scheme://host:port`.
@@ -407,6 +418,8 @@ mod tests {
     fn a_dollar_pins_the_end() {
         let r = rules("User-agent: *\nDisallow: /*.pdf$\n");
         assert!(!allows(&r, "/paper.pdf"));
+        assert!(!allows(&r, "/docs.pdf/secret.pdf"));
+        assert!(allows(&r, "/docs.pdf/readme.txt"));
         assert!(allows(&r, "/paper.pdf.html"));
     }
 

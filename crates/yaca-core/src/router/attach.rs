@@ -25,7 +25,7 @@ pub enum Status {
     /// No file: routing is not configured, and nothing is offered.
     Absent,
     /// The router that would run, as the model switcher lists it.
-    Ready(ModelInfo),
+    Ready(Box<ModelInfo>),
     /// The file is there and unusable. Kept apart from `Absent` because a
     /// router that quietly disappears from the switcher is a typo nobody finds.
     Broken(String),
@@ -49,7 +49,7 @@ pub fn status(config_dir: &Path, providers: &Providers) -> Status {
         |spec| provider::build_with_key(spec.clone(), None),
         |_| None,
     ) {
-        Ok((_, offered)) => Status::Ready(offered),
+        Ok((_, offered)) => Status::Ready(Box::new(offered)),
         Err(e) => Status::Broken(e.to_string()),
     }
 }
@@ -121,7 +121,7 @@ pub fn setup_pricing(
     providers
         .get(setup.provider.name())?
         .model(&setup.model)
-        .map(|m| m.pricing)
+        .map(crate::usage::ModelInfo::effective_pricing)
 }
 
 /// [`decision_setup`] with the backend built by the caller: the tests do not

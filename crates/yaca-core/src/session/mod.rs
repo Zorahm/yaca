@@ -545,7 +545,7 @@ impl Shared {
                     .iter()
                     .find(|m| m.id == *model && m.provider_id == *provider)
             })
-            .map_or(fallback, |m| m.pricing)
+            .map_or(fallback, ModelInfo::effective_pricing)
     }
 
     /// The tools of this session: the core's set, `more` on top, and `Decision`
@@ -1002,8 +1002,14 @@ async fn dispatch(mut rx: mpsc::Receiver<Command>, work: mpsc::Sender<Job>, shar
                 shared.emit_state();
             }
 
-            Command::PreviewCheckpoint { id } => checkpoints::preview(&shared, id).await,
-            Command::RestoreCheckpoint { id } => checkpoints::restore(&shared, id).await,
+            Command::PreviewCheckpoint { id } => {
+                let shared = shared.clone();
+                tokio::spawn(async move { checkpoints::preview(&shared, id).await });
+            }
+            Command::RestoreCheckpoint { id } => {
+                let shared = shared.clone();
+                tokio::spawn(async move { checkpoints::restore(&shared, id).await });
+            }
 
             Command::AnswerPermission { request_id, answer } => {
                 // The rule is issued here, not in the worker: even if
@@ -1068,7 +1074,10 @@ async fn dispatch(mut rx: mpsc::Receiver<Command>, work: mpsc::Sender<Job>, shar
             Command::ApproveMcpServer { server } => shared.mcp.approve(&server),
 
             Command::WatchProcess { id } => shared.processes.watch(id),
-            Command::ReadFileView { path } => changeset::read_view(&shared, path).await,
+            Command::ReadFileView { path } => {
+                let shared = shared.clone();
+                tokio::spawn(async move { changeset::read_view(&shared, path).await });
+            }
             // Only ever removes an entry that is still waiting; see `queue`.
             Command::CancelQueued { id } => shared.queue.cancel(&id),
             // Spawned inside: the walk must not hold up the dispatcher.

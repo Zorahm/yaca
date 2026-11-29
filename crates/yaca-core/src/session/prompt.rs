@@ -130,8 +130,8 @@ pub(super) const DOCUMENTS: &str = "Produce and change documents with code, neve
      `xlsx`, `pptx`). For PDFs, use Read for text and the `pdf` skill for page \
      operations, forms, or visual checks. Write reusable work as a script file, \
      since a script that can be run again is how a document gets fixed after a mistake. Once a \
-     document is written, look at what came out вЂ” read it back or convert it to \
-     images вЂ” before saying it is done.\n\n";
+     document is written, look at what came out — read it back or convert it to \
+     images — before saying it is done.\n\n";
 
 pub(super) const BATCHING: &str = "When several reads or searches do not depend on each other, \
      request them together in one response: they run at the same time. A call that \

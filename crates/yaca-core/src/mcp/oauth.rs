@@ -130,17 +130,35 @@ fn client() -> reqwest::Client {
         .unwrap_or_else(|_| reqwest::Client::new())
 }
 
+pub(crate) fn is_fresh(grant: &Grant) -> bool {
+    grant
+        .expires_at
+        .is_none_or(|at| now() + EXPIRY_MARGIN_SECS < at)
+}
+
 /// An access token for `url` that can be sent now, refreshed first when it
 /// is about to expire. `None` when there is no login, or it could not be
 /// refreshed: the server will answer 401 and ask for one.
 pub async fn bearer(store: &TokenStore, url: &str) -> Option<String> {
+    bearer_grant(store, url).await.map(|g| g.access_token)
+}
+
+pub(crate) async fn bearer_grant(store: &TokenStore, url: &str) -> Option<Grant> {
     let grant = store.load(url)?;
-    let fresh = grant
-        .expires_at
-        .is_none_or(|at| now() + EXPIRY_MARGIN_SECS < at);
-    if fresh {
-        return Some(grant.access_token);
+    if is_fresh(&grant) {
+        return Some(grant);
     }
+    refresh_loaded(store, url, grant).await
+}
+
+/// Forces a refresh of the stored grant using its `refresh_token`, even if
+/// `expires_at` has not yet elapsed (e.g. after a server-side 401).
+pub(crate) async fn refresh_grant(store: &TokenStore, url: &str) -> Option<Grant> {
+    let grant = store.load(url)?;
+    refresh_loaded(store, url, grant).await
+}
+
+async fn refresh_loaded(store: &TokenStore, url: &str, grant: Grant) -> Option<Grant> {
     let refresh = grant.refresh_token.clone()?;
     let mut form = vec![
         ("grant_type", "refresh_token".to_string()),
@@ -159,7 +177,7 @@ pub async fn bearer(store: &TokenStore, url: &str) -> Option<String> {
         ..grant
     };
     let _ = store.save(url, &renewed);
-    Some(renewed.access_token)
+    Some(renewed)
 }
 
 #[derive(Debug, Deserialize)]

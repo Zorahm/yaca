@@ -3,7 +3,7 @@
 //! A one-shot run and `yaca serve` both start chats here, so a chat started from
 //! a phone and one started from a terminal get the same project settings, the
 //! same servers and skills, and the same provider rules. The window builds its
-//! own in `src-tauri`, in the same order. The order below matters: a recorded
+//! own in `apps/desktop/src-tauri`, in the same order. The order below matters: a recorded
 //! chat's model is taken before the caller's choice is laid over it, and the
 //! journal has to exist before a chat can be resumed from it.
 
@@ -37,6 +37,9 @@ pub struct Choice {
     pub journal: bool,
     pub isolate: bool,
     pub additional_roots: Vec<PathBuf>,
+    /// Shared LSP registry across chats in long-lived hosts (`yaca serve`);
+    /// `None` creates a fresh one for a one-shot run.
+    pub lsp_registry: Option<Arc<yaca_core::lsp::runtime::Registry>>,
 }
 
 /// The config and the provider a chat in `project` starts with. The error is
@@ -55,9 +58,9 @@ pub fn session_config(
     // reason as the providers: a server set up in the window must be there
     // from the CLI too.
     config.mcp_servers = yaca_core::mcp::config::load_global(&config_dir)?;
-    config.lsp_registry = Some(std::sync::Arc::new(yaca_core::lsp::runtime::Registry::new(
-        config_dir.clone(),
-    )));
+    config.lsp_registry = Some(choose.lsp_registry.unwrap_or_else(|| {
+        std::sync::Arc::new(yaca_core::lsp::runtime::Registry::new(config_dir.clone()))
+    }));
     config.user_skills = yaca_core::skills::user_dirs(&config_dir);
     // The office skills Yaca ships with, into the human's own folder. A
     // folder that cannot be written is not a reason to refuse the chat: the

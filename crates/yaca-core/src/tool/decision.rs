@@ -230,7 +230,7 @@ pub(crate) async fn collect_text(
         match event? {
             ProviderEvent::TextDelta { text: delta, .. } => text.push_str(&delta),
             ProviderEvent::MessageStart { usage: counts, .. }
-            | ProviderEvent::MessageDelta { usage: counts, .. } => usage.add(counts),
+            | ProviderEvent::MessageDelta { usage: counts, .. } => usage.merge(counts),
             ProviderEvent::Cost { usd } => cost = Some(usd),
             ProviderEvent::AsideUsage {
                 usage,

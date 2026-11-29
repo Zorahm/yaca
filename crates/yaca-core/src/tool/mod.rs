@@ -426,6 +426,15 @@ impl ToolRegistry {
         self
     }
 
+    /// Tools added conditionally per session outside [`ToolRegistry::standard`].
+    pub const SESSION_EXTRA_NAMES: &'static [&'static str] = &[
+        "SearchMessage",
+        "ExtractMessage",
+        "Decision",
+        "Lsp",
+        "Rename",
+    ];
+
     /// The core's full set.
     pub fn standard() -> Self {
         Self::new(vec![
@@ -653,14 +662,8 @@ pub(crate) mod tests_support {
             respect_robots: true,
             web_fetch_model: None,
             aside_ledger: None,
-            web_fetch_pricing: crate::usage::Pricing {
-                input: 0.0,
-                output: 0.0,
-            },
-            decision_pricing: crate::usage::Pricing {
-                input: 0.0,
-                output: 0.0,
-            },
+            web_fetch_pricing: crate::usage::Pricing::default(),
+            decision_pricing: crate::usage::Pricing::default(),
             title_locked: false,
             transcript: None,
             lsp: None,

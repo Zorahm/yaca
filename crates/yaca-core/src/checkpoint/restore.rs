@@ -95,7 +95,13 @@ pub fn apply(
     }
 
     let mut report = RestoreReport::default();
-    for change in plan {
+    // Deletions run before creations/modifications so replacing a directory
+    // subtree with a regular file removes the directory first.
+    for change in plan
+        .iter()
+        .filter(|c| c.kind == ChangeKind::Deleted)
+        .chain(plan.iter().filter(|c| c.kind != ChangeKind::Deleted))
+    {
         let Some(path) = inside(root, &change.path) else {
             report.failed.push(change.path.clone());
             continue;
@@ -105,7 +111,7 @@ pub fn apply(
             // A move is never planned: the rollback sees the two paths it
             // touches as one file arriving and another leaving.
             _ => match target.get(&change.path) {
-                Some(entry) => write(store, &path, entry),
+                Some(entry) => write(store, root, &path, entry),
                 None => false,
             },
         };
@@ -162,12 +168,30 @@ fn inside(root: &Path, rel: &str) -> Option<PathBuf> {
     Some(root.join(candidate))
 }
 
-fn write(store: &Store, path: &Path, entry: &Entry) -> bool {
+fn write(store: &Store, root: &Path, path: &Path, entry: &Entry) -> bool {
     let Ok(bytes) = store.get(&entry.hash) else {
         return false;
     };
+    // Refuse to follow symlinks inside the tree so a symlink planted after the
+    // snapshot cannot redirect a rollback write outside the project root.
     if let Some(parent) = path.parent() {
+        let mut cursor = root.to_path_buf();
+        if let Ok(rel) = parent.strip_prefix(root) {
+            for comp in rel.components() {
+                cursor.push(comp);
+                if let Ok(meta) = std::fs::symlink_metadata(&cursor) {
+                    if meta.file_type().is_symlink() {
+                        return false;
+                    }
+                }
+            }
+        }
         if std::fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() && std::fs::remove_file(path).is_err() {
             return false;
         }
     }
@@ -374,5 +398,20 @@ mod tests {
     fn a_path_leaving_the_project_is_refused() {
         assert!(inside(Path::new("/p"), "../outside.rs").is_none());
         assert!(inside(Path::new("/p"), "src/a.rs").is_some());
+    }
+
+    #[test]
+    fn replacing_a_file_with_a_directory_rolls_back_cleanly() {
+        let mut f = fixture();
+        let foo = f.dir.write("foo", "original\n");
+        let snapshot = f.scan();
+
+        std::fs::remove_file(&foo).unwrap();
+        f.dir.write("foo/bar.rs", "nested\n");
+        let report = f.roll_back_to(&snapshot);
+
+        assert!(report.failed.is_empty(), "{report:?}");
+        assert_eq!(std::fs::read_to_string(&foo).unwrap(), "original\n");
+        assert!(!f.dir.path().join("foo/bar.rs").exists());
     }
 }

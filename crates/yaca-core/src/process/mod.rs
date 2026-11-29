@@ -432,6 +432,7 @@ impl Processes {
             entry.started_at = TsMillis::now();
             entry.finished_at = None;
             entry.pid = pid;
+            entry.file = None;
             entry.stopper = None;
             entry.stop_reported = false;
             true
@@ -827,6 +828,23 @@ mod tests {
 
         // A running row cannot be restarted out from under itself.
         assert!(!procs.restart(id, None));
+    }
+
+    #[test]
+    fn a_restart_clears_the_stale_output_file() {
+        let dir = crate::testutil::TempDir::new();
+        let old_log = dir.write("old.log", "stale output\n");
+        let (procs, _rx) = registry();
+        let id = procs.register("npm run dev".into(), ".".into(), None);
+        procs.set_output_file(id, old_log);
+        procs.finished(id, Some(0));
+
+        assert!(procs.restart(id, None));
+        procs.output(id, vec!["fresh output".into()]);
+
+        let (_, full) = procs.full_output(id).unwrap();
+        assert!(full.contains("fresh output"), "{full}");
+        assert!(!full.contains("stale output"), "{full}");
     }
 
     #[test]

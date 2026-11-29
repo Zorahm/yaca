@@ -1,0 +1,290 @@
+/* Image viewer: the whole window, above the feed and the panels. */
+
+.viewer-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: color-mix(in srgb, var(--sunk) 94%, transparent);
+}
+
+.viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 61;
+  display: flex;
+  flex-direction: column;
+  outline: none;
+}
+
+.viewer-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--h-top);
+  padding: 0 12px 0 16px;
+}
+
+.viewer-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font: 400 12px var(--mono);
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewer-feedback {
+  max-width: 55%;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.viewer-feedback:empty {
+  position: absolute;
+}
+
+.pop.viewer-menu {
+  z-index: 62;
+}
+
+/* The frame the picture lives in: pan and scale are measured from its centre. */
+.viewer-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.viewer-dragging {
+  cursor: grabbing;
+}
+
+.viewer-stage[data-bg="dark"] {
+  background: rgb(18 21 24);
+}
+
+.viewer-stage[data-bg="light"] {
+  background: rgb(244 246 245);
+}
+
+.viewer-stage[data-bg="checker"] {
+  background-color: var(--surface);
+  background-image:
+    linear-gradient(45deg, var(--sunk) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--sunk) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--sunk) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--sunk) 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+}
+
+.viewer-stage[data-bg="dark"] .viewer-note {
+  color: rgb(231 235 233);
+}
+
+.viewer-stage[data-bg="light"] .viewer-note {
+  color: rgb(27 32 36);
+}
+
+.viewer-image {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  max-width: none;
+  transform-origin: center;
+  /* An enlarged screenshot must stay sharp: text is read in it. */
+  image-rendering: auto;
+  pointer-events: none;
+}
+
+.viewer-note {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.viewer-failed {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.viewer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: var(--h-bar);
+  padding: 0 12px;
+}
+
+.viewer-count {
+  min-width: 52px;
+  font: 400 12px var(--mono);
+  color: var(--muted);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.viewer-gap {
+  width: 16px;
+}
+
+.viewer-one {
+  font: 500 11px var(--mono);
+}
+
+/* --- attachment tile: picture, file, folder (§7.2, §5.1) ---------------- */
+
+/* One size, whatever the content: a row reads as a list. */
+.tile {
+  --tile: 128px;
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  width: var(--tile);
+  height: var(--tile);
+}
+
+/* In the composer the tiles are a step smaller than in the conversation, but
+   large enough to tell one screenshot from another. */
+.tile-small {
+  --tile: 120px;
+}
+
+.tile-face {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  width: 100%;
+  height: 100%;
+  padding: 10px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  background: var(--sunk);
+  color: var(--muted);
+  text-align: left;
+  /* A message card keeps spaces and line breaks; a tile has no use for them. */
+  white-space: normal;
+}
+
+.tile-small .tile-face {
+  padding: 8px;
+}
+
+.tile-image {
+  padding: 0;
+  cursor: zoom-in;
+}
+
+.tile-image:hover,
+.tile-image:focus-visible {
+  border-color: var(--line-strong);
+}
+
+.tile-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* What was attached is no longer on disk. */
+.tile-gone {
+  border-style: dashed;
+}
+
+.tile-name {
+  display: -webkit-box;
+  overflow: hidden;
+  font: 500 11.5px/1.3 var(--sans);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+.tile-gone .tile-name {
+  color: var(--muted);
+}
+
+.tile-drop {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--muted);
+}
+
+/* Shown on hover and on focus: `opacity`, not `display`, so the keyboard
+   still reaches it (§14). */
+.tile-drop {
+  opacity: 0;
+}
+
+.tile:hover .tile-drop,
+.tile:focus-within .tile-drop {
+  opacity: 1;
+}
+
+.tile-drop:hover {
+  border-color: var(--err);
+  color: var(--err);
+}
+
+/* --- picture in an expanded `ReadImage` row ----------------------------- */
+
+.thumb {
+  display: block;
+  margin: 6px 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--sunk);
+  cursor: zoom-in;
+}
+
+.thumb:hover,
+.thumb:focus-visible {
+  border-color: var(--line-strong);
+}
+
+.thumb img {
+  display: block;
+  max-width: min(100%, 360px);
+  max-height: 260px;
+  object-fit: contain;
+}
+
+/* Nothing hovers on a touch screen: the cross that takes an image back off a
+   message stands on its tile, with a margin a finger can hit. */
+@media (hover: none) {
+  .tile-drop {
+    opacity: 1;
+  }
+}
+
+@media (pointer: coarse) {
+  .tile-drop::after {
+    content: "";
+    position: absolute;
+    inset: -8px;
+  }
+}

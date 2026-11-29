@@ -1,0 +1,19 @@
+.yak-mascot {
+  display: block;
+  flex-shrink: 0;
+  width: 64px;
+  height: 64px;
+  color: var(--ink);
+  border-radius: 50%;
+}
+
+.yak-mascot svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.yak-mascot .yaca-mark-core {
+  fill: var(--accent);
+}

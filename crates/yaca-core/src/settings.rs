@@ -207,10 +207,16 @@ impl HooksSettings {
                 // An MCP tool is named by its server, which is not running
                 // when the file is read: the prefix is all that can be checked.
                 let known_name = registry.names().any(|name| name == hook.matcher)
+                    || crate::tool::ToolRegistry::SESSION_EXTRA_NAMES
+                        .contains(&hook.matcher.as_str())
                     || crate::mcp::RESOURCE_TOOLS.contains(&hook.matcher.as_str())
                     || hook.matcher.starts_with(crate::mcp::TOOL_PREFIX);
                 if hook.matcher != "*" && !known_name {
-                    let known = registry.names().collect::<Vec<_>>().join(", ");
+                    let known = registry
+                        .names()
+                        .chain(crate::tool::ToolRegistry::SESSION_EXTRA_NAMES.iter().copied())
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     return Err(format!(
                         "{here}.match: \"{}\" - no such tool; allowed: * or one of names: {known}",
                         hook.matcher
@@ -840,5 +846,17 @@ mod tests {
         assert_eq!(settings.compact_model_or("opus"), "opus");
         settings.compact_model = Some("haiku".into());
         assert_eq!(settings.compact_model_or("opus"), "haiku");
+    }
+
+    #[test]
+    fn hooks_accept_conditional_session_tools() {
+        for tool in ["Rename", "Lsp", "Decision", "SearchMessage", "ExtractMessage"] {
+            let dir = TempDir::new();
+            dir.write(
+                ".yaca/settings.json",
+                &format!(r#"{{ "hooks": {{ "preToolUse": [{{ "match": "{tool}", "command": "true" }}] }} }}"#),
+            );
+            assert!(Settings::load(dir.path()).is_ok(), "{tool} should be valid");
+        }
     }
 }

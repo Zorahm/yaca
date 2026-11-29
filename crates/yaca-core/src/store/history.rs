@@ -60,15 +60,20 @@ pub enum Record {
         turn: TurnId,
         fingerprint: Fingerprint,
     },
+    /// §9: a name typed by hand. Appended to the journal so deleting the
+    /// derived `.meta.json` sidecar and rebuilding keeps the human's title.
+    #[serde(rename_all = "camelCase")]
+    Renamed { title: String },
 }
 
 impl Record {
-    pub fn turn(&self) -> &TurnId {
+    pub fn turn(&self) -> Option<&TurnId> {
         match self {
             Record::Prompt { turn, .. }
             | Record::Message { turn, .. }
             | Record::Reset { turn, .. }
-            | Record::Prefix { turn, .. } => turn,
+            | Record::Prefix { turn, .. } => Some(turn),
+            Record::Renamed { .. } => None,
         }
     }
 }
@@ -148,7 +153,7 @@ pub fn messages(records: Vec<Record>) -> Vec<Message> {
             // The same function the live session cut with, or the history
             // reopens different from the one later reasoning was bound to.
             Record::Prefix { .. } => strip_thinking(&mut out),
-            Record::Prompt { .. } | Record::Reset { .. } => {}
+            Record::Prompt { .. } | Record::Reset { .. } | Record::Renamed { .. } => {}
         }
     }
     out
@@ -172,10 +177,14 @@ pub fn through(records: Vec<Record>, turn: &TurnId) -> Vec<Record> {
     let mut out = Vec::new();
     let mut past = false;
     for record in records {
-        if past && record.turn() != turn {
+        if let Some(rec_turn) = record.turn() {
+            if past && rec_turn != turn {
+                break;
+            }
+            past = rec_turn == turn;
+        } else if past {
             break;
         }
-        past = record.turn() == turn;
         out.push(record);
     }
     out
@@ -335,7 +344,7 @@ mod tests {
         ];
         let cut = through(records, &TurnId::from("t2"));
         assert_eq!(cut.len(), 4);
-        assert_eq!(cut.last().unwrap().turn().as_str(), "t2");
+        assert_eq!(cut.last().unwrap().turn().unwrap().as_str(), "t2");
     }
 
     #[test]

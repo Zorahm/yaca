@@ -3,7 +3,7 @@
 //! A slide's text is spread over shapes, and a shape over paragraphs, and a
 //! paragraph over runs: the same shape as a Word document, under the drawing
 //! schema. What is put back here is the reading order the file keeps, not the
-//! order on the page вЂ” PowerPoint stores shapes in the order they were added,
+//! order on the page — PowerPoint stores shapes in the order they were added,
 //! which is usually the order a person wrote them.
 //!
 //! Speaker notes are read too. In a deck made to be presented, the slide holds
@@ -171,10 +171,8 @@ fn slide_text(xml: &str) -> Result<String, ToolError> {
                         out.push('\n');
                     }
                 }
-                b"sp" | b"graphicFrame" => {
-                    if cell.is_none() {
-                        out.push('\n');
-                    }
+                b"sp" | b"graphicFrame" if cell.is_none() => {
+                    out.push('\n');
                 }
                 b"tc" => {
                     if let Some(cell) = cell.take() {

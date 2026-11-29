@@ -109,6 +109,12 @@ impl Recorder {
     /// once rather than at the turn's end: the panel reads the file, and the
     /// human has just watched the name change.
     pub fn rename(&self, title: &str) -> std::io::Result<()> {
+        if !self.events.path().exists() {
+            return Ok(());
+        }
+        self.messages.append(&Record::Renamed {
+            title: title.trim().to_string(),
+        });
         let meta = {
             let mut meta = self.meta.lock().unwrap();
             meta.rename(title);

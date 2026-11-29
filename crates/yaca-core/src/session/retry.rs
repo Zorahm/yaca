@@ -22,7 +22,15 @@ pub(crate) async fn open(
 ) -> Result<ProviderStream, ProviderError> {
     let mut attempt = 1;
     loop {
-        match provider.stream(request.clone()).await {
+        if cancel.is_cancelled() {
+            return Err(ProviderError::Network("cancelled".into()));
+        }
+        let outcome = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(ProviderError::Network("cancelled".into())),
+            res = provider.stream(request.clone()) => res,
+        };
+        match outcome {
             Ok(stream) => return Ok(stream),
             Err(err) if err.is_retryable() && attempt < MAX_ATTEMPTS => {
                 let delay = backoff(attempt, retry_after(&err));
@@ -57,4 +65,50 @@ fn backoff(attempt: u32, hinted: Option<Duration>) -> Duration {
         return d.min(Duration::from_secs(60));
     }
     Duration::from_millis(500 * 2u64.pow(attempt.min(6) - 1)).min(Duration::from_secs(30))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+
+    struct HangingProvider;
+
+    #[async_trait]
+    impl Provider for HangingProvider {
+        fn name(&self) -> &str {
+            "hanging"
+        }
+
+        async fn stream(&self, _req: ProviderRequest) -> Result<ProviderStream, ProviderError> {
+            std::future::pending::<()>().await;
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelling_interrupts_a_hung_stream_open() {
+        let cancel = CancellationToken::new();
+        let stopper = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            stopper.cancel();
+        });
+        let req = ProviderRequest {
+            model: "m".into(),
+            system: String::new(),
+            messages: vec![],
+            tools: vec![],
+            max_tokens: 100,
+            effort: None,
+            thinking: false,
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            open(&HangingProvider, req, &cancel, |_| {}),
+        )
+        .await;
+        assert!(result.is_ok(), "open did not stop when cancelled");
+        assert!(result.unwrap().is_err());
+    }
 }

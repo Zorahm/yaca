@@ -18,7 +18,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use super::config::{language_id, ServerSpec};
 use super::wire::{Incoming, Wire};
 use super::LspError;
-use crate::uri::file_uri;
+use crate::uri::{canonical_uri, file_uri};
 
 type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, LspError>>>>>;
 
@@ -279,11 +279,12 @@ impl Client {
 
     /// How many times the server has published diagnostics for `uri`.
     pub(crate) fn published(&self, uri: &str) -> u64 {
+        let key = canonical_uri(uri);
         self.diagnostics
             .by_uri
             .lock()
             .unwrap()
-            .get(uri)
+            .get(&key)
             .map_or(0, |p| p.count)
     }
 
@@ -315,6 +316,7 @@ impl Client {
                 }
             }
         }
+        let key = canonical_uri(uri);
         let mut ticks = self.diagnostics.tick.subscribe();
         let deadline = tokio::time::sleep(wait);
         tokio::pin!(deadline);
@@ -324,7 +326,7 @@ impl Client {
                 .by_uri
                 .lock()
                 .unwrap()
-                .get(uri)
+                .get(&key)
                 .and_then(|report| {
                     let matches =
                         version.is_none() || report.version.is_none() || report.version == version;
@@ -349,7 +351,7 @@ impl Client {
             .by_uri
             .lock()
             .unwrap()
-            .get(uri)
+            .get(&key)
             .map(|p| p.items.clone())
             .unwrap_or_default();
         (items, false)
@@ -402,7 +404,7 @@ async fn read(
                         .unwrap_or_default();
                     {
                         let mut by_uri = diagnostics.by_uri.lock().unwrap();
-                        let slot = by_uri.entry(uri.to_string()).or_default();
+                        let slot = by_uri.entry(canonical_uri(uri)).or_default();
                         slot.count += 1;
                         slot.version = params.get("version").and_then(Value::as_i64);
                         slot.items = items;
@@ -497,5 +499,12 @@ mod tests {
         assert!(
             matches!(err, LspError::Rpc { code: -32801, ref message } if message == "content modified")
         );
+    }
+
+    #[test]
+    fn canonical_uri_matches_encoded_windows_and_non_ascii_uris() {
+        let ours = file_uri(Path::new(r"C:\Kod\é.rs"));
+        let server = "file:///c%3A/Kod/%C3%A9.rs";
+        assert_eq!(canonical_uri(server), ours);
     }
 }

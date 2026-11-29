@@ -26,10 +26,7 @@ fn info(id: &str, ctx: u32, out: u32, effort: bool, thinking: bool) -> ModelInfo
         display_name: id.into(),
         context_max: ctx,
         max_output: out,
-        pricing: Pricing {
-            input: 1.0,
-            output: 2.0,
-        },
+        pricing: Pricing::new(1.0, 2.0),
         supports_effort: effort,
         reasoning: effort.then(|| crate::reasoning::ReasoningCapabilities {
             supported_efforts: Some(vec![Effort::Low, Effort::Medium, Effort::High]),
@@ -538,10 +535,7 @@ async fn the_offered_model_aggregates_its_targets() {
     // The small default is the smallest window and the one whose guess it is;
     // only the big one sees images.
     providers.list[1].models[0] = ModelInfo {
-        pricing: Pricing {
-            input: 0.5,
-            output: 0.75,
-        },
+        pricing: Pricing::new(0.5, 0.75),
         context_source: ContextSource::DefaultGuess,
         supports_images: false,
         ..info("tiny", 8_000, 1_000, false, false)
@@ -562,10 +556,7 @@ async fn the_offered_model_aggregates_its_targets() {
     assert!(offered.supports_images, "one capable target is enough");
     assert_eq!(
         offered.pricing,
-        Pricing {
-            input: 0.5,
-            output: 0.75
-        },
+        Pricing::new(0.5, 0.75),
         "priced by the default"
     );
 
@@ -577,4 +568,100 @@ async fn the_offered_model_aggregates_its_targets() {
             .collect::<Vec<_>>(),
         [("small", "tiny"), ("big", "large")]
     );
+    assert_eq!(
+        offered.normalize_effort(Effort::High),
+        Effort::High,
+        "virtual model exposes target effort capabilities"
+    );
+    assert_eq!(offered.request_effort(Effort::High), Some(Effort::High));
+}
+
+#[tokio::test]
+async fn a_known_target_model_id_forwards_directly() {
+    let rig = Rig::new(vec![], vec![], vec![Turn::Events(script_text("direct"))]);
+    let (router, _) = rig.router();
+
+    let mut req = request(vec![user("hello")]);
+    req.model = "large".into();
+    let events = collect(&router, req).await;
+
+    assert_eq!(events[0], routed(None, "big", "large", &[]));
+    assert!(seen(&rig.decider).is_empty());
+    assert_eq!(seen(&rig.big).len(), 1);
+    assert_eq!(seen(&rig.big)[0].model, "large");
+}
+
+#[tokio::test]
+async fn tool_results_with_internal_notes_do_not_reroute_mid_turn() {
+    let rig = Rig::new(
+        vec![judge(CODE_YES)],
+        vec![],
+        vec![
+            Turn::Events(script_text("a")),
+            Turn::Events(script_text("b")),
+        ],
+    );
+    let (router, _) = rig.router();
+
+    collect(&router, request(vec![user("write a parser")])).await;
+    let calls = Message::assistant(vec![ContentBlock::ToolUse {
+        id: "c1".into(),
+        name: "Bash".into(),
+        input: serde_json::json!({}),
+    }]);
+    let results = Message::tool_results(vec![
+        ContentBlock::ToolResult {
+            tool_use_id: "c1".into(),
+            content: "ok".into(),
+            is_error: false,
+        },
+        ContentBlock::Text {
+            text: "[background commands ended]\n- command 1 exited".into(),
+        },
+    ]);
+    let two = collect(&router, request(vec![user("write a parser"), calls, results])).await;
+
+    assert_eq!(two[0], routed(Some("code"), "big", "large", &["code"]));
+    assert_eq!(seen(&rig.decider).len(), 1);
+}
+
+#[tokio::test]
+async fn one_blind_target_does_not_blind_vision_capable_targets() {
+    let rig = Rig::new(
+        vec![judge(CODE_NO), judge(CODE_YES)],
+        vec![
+            Turn::Fail(ProviderError::Http {
+                status: 400,
+                message: "image input not supported".into(),
+                retry_after_s: None,
+            }),
+            Turn::Events(script_text("small without image")),
+        ],
+        vec![Turn::Events(script_text("big saw image"))],
+    );
+    let (router, _) = rig.router();
+    let img = Message {
+        role: Role::User,
+        content: vec![
+            ContentBlock::Text {
+                text: "describe".into(),
+            },
+            ContentBlock::Image {
+                media_type: "image/png".into(),
+                data: "ZmFrZQ==".into(),
+                width: 1,
+                height: 1,
+            },
+        ],
+    };
+
+    collect(&router, request(vec![img.clone()])).await;
+    collect(
+        &router,
+        request(vec![img, said("ok"), user("write a parser")]),
+    )
+    .await;
+
+    assert!(!crate::message::has_images(&seen(&rig.small)[1].messages));
+    assert!(crate::message::has_images(&seen(&rig.big)[0].messages));
 }

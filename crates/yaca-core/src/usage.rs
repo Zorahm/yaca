@@ -27,6 +27,24 @@ impl TokenCounts {
         self.cache_read += other.cache_read;
     }
 
+    /// Merges cumulative usage from a later event of the same response,
+    /// replacing any non-zero counter while keeping earlier fields that the
+    /// later event left as zero.
+    pub fn merge(&mut self, other: TokenCounts) {
+        if other.input > 0 {
+            self.input = other.input;
+        }
+        if other.output > 0 {
+            self.output = other.output;
+        }
+        if other.cache_write > 0 {
+            self.cache_write = other.cache_write;
+        }
+        if other.cache_read > 0 {
+            self.cache_read = other.cache_read;
+        }
+    }
+
     /// How much of the context window is occupied right now.
     ///
     /// Computed from the last response, not summed over the session: the history
@@ -91,26 +109,46 @@ pub struct UsageSnapshot {
 }
 
 /// Model price, dollars per million tokens.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct Pricing {
     pub input: f64,
     pub output: f64,
+    /// Explicit cache read price per million tokens; falls back to `0.10 * input`.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read: Option<f64>,
+    /// Explicit cache write price per million tokens; falls back to `1.25 * input`.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write: Option<f64>,
 }
 
 impl Pricing {
-    /// Anthropic's cache multipliers: writes ~1.25× the input price, reads ~0.1×.
+    pub const fn new(input: f64, output: f64) -> Self {
+        Self {
+            input,
+            output,
+            cache_read: None,
+            cache_write: None,
+        }
+    }
+
+    /// Cost in dollars. Uses explicit cache prices when known; otherwise falls
+    /// back to Anthropic's multipliers (writes ~1.25× input, reads ~0.10×).
     pub fn cost(&self, t: TokenCounts) -> f64 {
         let m = 1e-6;
         // OpenRouter's -1 means that the eventual route determines the rate.
         // It must not make an estimate negative before reported cost arrives.
         let input = self.input.max(0.0);
         let output = self.output.max(0.0);
+        let cache_write = self.cache_write.unwrap_or(input * 1.25).max(0.0);
+        let cache_read = self.cache_read.unwrap_or(input * 0.10).max(0.0);
         t.input as f64 * input * m
             + t.output as f64 * output * m
-            + t.cache_write as f64 * input * 1.25 * m
-            + t.cache_read as f64 * input * 0.10 * m
+            + t.cache_write as f64 * cache_write * m
+            + t.cache_read as f64 * cache_read * m
     }
 }
 
@@ -349,6 +387,16 @@ pub struct ModelInfo {
 }
 
 impl ModelInfo {
+    /// Pricing with this model's explicit per-million cache rates folded in.
+    pub fn effective_pricing(&self) -> Pricing {
+        Pricing {
+            input: self.pricing.input,
+            output: self.pricing.output,
+            cache_read: self.cache_read.or(self.pricing.cache_read),
+            cache_write: self.cache_write.or(self.pricing.cache_write),
+        }
+    }
+
     /// Unsupported saved picks use provider defaults rather than another depth.
     pub fn normalize_effort(&self, effort: crate::intent::Effort) -> crate::intent::Effort {
         if self.supports_effort
@@ -454,10 +502,7 @@ pub fn price_of(id: &str) -> Option<Pricing> {
         .iter()
         .filter(|(prefix, _, _)| id.starts_with(prefix))
         .max_by_key(|(prefix, _, _)| prefix.len())
-        .map(|(_, input, output)| Pricing {
-            input: *input,
-            output: *output,
-        })
+        .map(|(_, input, output)| Pricing::new(*input, *output))
 }
 
 /// The models a session built by hand starts with: tests and the mock
@@ -471,10 +516,7 @@ pub fn catalog() -> Vec<ModelInfo> {
         display_name: name.to_string(),
         context_max: ctx,
         max_output: out,
-        pricing: price_of(id).unwrap_or(Pricing {
-            input: 0.0,
-            output: 0.0,
-        }),
+        pricing: price_of(id).unwrap_or_default(),
         supports_effort: true,
         reasoning: Some(crate::reasoning::ReasoningCapabilities {
             supported_efforts: Some(vec![
@@ -532,10 +574,7 @@ pub fn unknown_model(id: &str) -> ModelInfo {
         display_name: id.to_string(),
         context_max: DEFAULT_CONTEXT_MAX,
         max_output: DEFAULT_MAX_OUTPUT,
-        pricing: price_of(id).unwrap_or(Pricing {
-            input: 0.0,
-            output: 0.0,
-        }),
+        pricing: price_of(id).unwrap_or_default(),
         supports_effort: false,
         reasoning: None,
         supports_thinking: false,
@@ -643,7 +682,9 @@ mod tests {
         assert_eq!(
             Pricing {
                 input: -1.0,
-                output: -1.0
+                output: -1.0,
+                cache_read: Some(-1.0),
+                cache_write: Some(-1.0),
             }
             .cost(TokenCounts {
                 input: 1_000,
@@ -657,10 +698,7 @@ mod tests {
 
     #[test]
     fn cache_is_cheaper_than_fresh_input() {
-        let p = Pricing {
-            input: 5.0,
-            output: 25.0,
-        };
+        let p = Pricing::new(5.0, 25.0);
         let fresh = p.cost(TokenCounts {
             input: 1_000_000,
             ..Default::default()
@@ -674,11 +712,24 @@ mod tests {
     }
 
     #[test]
+    fn explicit_cache_prices_override_anthropic_multipliers() {
+        let mut model = unknown_model("openai/gpt-5");
+        model.pricing = Pricing::new(2.0, 10.0);
+        model.cache_read = Some(0.5);
+        model.cache_write = Some(0.0);
+
+        let cost = model.effective_pricing().cost(TokenCounts {
+            input: 1_000_000,
+            output: 1_000_000,
+            cache_read: 1_000_000,
+            cache_write: 1_000_000,
+        });
+        assert!((cost - 12.5).abs() < 1e-9, "got {cost}");
+    }
+
+    #[test]
     fn a_side_request_costs_money_without_moving_the_ring() {
-        let p = Pricing {
-            input: 5.0,
-            output: 25.0,
-        };
+        let p = Pricing::new(5.0, 25.0);
         let mut meter = UsageMeter::default();
         meter.record(
             TokenCounts {
@@ -712,10 +763,7 @@ mod tests {
                 input: 100_000,
                 ..Default::default()
             },
-            Pricing {
-                input: 5.0,
-                output: 25.0,
-            },
+            Pricing::new(5.0, 25.0),
         );
         let spent = meter.snapshot(200_000).cost_usd;
 
@@ -733,10 +781,7 @@ mod tests {
                 input: 25_000,
                 ..Default::default()
             },
-            Pricing {
-                input: 5.0,
-                output: 25.0,
-            },
+            Pricing::new(5.0, 25.0),
         );
         assert_eq!(meter.snapshot(200_000).context_used, 25_000);
     }

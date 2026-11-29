@@ -28,8 +28,12 @@ impl AnthropicProvider {
     /// The key is optional: the description may not ask for it at all — see
     /// `ProviderSpec::needs_key`.
     pub fn new(spec: ProviderSpec, key: Option<String>) -> Self {
+        let http = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         AnthropicProvider {
-            http: reqwest::Client::new(),
+            http,
             spec,
             key,
         }

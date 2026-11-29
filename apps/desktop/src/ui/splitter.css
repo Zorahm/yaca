@@ -1,0 +1,56 @@
+/*
+ * The handle on the edge of a resizable column (Splitter.tsx).
+ *
+ * Nothing is drawn until it is wanted: the column's own border is the resting
+ * state. Under the pointer a line appears, and it turns to the accent while
+ * the column is being dragged or the handle holds the keyboard focus.
+ */
+
+.splitter {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 2;
+  width: 10px;
+  cursor: col-resize;
+  /* A touch drag would otherwise scroll the page under the handle. */
+  touch-action: none;
+  outline: none;
+}
+
+.splitter-left {
+  left: -1px;
+}
+
+.splitter-right {
+  right: -5px;
+}
+
+.splitter::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 2px;
+  background: var(--line-strong);
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+
+.splitter:hover::after {
+  opacity: 1;
+}
+
+.splitter-on::after,
+.splitter:focus-visible::after {
+  background: var(--accent);
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .splitter::after {
+    transition: none;
+  }
+}

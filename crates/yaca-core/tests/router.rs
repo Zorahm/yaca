@@ -29,10 +29,7 @@ fn info(id: &str, ctx: u32, out: u32, effort: bool) -> ModelInfo {
         display_name: id.into(),
         context_max: ctx,
         max_output: out,
-        pricing: Pricing {
-            input: 1.0,
-            output: 2.0,
-        },
+        pricing: Pricing::new(1.0, 2.0),
         supports_effort: effort,
         supports_thinking: effort,
         context_source: ContextSource::ProviderReported,

@@ -104,48 +104,67 @@ pub async fn run(
     tokio::pin!(deadline);
 
     let mut capture = Capture::default();
-    let ending = loop {
+    let mut halt = loop {
         tokio::select! {
             biased;
-            _ = cancel.cancelled() => break Ending::Stopped,
-            _ = &mut deadline => break Ending::TimedOut,
+            _ = cancel.cancelled() => break Some(Ending::Stopped),
+            _ = &mut deadline => break Some(Ending::TimedOut {
+                secs: limit.as_secs(),
+            }),
             chunk = output.recv() => match chunk {
                 Some(raw) => capture.push(&raw),
-                None => break Ending::Done,
+                None => break None,
             },
         }
     };
 
-    if !matches!(ending, Ending::Done) {
+    let status = if halt.is_none() {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                halt = Some(Ending::Stopped);
+                None
+            }
+            _ = &mut deadline => {
+                halt = Some(Ending::TimedOut {
+                    secs: limit.as_secs(),
+                });
+                None
+            }
+            status = child.wait() => Some(status),
+        }
+    } else {
+        None
+    };
+
+    if let Some(ending) = halt {
         if let Some(pid) = pid {
             let _ = tokio::task::spawn_blocking(move || kill::tree(pid)).await;
         }
         // Reaped although the answer may be discarded: an unwaited child stays
         // in the process table as a zombie.
-        let _ = child.wait().await;
-    }
-
-    match ending {
-        Ending::Stopped => Verdict::Stopped,
-        Ending::TimedOut => Verdict::TimedOut {
-            secs: limit.as_secs(),
-            output: capture.render(),
-        },
-        Ending::Done => match child.wait().await {
-            Ok(status) if status.success() => Verdict::Passed,
-            Ok(status) => Verdict::Failed {
-                code: status.code(),
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await;
+        return match ending {
+            Ending::Stopped => Verdict::Stopped,
+            Ending::TimedOut { secs } => Verdict::TimedOut {
+                secs,
                 output: capture.render(),
             },
-            Err(err) => Verdict::Broken(err.to_string()),
+        };
+    }
+
+    match status.expect("status is set when halt is None") {
+        Ok(status) if status.success() => Verdict::Passed,
+        Ok(status) => Verdict::Failed {
+            code: status.code(),
+            output: capture.render(),
         },
+        Err(err) => Verdict::Broken(err.to_string()),
     }
 }
 
 enum Ending {
-    /// Both pipes reached EOF: the command has said everything it will say.
-    Done,
-    TimedOut,
+    TimedOut { secs: u64 },
     Stopped,
 }
 

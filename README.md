@@ -1,7 +1,7 @@
 <h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="public/Yaca/yaca-lockup-dark.svg">
-    <img src="public/Yaca/yaca-lockup.svg" alt="Yaca" height="64">
+    <source media="(prefers-color-scheme: dark)" srcset="apps/desktop/public/Yaca/yaca-lockup-dark.svg">
+    <img src="apps/desktop/public/Yaca/yaca-lockup.svg" alt="Yaca" height="64">
   </picture>
 </h1>
 
@@ -41,10 +41,11 @@ The current release is `1.0.9`. Installers (Windows NSIS, macOS dmg, Linux deb a
 
 **Windows:** download `Yaca_<version>_x64-setup.exe` from the [Releases](../../releases) page and run it. It installs per user and needs no administrator rights.
 
-**From source** (all platforms) needs [Node.js](https://nodejs.org/) 20+ and [Rust](https://rustup.rs/). From the project root:
+**From source** (all platforms) needs [Node.js](https://nodejs.org/) 20+ and [Rust](https://rustup.rs/). Run these commands from the project root.
 
 ```bash
-npm install
+cd apps/desktop
+npm ci
 npm run tauri dev
 ```
 
@@ -177,36 +178,42 @@ The globe beside the panel button opens the browser column: one page per chat, s
 
 An Android phone can attach to the desktop app's live chats: list projects and chats, open or attach to one, send messages and answer permission requests. The agent still runs on the desktop, and a turn started at the desk can be approved from the phone.
 
+The phone shows tool calls as they are prepared, sent file cards with delivery details, and both the diff and the current text of a changed file.
+
+When starting a chat on the phone, pick the project and then a model with its provider, or use the project's defaults. An open chat can switch between models from its current provider.
+
 The server is off by default. Enabling it (`remote/settings.json` in the app settings directory, or the `set_remote` command) starts a TLS server whose certificate the phone pins from a pairing QR code; each paired phone then holds its own token, and the desktop keeps only its hash. The default port is 47820. Related commands: `remote_status`, `set_remote(enabled, port)`, `remote_pairing`, `revoke_device(id)`. For a headless machine, use `yaca serve`.
 
-The app is in `android/`: Kotlin, Jetpack Compose and Material 3. `android/core` (wire types, feed reducer, connection client) builds without the Android SDK:
+The Kotlin app uses Jetpack Compose and Material 3. Its core module contains the wire types, feed reducer and connection client and builds without the Android SDK.
 
 ```bash
-cd android && ./gradlew -p core test       # core, no SDK
-cd android && ./gradlew :app:assembleDebug  # app, needs compileSdk 36
+cd apps/android
+./gradlew -p core test       # core, no SDK
+./gradlew :app:assembleDebug # app, needs compileSdk 36
 ```
 
-The wire format is checked from both sides: the Rust tests write an example of every message and event to `android/core/src/test/resources/fixtures/`, and the Kotlin tests decode and re-encode each line.
+The Rust tests write an example of every message and event to `apps/android/core/src/test/resources/fixtures/`. The Kotlin tests decode and re-encode each line.
 
 ## Known Gaps
 
 - **macOS and Linux bundles have never been built or run**, and updates there are untested. The browser column is Windows only: the engine interface is implemented for WebView2.
 - **No settings screen for the phone server:** enabling it, choosing a port, showing the QR code and revoking devices work only through the commands above.
 - **Phone-opened chats do not appear in the desktop sidebar**, and resuming one from the sidebar opens a second session on its journal.
-- **The Android app has never been compiled** (the SDK was not installed when it was written); the core is built and tested, the app only read.
-- **The phone has no profile switch**, no whole-file tab in the diff panel, and file downloads and rich previews stay on the desktop.
+- **The phone has no profile switch.** Sent file downloads and rich previews are available on the desktop.
 - **Office previews show extracted text and tables, not the original page or slide layout.** Download keeps the original bytes.
 - **Formats from before Office 2007** (`.doc`, `.xls`, `.ppt`) and scanned PDFs need conversion or OCR first.
 
 ## Architecture
 
 ```
-crates/yaca-core/   core: agent loop, tools, permissions, checkpoints, model router
-crates/yaca-cli/    headless CLI over the core
-crates/yaca-evals/  agent evaluation benchmarks
-crates/yaca-remote/ phone client's server (TLS + WebSocket)
-src-tauri/          Tauri desktop shell
-src/                React and TypeScript UI
+apps/desktop/src/       React and TypeScript UI
+apps/desktop/src-tauri/  Tauri desktop shell and installer
+apps/android/           Android app and Kotlin core
+crates/yaca-core/       agent loop, tools, permissions, checkpoints, model router
+crates/yaca-cli/        headless CLI over the core
+crates/yaca-evals/      evaluation runner
+crates/yaca-remote/     phone client's server (TLS + WebSocket)
+evals/                  evaluation tasks and Harbor integration
 ```
 
 The core knows nothing about windows or webviews: it consumes commands and emits an event stream, and the UI is a reactive projection of that stream.
@@ -216,11 +223,12 @@ The core knows nothing about windows or webviews: it consumes commands and emits
 ```bash
 cargo test --workspace
 cargo clippy --workspace --all-targets
-npm test
+npm --prefix apps/desktop test
+cd apps/desktop
 npx tauri build --bundles nsis   # Windows installer in target/release/bundle/nsis/
 ```
 
-Pushing a `v*` tag (it must equal the version in `src-tauri/tauri.conf.json`) runs `.github/workflows/release.yml`, which builds the installers and creates a draft release. Tags with a suffix are marked as pre-releases.
+Pushing a `v*` tag matching the version in `apps/desktop/src-tauri/tauri.conf.json` runs `.github/workflows/release.yml`, which builds the installers and creates a draft release. Tags with a suffix are marked as pre-releases.
 
 Coding guidelines are in [CLAUDE.md](CLAUDE.md); open questions are in [TODO.md](TODO.md).
 

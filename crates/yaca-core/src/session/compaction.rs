@@ -123,6 +123,7 @@ impl Worker {
                 });
                 return false;
             }
+            Err(_) if cancel.is_cancelled() => return false,
             Err(err) => {
                 self.emit(AgentEvent::Error {
                     code: err.code(),
@@ -239,7 +240,7 @@ impl Worker {
         let mut summary = String::new();
         // A routing provider says which model it chose before anything else of
         // the reply, so the usage events below are priced by it.
-        let mut pricing = info.pricing;
+        let mut pricing = info.effective_pricing();
         let mut counts = crate::usage::TokenCounts::default();
         let mut cost = None;
         loop {
@@ -254,15 +255,15 @@ impl Worker {
                     Some(Ok(ProviderEvent::Routed { provider, model, .. })) => {
                         pricing = self
                             .shared
-                            .pricing_of(Some(&(provider, model)), info.pricing);
+                            .pricing_of(Some(&(provider, model)), info.effective_pricing());
                     }
                     Some(Ok(ProviderEvent::MessageStart { usage, .. })) => {
-                        counts.add(usage);
+                        counts.merge(usage);
                     }
                     // The summary costs money like anything else, and §7.1
                     // shows the money.
                     Some(Ok(ProviderEvent::MessageDelta { usage, .. })) => {
-                        counts.add(usage);
+                        counts.merge(usage);
                     }
                     Some(Ok(ProviderEvent::Cost { usd })) => cost = Some(usd),
                     Some(Ok(ProviderEvent::AsideUsage { usage, pricing, cost })) => {

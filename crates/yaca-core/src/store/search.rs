@@ -79,12 +79,24 @@ pub fn in_meta(meta: &SessionMeta, needle: &Needle) -> Vec<Match> {
 /// what was asked of it.
 pub fn in_messages(records: &[Record], needle: &Needle, room: usize) -> Vec<Match> {
     let mut out = Vec::new();
+    let mut copies = 0usize;
     for record in records {
         if out.len() >= room {
             break;
         }
         let texts = match record {
-            Record::Prompt { text, .. } => vec![text.as_str()],
+            Record::Reset { kept, .. } => {
+                copies = *kept;
+                continue;
+            }
+            Record::Message { .. } if copies > 0 => {
+                copies -= 1;
+                continue;
+            }
+            Record::Prompt { text, .. } => {
+                copies = 0;
+                vec![text.as_str()]
+            }
             Record::Message { message, .. } if message.role == Role::Assistant => message
                 .content
                 .iter()
@@ -260,5 +272,24 @@ mod tests {
     #[test]
     fn a_query_longer_than_the_text_does_not_panic() {
         assert!(!needle("long query in full").matches("no"));
+    }
+
+    #[test]
+    fn kept_messages_after_reset_are_not_matched_twice() {
+        let reply = Record::Message {
+            turn: TurnId::from("t1"),
+            message: Message::assistant(vec![ContentBlock::Text {
+                text: "timezone is to blame".into(),
+            }]),
+        };
+        let records = vec![
+            reply.clone(),
+            Record::Reset {
+                turn: TurnId::from("t2"),
+                kept: 1,
+            },
+            reply,
+        ];
+        assert_eq!(in_messages(&records, &needle("timezone"), 5).len(), 1);
     }
 }

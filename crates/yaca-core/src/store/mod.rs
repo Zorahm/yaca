@@ -155,6 +155,9 @@ impl SessionStore {
         let mut meta = self
             .meta(id)
             .ok_or_else(|| CoreError::Config(format!("session {id} not found")))?;
+        history::MessageLog::open(&self.root, id)?.append(&Record::Renamed {
+            title: title.trim().to_string(),
+        });
         meta.rename(title);
         meta.save(&self.root)?;
         Ok(())
@@ -271,6 +274,17 @@ impl SessionStore {
                 }
             }
         }
+        if source.title_custom {
+            let already_named = records.iter().rev().find_map(|r| match r {
+                Record::Renamed { title } => Some(title.as_str()),
+                _ => None,
+            }) == Some(source.title.as_str());
+            if !already_named {
+                records.push(Record::Renamed {
+                    title: source.title.clone(),
+                });
+            }
+        }
         write_lines(
             &events_path(&self.root, &copy),
             events.iter().filter_map(|e| serde_json::to_string(e).ok()),
@@ -375,6 +389,14 @@ fn fold(id: SessionId, model: &str, events: &[AgentEvent], records: &[Record]) -
         records.iter().find(|r| matches!(r, Record::Prompt { .. }))
     {
         meta.title_from_message(text);
+    }
+    if let Some(title) = records.iter().rev().find_map(|r| match r {
+        Record::Renamed { title } => Some(title.as_str()),
+        _ => None,
+    }) {
+        if !title.trim().is_empty() {
+            meta.rename(title);
+        }
     }
     if let Some(AgentEvent::TurnStarted { at, .. }) = events
         .iter()
@@ -517,9 +539,35 @@ mod tests {
         let s = store(&dir);
         s.rename(&id, "Dates and zones").unwrap();
 
-        assert_eq!(s.meta(&id).unwrap().title, "Dates and zones");
+        // Actually delete the derived sidecar so `meta()` must rebuild from the journals.
+        std::fs::remove_file(SessionMeta::path(dir.path(), &id)).unwrap();
+
+        let rebuilt = s.meta(&id).unwrap();
+        assert_eq!(rebuilt.title, "Dates and zones");
         // The name is the human's now; a rebuild must not take it back.
-        assert!(s.meta(&id).unwrap().title_custom);
+        assert!(rebuilt.title_custom);
+
+        // Clearing the custom name hands the title back to the journal on rebuild too.
+        s.rename(&id, "").unwrap();
+        std::fs::remove_file(SessionMeta::path(dir.path(), &id)).unwrap();
+        let cleared = s.meta(&id).unwrap();
+        assert_eq!(cleared.title, "date parsing");
+        assert!(!cleared.title_custom);
+    }
+
+    #[test]
+    fn live_renaming_survives_a_rebuild() {
+        let dir = TempDir::new();
+        let id = SessionId::from("ses_live");
+        let meta = SessionMeta::new(id.clone(), "anthropic".into(), "claude-opus-5".into());
+        let recorder = Recorder::open(dir.path(), meta).unwrap();
+        recorder.prompt(&TurnId::from("t1"), "initial prompt");
+        recorder.rename("Custom live title").unwrap();
+
+        std::fs::remove_file(SessionMeta::path(dir.path(), &id)).unwrap();
+        let rebuilt = store(&dir).meta(&id).unwrap();
+        assert_eq!(rebuilt.title, "Custom live title");
+        assert!(rebuilt.title_custom);
     }
 
     #[test]

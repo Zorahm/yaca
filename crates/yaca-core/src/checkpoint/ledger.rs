@@ -253,8 +253,8 @@ mod tests {
         let store = Store::open(dir.path()).unwrap();
         let one = record(&store, "one\n", CheckpointReason::Message);
         let two = record(&store, "two\n", CheckpointReason::Message);
-        save(&path(dir.path(), &SessionId::from("ses_a")), &[one.clone()]).unwrap();
-        save(&path(dir.path(), &SessionId::from("ses_b")), &[two.clone()]).unwrap();
+        save(&path(dir.path(), &SessionId::from("ses_a")), std::slice::from_ref(&one)).unwrap();
+        save(&path(dir.path(), &SessionId::from("ses_b")), std::slice::from_ref(&two)).unwrap();
         // Not a list, and not to be mistaken for one.
         std::fs::write(dir.path().join("ses_a.jsonl"), "{}\n").unwrap();
 

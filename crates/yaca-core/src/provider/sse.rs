@@ -95,7 +95,7 @@ mod tests {
     }
 
     #[test]
-    fn переживает_разрыв_посреди_utf8() {
+    fn survives_a_split_inside_a_multibyte_character() {
         let mut d = SseDecoder::new();
         let payload = "data: привет\n\n".as_bytes();
         let (head, tail) = payload.split_at(9); // cut inside a multibyte character

@@ -40,8 +40,12 @@ pub struct SystemOne {
 /// What came of one question.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
-    /// The probability that the statement is true, from 0 to 1.
-    Probability(f64),
+    /// The probability that the statement is true, from 0 to 1, alongside any
+    /// token usage the server reported.
+    Probability {
+        probability: f64,
+        usage: TokenCounts,
+    },
     /// The server has no `/v1/systemone`. The caller may ask another way.
     Absent,
     /// The server has the route and the answer did not come: a refusal, a
@@ -145,7 +149,10 @@ impl SystemOne {
 /// `answers.q.noul`, a number in `0..=1`. Anything else is not an answer.
 fn read_probability(value: &Value) -> Outcome {
     match value["answers"][QUESTION]["noul"].as_f64() {
-        Some(p) if (0.0..=1.0).contains(&p) => Outcome::Probability(p),
+        Some(probability) if (0.0..=1.0).contains(&probability) => Outcome::Probability {
+            probability,
+            usage: SystemOne::usage(value),
+        },
         _ => Outcome::Failed("the reply has no probability for the question".into()),
     }
 }
@@ -168,8 +175,22 @@ mod tests {
 
     #[test]
     fn the_probability_is_read_by_the_question_id() {
-        let reply = json!({"model": "m", "answers": {"q": {"type": "noul", "noul": 0.97}}});
-        assert_eq!(read_probability(&reply), Outcome::Probability(0.97));
+        let reply = json!({
+            "model": "m",
+            "answers": {"q": {"type": "noul", "noul": 0.97}},
+            "usage": {"input_tokens": 42, "output_tokens": 3}
+        });
+        assert_eq!(
+            read_probability(&reply),
+            Outcome::Probability {
+                probability: 0.97,
+                usage: TokenCounts {
+                    input: 42,
+                    output: 3,
+                    ..TokenCounts::default()
+                },
+            }
+        );
     }
 
     #[test]

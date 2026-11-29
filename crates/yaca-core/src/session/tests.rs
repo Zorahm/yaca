@@ -382,10 +382,7 @@ async fn routing_usage_adds_to_cost_without_inflating_context() {
                 output: 5,
                 ..Default::default()
             },
-            pricing: crate::usage::Pricing {
-                input: 1.0,
-                output: 2.0,
-            },
+            pricing: crate::usage::Pricing::new(1.0, 2.0),
             cost: Some(0.01),
         },
     );
@@ -844,4 +841,43 @@ async fn naming_the_chat_leaves_no_row_in_the_stream() {
     );
     // The model still got its answer: the second response was asked for.
     assert!(kinds.contains(&"textDelta"));
+}
+
+#[tokio::test]
+async fn cancelling_during_user_prompt_submit_hook_does_not_reach_the_model() {
+    let dir = TempDir::new();
+    let script = if cfg!(windows) {
+        "ping -n 6 127.0.0.1 >nul"
+    } else {
+        "sleep 5"
+    };
+    dir.write(
+        ".yaca/settings.json",
+        &serde_json::json!({
+            "hooks": {
+                "userPromptSubmit": [{ "command": script }]
+            }
+        })
+        .to_string(),
+    );
+
+    let provider = Arc::new(MockProvider::new(vec![Turn::Events(script_text(
+        "should never run",
+    ))]));
+    let mut cfg = SessionConfig::open(dir.path()).unwrap();
+    cfg.mode = Mode::Auto;
+    let handle = crate::spawn(cfg, provider.clone()).unwrap();
+    let mut rx = handle.subscribe();
+
+    ask(&handle, "blocked prompt").await;
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    handle.send(Command::Cancel).await.unwrap();
+
+    let events = collect(&mut rx).await;
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::TurnCancelled { .. })),
+        "expected TurnCancelled, got: {:?}",
+        names(&events)
+    );
+    assert!(provider.seen.lock().unwrap().is_empty());
 }

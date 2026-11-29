@@ -211,20 +211,44 @@ fn installer_of(assets: &[GhAsset]) -> Option<String> {
     pick_installer(assets, installer_suffixes(), arch_words())
 }
 
+const ALL_ARCH_WORDS: &[&str] = &["aarch64", "arm64", "x64", "x86_64", "amd64"];
+
 fn pick_installer(assets: &[GhAsset], suffixes: &[&str], arch: &[&str]) -> Option<String> {
-    suffixes.iter().find_map(|suffix| {
-        let mut ours = assets
+    let matches_suffix = |a: &GhAsset, suffix: &str| {
+        a.name
+            .to_ascii_lowercase()
+            .ends_with(&suffix.to_ascii_lowercase())
+    };
+    let matches_arch = |a: &GhAsset| {
+        let name = a.name.to_ascii_lowercase();
+        arch.iter().any(|word| name.contains(word))
+    };
+    let other_arch = |a: &GhAsset| {
+        let name = a.name.to_ascii_lowercase();
+        ALL_ARCH_WORDS
             .iter()
-            .filter(|a| a.name.ends_with(suffix))
-            .peekable();
-        let first = ours.peek().map(|a| a.browser_download_url.clone());
-        ours.find(|a| {
-            let name = a.name.to_ascii_lowercase();
-            arch.iter().any(|word| name.contains(word))
+            .filter(|w| !arch.contains(w))
+            .any(|word| name.contains(word))
+    };
+
+    // Prefer an exact architecture match across every installer format before
+    // falling back to an architecture-neutral installer.
+    suffixes
+        .iter()
+        .find_map(|suffix| {
+            assets
+                .iter()
+                .find(|a| matches_suffix(a, suffix) && matches_arch(a))
+                .map(|a| a.browser_download_url.clone())
         })
-        .map(|a| a.browser_download_url.clone())
-        .or(first)
-    })
+        .or_else(|| {
+            suffixes.iter().find_map(|suffix| {
+                assets
+                    .iter()
+                    .find(|a| matches_suffix(a, suffix) && !other_arch(a))
+                    .map(|a| a.browser_download_url.clone())
+            })
+        })
 }
 
 /// The newest release the running version may take, if any.
@@ -494,5 +518,20 @@ mod tests {
             Some("https://example.test/Yaca.AppImage")
         );
         assert_eq!(pick_installer(&assets, &[".dmg"], &["x64"]), None);
+    }
+
+    #[test]
+    fn matching_arch_in_a_secondary_format_beats_wrong_arch_in_primary_format() {
+        let assets = [asset("Yaca_1_arm64-setup.exe"), asset("Yaca_1_x64.msi")];
+        assert_eq!(
+            pick_installer(&assets, &["-setup.exe", ".msi"], &["x64", "x86_64"]).as_deref(),
+            Some("https://example.test/Yaca_1_x64.msi")
+        );
+        // Only a wrong-arch binary available: must not hand out an unrunnable one.
+        let wrong_only = [asset("Yaca_1_aarch64.dmg")];
+        assert_eq!(
+            pick_installer(&wrong_only, &[".dmg"], &["x64", "x86_64"]),
+            None
+        );
     }
 }

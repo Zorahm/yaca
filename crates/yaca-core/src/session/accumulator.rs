@@ -138,7 +138,7 @@ impl Accumulator {
             }
 
             ProviderEvent::MessageStart { usage, .. } => {
-                self.usage.add(usage);
+                self.usage.merge(usage);
                 vec![]
             }
 
@@ -235,7 +235,7 @@ impl Accumulator {
             ProviderEvent::BlockStop { .. } => vec![],
 
             ProviderEvent::MessageDelta { stop_reason, usage } => {
-                self.usage.add(usage);
+                self.usage.merge(usage);
                 if let Some(sr) = stop_reason {
                     self.stop_reason = Some(sr);
                 }
@@ -513,10 +513,41 @@ mod tests {
     }
 
     #[test]
-    fn token_counts_are_summed_from_message_start_and_end() {
+    fn token_counts_are_merged_from_message_start_and_end() {
         let (_, done) = feed(mock::script_text("x"));
         assert_eq!(done.usage.input, 100);
         assert_eq!(done.usage.output, 20);
+
+        let (_, cumulative) = feed(vec![
+            ProviderEvent::MessageStart {
+                model: "claude".into(),
+                usage: TokenCounts {
+                    input: 100,
+                    output: 1,
+                    cache_write: 10,
+                    cache_read: 500,
+                },
+            },
+            ProviderEvent::MessageDelta {
+                stop_reason: Some(StopReason::EndTurn),
+                usage: TokenCounts {
+                    input: 100,
+                    output: 25,
+                    cache_write: 10,
+                    cache_read: 500,
+                },
+            },
+            ProviderEvent::MessageStop,
+        ]);
+        assert_eq!(
+            cumulative.usage,
+            TokenCounts {
+                input: 100,
+                output: 25,
+                cache_write: 10,
+                cache_read: 500,
+            }
+        );
     }
 
     #[test]

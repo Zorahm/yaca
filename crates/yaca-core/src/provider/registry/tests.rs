@@ -43,10 +43,7 @@ fn custom_model_edits_and_sources_survive_disk_and_repeated_merges() {
     assert_eq!(saved[0], edited);
 
     let mut fresh = unknown_model("private/model");
-    fresh.pricing = Pricing {
-        input: 1.0,
-        output: 3.0,
-    };
+    fresh.pricing = Pricing::new(1.0, 3.0);
     fresh.fetched = Some(ModelFacts {
         max_output: Some(8192),
         pricing: Some(fresh.pricing),
@@ -55,13 +52,7 @@ fn custom_model_edits_and_sources_survive_disk_and_repeated_merges() {
     let mut models = vec![fresh];
     crate::provider::models::keep_hand_edits(&saved, &mut models);
     crate::provider::models::keep_hand_edits(&saved, &mut models);
-    assert_eq!(
-        models[0].pricing,
-        Pricing {
-            input: 0.15,
-            output: 3.0
-        }
-    );
+    assert_eq!(models[0].pricing, Pricing::new(0.15, 3.0));
     assert_eq!(models[0].max_output, 200_000);
     assert_eq!(models[0].fetched.as_ref().unwrap().max_output, Some(8192));
     assert_eq!(
@@ -439,10 +430,7 @@ fn the_decision_preset_is_a_keyless_openai_shaped_slot() {
 #[test]
 fn manual_price_survives_discovery_without_freezing_capabilities() {
     let mut saved = unknown_model("model");
-    saved.pricing = crate::usage::Pricing {
-        input: 3.0,
-        output: 12.0,
-    };
+    saved.pricing = crate::usage::Pricing::new(3.0, 12.0);
     saved.pricing_by_hand = true;
     let mut refreshed = unknown_model("model");
     refreshed.context_max = 42_000;
@@ -540,4 +528,41 @@ fn a_context_window_from_before_the_three_states_is_read_as_an_edit() {
         models[0].fetched.as_ref().and_then(|f| f.context_max),
         Some(1_000_000)
     );
+}
+
+#[test]
+fn capitalized_header_overrides_protocol_default_and_clears_needs_key() {
+    let mut custom = spec(Protocol::OpenAi);
+    custom
+        .headers
+        .insert("Authorization".into(), "Basic abc123".into());
+
+    assert!(!custom.needs_key());
+    let headers = custom.headers_for(Some("sk-ignored"));
+    assert!(headers
+        .iter()
+        .any(|(k, v)| k == "authorization" && v == "Basic abc123"));
+    assert!(!headers.iter().any(|(_, v)| v.contains("sk-ignored")));
+}
+
+#[test]
+fn resolve_with_empty_provider_and_model_skips_all_disabled_providers() {
+    let mut first = spec(Protocol::OpenAi);
+    first.id = "first".into();
+    let mut disabled = unknown_model("off");
+    disabled.enabled = false;
+    first.models = vec![disabled];
+
+    let mut second = spec(Protocol::OpenAi);
+    second.id = "second".into();
+    second.models = vec![unknown_model("on")];
+
+    let providers = Providers {
+        polls: Default::default(),
+        list: vec![first, second],
+    };
+
+    let (picked, model) = providers.resolve("", "").unwrap();
+    assert_eq!(picked.id, "second");
+    assert_eq!(model, "on");
 }

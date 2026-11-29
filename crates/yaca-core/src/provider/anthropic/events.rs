@@ -4,7 +4,7 @@
 //! in which a server-side tool arrived still contains the text the human is
 //! waiting for, and failing here would cost them a whole turn.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::ProviderError;
 use crate::event::StopReason;
@@ -145,7 +145,7 @@ enum StreamEvent {
     },
     MessageDelta {
         delta: WireMessageDelta,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "null_as_default")]
         usage: WireUsage,
     },
     MessageStop,
@@ -160,7 +160,7 @@ enum StreamEvent {
 #[derive(Debug, Deserialize)]
 struct WireMessageStart {
     model: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     usage: WireUsage,
 }
 
@@ -178,15 +178,23 @@ struct WireError {
     message: String,
 }
 
+fn null_as_default<'de, T, D>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Debug, Default, Deserialize, Serialize)]
 struct WireUsage {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     input_tokens: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     output_tokens: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     cache_creation_input_tokens: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     cache_read_input_tokens: u32,
 }
 
@@ -314,5 +322,27 @@ mod tests {
             }
             other => panic!("not the expected event: {other:?}"),
         }
+    }
+
+    #[test]
+    fn explicit_nulls_in_usage_do_not_break_the_stream() {
+        let evs = decode_payload(
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},
+                "usage":{"input_tokens":null,"output_tokens":12,
+                "cache_creation_input_tokens":null,"cache_read_input_tokens":null}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            evs,
+            vec![ProviderEvent::MessageDelta {
+                stop_reason: Some(StopReason::EndTurn),
+                usage: TokenCounts {
+                    input: 0,
+                    output: 12,
+                    cache_write: 0,
+                    cache_read: 0,
+                },
+            }]
+        );
     }
 }

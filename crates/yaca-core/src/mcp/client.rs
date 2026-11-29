@@ -18,6 +18,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::config::Launch;
+use super::oauth::{Grant, TokenStore};
 use super::protocol::{
     CallResult, GetPromptResult, InitializeResult, PromptsPage, ReadResult, RemotePrompt,
     RemoteResource, RemoteTool, ResourcesPage, ToolsPage, PROMPTS_LIST_CHANGED, TOOLS_LIST_CHANGED,
@@ -46,6 +47,7 @@ pub(crate) enum Notice {
         params: Value,
         answer: oneshot::Sender<Value>,
     },
+    Unauthorized(Option<String>),
     Closed(String),
 }
 
@@ -76,10 +78,11 @@ impl Client {
     pub(crate) async fn connect(
         launch: Launch,
         roots: Vec<PathBuf>,
+        oauth: Option<(TokenStore, Option<Grant>)>,
         notices: mpsc::UnboundedSender<Notice>,
     ) -> Result<Client, McpError> {
         let (inbox, incoming) = mpsc::unbounded_channel();
-        let transport = transport::open(launch, inbox).await?;
+        let transport = transport::open(launch, oauth, inbox).await?;
         let waiting = Waiting::default();
         let alive = CancellationToken::new();
         tokio::spawn(read(
@@ -332,6 +335,13 @@ async fn read(
         };
         let message = match next {
             Some(Incoming::Message(message)) => message,
+            Some(Incoming::Unauthorized(challenge)) => {
+                for (_, waiter) in waiting.lock().unwrap().drain() {
+                    let _ = waiter.send(Err(McpError::Unauthorized(challenge.clone())));
+                }
+                let _ = notices.send(Notice::Unauthorized(challenge));
+                return;
+            }
             Some(Incoming::Closed(reason)) => break reason,
             None => break "connection closed".to_string(),
         };

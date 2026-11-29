@@ -1,0 +1,71 @@
+/*
+ * The window's own controls overlay and the frame around the rest of the window.
+ */
+
+/* The window: one full-height body row. On Windows, the three window controls
+   float over the top-right corner inside the shared 40 px horizon. */
+.window {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+}
+
+.window-framed {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+/* Layers that cover the window — the settings, the picture viewer — are
+   `position: fixed` and are contained by this box. */
+.window-body {
+  min-height: 0;
+  contain: layout;
+}
+
+.title-controls-overlay {
+  position: fixed;
+  top: 0;
+  right: 0;
+  height: var(--h-top);
+  z-index: 200;
+  display: flex;
+}
+
+/* Reserve horizontal room for the 3 Windows controls (3 × 46 px + 6 px). */
+.win-pad {
+  padding-right: 144px;
+}
+
+.window-framed .settings-overlay .set-up {
+  padding-right: 144px;
+}
+
+.window-framed .settings-overlay .settings:not(.settings-section) .set-scroll {
+  padding-top: var(--h-top);
+}
+
+.window-framed .viewer-head,
+body:has(.window-framed) .viewer-head {
+  padding-right: 144px;
+}
+
+/* The width Windows gives its own: the corner is found by habit, not by eye. */
+.title-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 100%;
+  color: var(--muted);
+}
+
+.title-button:hover {
+  background: var(--sunk);
+  color: var(--ink);
+}
+
+/* Windows' own red, on every theme: it is the one colour in the bar that
+   belongs to the system and not to the paper. */
+.title-close:hover {
+  background: #c42b1c;
+  color: var(--on-accent);
+}

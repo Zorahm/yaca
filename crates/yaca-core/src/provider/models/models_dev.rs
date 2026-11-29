@@ -51,7 +51,7 @@ pub fn facts(model: &Value) -> ModelFacts {
         pricing: match (cost["input"].as_f64(), cost["output"].as_f64()) {
             // Already dollars per million, which is what the meter counts in.
             (Some(input), Some(output)) if input >= 0.0 && output >= 0.0 => {
-                Some(Pricing { input, output })
+                Some(Pricing::new(input, output))
             }
             _ => None,
         },
@@ -144,13 +144,7 @@ mod tests {
         let stated = facts(model);
         assert_eq!(stated.context_max, Some(1_048_576));
         assert_eq!(stated.max_output, Some(393_216));
-        assert_eq!(
-            stated.pricing,
-            Some(Pricing {
-                input: 0.15,
-                output: 0.6
-            })
-        );
+        assert_eq!(stated.pricing, Some(Pricing::new(0.15, 0.6)));
         assert_eq!(stated.supports_effort, None);
         assert!(stated.reasoning.is_some());
     }

@@ -84,9 +84,12 @@ pub(crate) async fn review_recording(
         let asked =
             tokio::time::timeout(timeout, client.noul(model, &describe(need), STATEMENT)).await;
         match asked {
-            Ok(Outcome::Probability(p)) => {
-                tracing::debug!(probability = p, "auto reviewer scored the call");
-                return p >= THRESHOLD;
+            Ok(Outcome::Probability { probability, usage }) => {
+                if let Some((ledger, pricing)) = ledger {
+                    ledger.add(usage, pricing, None);
+                }
+                tracing::debug!(probability, "auto reviewer scored the call");
+                return probability >= THRESHOLD;
             }
             Ok(Outcome::Failed(err)) => {
                 tracing::debug!(error = %err, "auto reviewer failed; asking the human");
@@ -206,7 +209,7 @@ async fn collect_text(
         match event? {
             ProviderEvent::TextDelta { text: delta, .. } => text.push_str(&delta),
             ProviderEvent::MessageStart { usage: counts, .. }
-            | ProviderEvent::MessageDelta { usage: counts, .. } => usage.add(counts),
+            | ProviderEvent::MessageDelta { usage: counts, .. } => usage.merge(counts),
             ProviderEvent::Cost { usd } => cost = Some(usd),
             ProviderEvent::AsideUsage {
                 usage,
@@ -237,10 +240,7 @@ mod tests {
     async fn chat_review_records_usage_without_changing_the_decision() {
         let mock = MockProvider::text("SAFE");
         let ledger = crate::session::subagent::Ledger::default();
-        let pricing = crate::usage::Pricing {
-            input: 1.0,
-            output: 2.0,
-        };
+        let pricing = crate::usage::Pricing::new(1.0, 2.0);
         assert!(
             review_recording(
                 None,
@@ -397,5 +397,36 @@ mod tests {
     async fn without_a_client_the_chat_reviewer_answers() {
         let chat = MockProvider::text("SAFE");
         assert!(review(None, &chat, "m", &need(), TIMEOUT).await);
+    }
+
+    #[tokio::test]
+    async fn typed_review_records_usage_in_the_ledger() {
+        let (url, _) = json_server(
+            200,
+            r#"{"answers":{"q":{"type":"noul","noul":0.97}},"usage":{"input_tokens":80,"output_tokens":0}}"#,
+        )
+        .await;
+        let chat = MockProvider::text("UNSAFE");
+        let client = client(&url);
+        let ledger = crate::session::subagent::Ledger::default();
+        let pricing = crate::usage::Pricing::new(1.0, 2.0);
+
+        assert!(
+            review_recording(
+                Some(&client),
+                &chat,
+                "jev",
+                &need(),
+                TIMEOUT,
+                Some((&ledger, pricing)),
+            )
+            .await
+        );
+        let entries = ledger.take();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0.input, 80);
+        assert_eq!(entries[0].0.output, 0);
+        assert_eq!(entries[0].1, pricing);
+        assert_eq!(entries[0].2, None);
     }
 }

@@ -8,7 +8,7 @@
 //! to know which real model answered.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -17,10 +17,12 @@ use async_trait::async_trait;
 use futures_util::stream::{self, StreamExt};
 
 use crate::error::{CoreError, ProviderError};
-use crate::message::{strip_thinking, ContentBlock, Message, Role};
+use crate::intent::Effort;
+use crate::message::{has_images, strip_thinking, without_images, ContentBlock, Message, Role};
 use crate::provider::registry::{ProviderSpec, Providers};
 use crate::provider::systemone::SystemOne;
 use crate::provider::{Provider, ProviderEvent, ProviderRequest, ProviderStream};
+use crate::reasoning::ReasoningCapabilities;
 use crate::router::config::{ModelRef, RoutingConfig};
 use crate::router::decision_model::ask_with_usage;
 use crate::router::file;
@@ -60,6 +62,9 @@ pub struct RouterProvider {
     /// subagent's requests, which interleave with the agent's, do not replace
     /// the agent's decision.
     sticky: Mutex<HashMap<u64, Sticky>>,
+    /// Targets that rejected images outright. Kept per target index so one
+    /// non-vision target does not blind vision-capable routes.
+    blind_targets: Mutex<HashSet<usize>>,
 }
 
 struct Target {
@@ -121,11 +126,8 @@ impl RouterProvider {
         let decision_pricing = providers
             .get(&cfg.decision_model.model.provider)
             .and_then(|p| p.model(&cfg.decision_model.model.model))
-            .map(|m| m.pricing)
-            .unwrap_or(crate::usage::Pricing {
-                input: 0.0,
-                output: 0.0,
-            });
+            .map(ModelInfo::effective_pricing)
+            .unwrap_or_default();
         let default = pool.target(&cfg.default)?;
         let mut decisions = Vec::with_capacity(cfg.decisions.len());
         for decision in &cfg.decisions {
@@ -146,6 +148,7 @@ impl RouterProvider {
             decision_pricing,
             decisions,
             sticky: Mutex::new(HashMap::new()),
+            blind_targets: Mutex::new(HashSet::new()),
         };
         Ok((router, offered))
     }
@@ -238,6 +241,16 @@ impl RouterProvider {
             // refuses, so it goes before the request leaves.
             strip_thinking(&mut req.messages);
         }
+        let target_blind = !target.info.supports_images
+            || self
+                .blind_targets
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&pick.target);
+        if target_blind {
+            req.messages = without_images(&req.messages);
+        }
+        let had_images = !target_blind && has_images(&req.messages);
         let forwarded = ProviderRequest {
             model: target.model.model.clone(),
             system: req.system,
@@ -252,7 +265,28 @@ impl RouterProvider {
                 .and_then(|effort| target.info.request_effort(effort)),
             thinking: req.thinking && target.info.supports_thinking,
         };
-        let inner = target.backend.stream(forwarded).await?;
+        let retry_template = had_images.then(|| forwarded.clone());
+        let inner = match target.backend.stream(forwarded).await {
+            Ok(stream) => stream,
+            Err(refused) if refused.is_unacceptable() => {
+                if let Some(mut blind) = retry_template {
+                    blind.messages = without_images(&blind.messages);
+                    match target.backend.stream(blind).await {
+                        Ok(stream) => {
+                            self.blind_targets
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .insert(pick.target);
+                            stream
+                        }
+                        Err(_) => return Err(refused),
+                    }
+                } else {
+                    return Err(refused);
+                }
+            }
+            Err(err) => return Err(err),
+        };
         // Before the target's own events: the session shows the model ahead of
         // what it wrote, and prices the request by it.
         let routed = ProviderEvent::Routed {
@@ -274,9 +308,20 @@ impl Provider for RouterProvider {
     }
 
     async fn stream(&self, req: ProviderRequest) -> Result<ProviderStream, ProviderError> {
-        // A router must not guess where a foreign model id belongs: the session
-        // only ever asks for the virtual one.
         if req.model != self.cfg.name {
+            if let Some(target) = self.targets.iter().position(|t| t.model.model == req.model) {
+                return self
+                    .send(
+                        req,
+                        Pick {
+                            route: None,
+                            matched: Vec::new(),
+                            target,
+                        },
+                        false,
+                    )
+                    .await;
+            }
             return Err(ProviderError::Config(format!(
                 "model «{}» does not belong to router «{}»: it picks the real model itself",
                 req.model, self.cfg.name
@@ -405,6 +450,45 @@ fn virtual_model(name: &str, targets: &[Target], default: usize) -> Result<Model
         .iter()
         .min_by_key(|t| t.info.context_max)
         .unwrap_or(default);
+    let efforts: Vec<Effort> = Effort::LEVELS
+        .iter()
+        .copied()
+        .filter(|&level| {
+            targets.iter().any(|t| {
+                t.info.supports_effort
+                    && t.info
+                        .reasoning
+                        .as_ref()
+                        .is_some_and(|caps| caps.allows(level))
+            })
+        })
+        .collect();
+    let supports_effort = !efforts.is_empty();
+    let reasoning = supports_effort.then(|| ReasoningCapabilities {
+        supported_efforts: Some(efforts),
+        default_effort: default
+            .info
+            .reasoning
+            .as_ref()
+            .and_then(|caps| caps.default_effort),
+        default_enabled: default
+            .info
+            .reasoning
+            .as_ref()
+            .and_then(|caps| caps.default_enabled),
+        mandatory: targets.iter().all(|t| {
+            t.info
+                .reasoning
+                .as_ref()
+                .is_some_and(|caps| caps.mandatory)
+        }),
+        supports_max_tokens: targets.iter().any(|t| {
+            t.info
+                .reasoning
+                .as_ref()
+                .is_some_and(|caps| caps.supports_max_tokens)
+        }),
+    });
     Ok(ModelInfo {
         id: name.to_string(),
         provider_id: ROUTER_ID.to_string(),
@@ -419,8 +503,8 @@ fn virtual_model(name: &str, targets: &[Target], default: usize) -> Result<Model
             .min()
             .unwrap_or(default.info.max_output),
         pricing: default.info.pricing,
-        supports_effort: targets.iter().any(|t| t.info.supports_effort),
-        reasoning: None,
+        supports_effort,
+        reasoning,
         supports_thinking: targets.iter().any(|t| t.info.supports_thinking),
         supports_images: targets.iter().any(|t| t.info.supports_images),
         pricing_by_hand: false,
@@ -433,27 +517,38 @@ fn virtual_model(name: &str, targets: &[Target], default: usize) -> Result<Model
         supported_parameters: None,
         input_modalities: None,
         expiration_date: None,
-        cache_read: None,
-        cache_write: None,
+        cache_read: default.info.cache_read,
+        cache_write: default.info.cache_write,
     })
 }
 
 /// The text of a user message: its text blocks, joined. `None` for a message
-/// without any, such as a batch of tool results. That is the tool loop talking,
+/// carrying tool results or internal turn notes. That is the tool loop talking,
 /// not a new message from the human.
 fn user_text(message: &Message) -> Option<String> {
-    if message.role != Role::User {
+    if message.role != Role::User
+        || message
+            .content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::ToolResult { .. }))
+    {
         return None;
     }
     let parts: Vec<&str> = message
         .content
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
+            ContentBlock::Text { text } if !is_internal_note(text) => Some(text.as_str()),
             _ => None,
         })
         .collect();
     (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+fn is_internal_note(text: &str) -> bool {
+    text.starts_with("[Output limit]")
+        || text.starts_with("[background commands ended]")
+        || text.starts_with("[background subagent ")
 }
 
 fn hash_text(text: &str) -> u64 {

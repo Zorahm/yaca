@@ -44,8 +44,12 @@ impl OpenAiProvider {
     pub fn new(spec: ProviderSpec, key: Option<String>) -> Self {
         let deepseek = reqwest::Url::parse(&spec.base_url)
             .is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some("api.deepseek.com"));
+        let http = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         OpenAiProvider {
-            http: reqwest::Client::new(),
+            http,
             spec,
             key,
             deepseek,

@@ -39,6 +39,8 @@ use crate::tool::Tool;
 /// the cached prefix of every request, and a server is not the human.
 const INSTRUCTIONS_MAX_CHARS: usize = 4_000;
 
+type WaitingHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct Mcp(Arc<Inner>);
 
@@ -59,7 +61,7 @@ struct Inner {
     elicitations: Pending<RequestId, (ElicitationRequest, serde_json::Value), ElicitationReply>,
     /// Told the server's name when a form goes up: the session's
     /// `Notification` hooks.
-    on_waiting: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
+    on_waiting: Mutex<Option<WaitingHook>>,
     /// Where OAuth logins are kept.
     tokens: TokenStore,
 }
@@ -462,7 +464,7 @@ impl Mcp {
 
     /// What to call when a form goes up. Weakly held by the caller's side:
     /// the hook must not keep the session alive.
-    pub fn on_waiting(&self, hook: Arc<dyn Fn(&str) + Send + Sync>) {
+    pub fn on_waiting(&self, hook: WaitingHook) {
         *self.0.on_waiting.lock().unwrap() = Some(hook);
     }
 
@@ -737,21 +739,21 @@ async fn connect(weak: Weak<Inner>, spec: ServerSpec, attempt: u64, shutdown: Ca
 
     let mut logged_in = false;
     let opening = async {
-        let mut launch = spec.launch(&root).map_err(McpError::Transport)?;
+        let launch = spec.launch(&root).map_err(McpError::Transport)?;
         // A login the human made goes as the bearer token, unless the
         // declaration authorizes the server its own way.
-        if let super::config::Launch::Http { url, headers } = &mut launch {
+        let mut oauth = None;
+        if let super::config::Launch::Http { url, headers } = &launch {
             let declared = headers
                 .keys()
                 .any(|k| k.eq_ignore_ascii_case("authorization"));
             if !declared {
-                if let Some(token) = oauth::bearer(&tokens, url).await {
-                    headers.insert("Authorization".into(), format!("Bearer {token}"));
-                    logged_in = true;
-                }
+                let grant = oauth::bearer_grant(&tokens, url).await;
+                logged_in = grant.is_some();
+                oauth = Some((tokens.clone(), grant));
             }
         }
-        let client = Client::connect(launch, roots, notices_tx).await?;
+        let client = Client::connect(launch, roots, oauth, notices_tx).await?;
         let tools = client.list_tools().await?;
         // A server whose prompts cannot be listed still has its tools.
         let prompts = client.list_prompts().await.unwrap_or_default();
@@ -867,6 +869,18 @@ async fn connect(weak: Weak<Inner>, spec: ServerSpec, attempt: u64, shutdown: Ca
                         tracing::warn!(server = %name, %err, "MCP tool list was not refreshed")
                     }
                 }
+            }
+            Some(Notice::Unauthorized(challenge)) => {
+                inner.update(&name, attempt, |server| {
+                    server.client = None;
+                    server.tools.clear();
+                    server.prompts.clear();
+                    server.status = McpStatus::NeedsLogin;
+                    server.challenge = challenge;
+                    server.logged_in = false;
+                    server.reason = Some("login expired: log in again".to_string());
+                });
+                return;
             }
             Some(Notice::Closed(reason)) => {
                 inner.update(&name, attempt, |server| {

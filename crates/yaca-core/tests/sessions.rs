@@ -14,9 +14,9 @@ use yaca_core::message::{ContentBlock, Role};
 use yaca_core::provider::mock::{script_text, script_tool_call, MockProvider, Turn};
 use yaca_core::provider::ProviderRequest;
 use yaca_core::session::compact::SUMMARY_HEADER;
-use yaca_core::{Command, Mode, SessionConfig, SessionHandle};
+use yaca_core::{Command, Mode, PermissionAnswer, SessionConfig, SessionHandle};
 
-use common::{ask, is_turn_over, until, TempProject};
+use common::{ask, calls, is_turn_over, until, until_within, TempProject};
 
 /// Like the shared helper, but writing the journals — which is the whole point
 /// here.
@@ -257,6 +257,74 @@ async fn a_reopened_session_gets_its_feed_back() {
         .count();
     assert_eq!(started, 1);
     assert_eq!(ended, 1);
+}
+
+#[tokio::test]
+async fn a_reopened_session_keeps_streaming_bash_output() {
+    let dir = TempProject::new();
+    let provider = Arc::new(MockProvider::new(vec![
+        Turn::Events(calls(&[(
+            "c1",
+            "Bash",
+            serde_json::json!({ "command": "echo hello_journal", "description": "Echo marker" }),
+        )])),
+        Turn::Events(script_text("done")),
+    ]));
+    let handle = recorded(&dir, provider, None);
+    let mut rx = handle.subscribe();
+
+    ask(&handle, "run echo").await;
+    let mut live = Vec::new();
+    loop {
+        let seen = until_within(&mut rx, std::time::Duration::from_secs(30), |e| {
+            matches!(e, AgentEvent::PermissionRequested { .. }) || is_turn_over(e)
+        })
+        .await;
+        let ask_id = seen.iter().rev().find_map(|e| match e {
+            AgentEvent::PermissionRequested { request } => Some(request.id.clone()),
+            _ => None,
+        });
+        live.extend(seen);
+        let Some(request_id) = ask_id else {
+            break;
+        };
+        handle
+            .send(Command::AnswerPermission {
+                request_id,
+                answer: PermissionAnswer::Allow,
+            })
+            .await
+            .unwrap();
+    }
+
+    let live_output: String = live
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ToolCallProgress { call_id, chunk } if call_id.0 == "c1" => {
+                Some(chunk.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(live_output.contains("hello_journal"), "{live_output:?}");
+
+    let id = handle.id().clone();
+    drop(handle);
+
+    let replayed = dir.store().feed(&id);
+    let replayed_output: String = replayed
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ToolCallProgress { call_id, chunk } if call_id.0 == "c1" => {
+                Some(chunk.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        replayed_output.contains("hello_journal"),
+        "replayed feed lost bash output: {replayed:#?}"
+    );
 }
 
 #[tokio::test]

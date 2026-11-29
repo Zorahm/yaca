@@ -352,10 +352,7 @@ mod tests {
         ctx.respect_robots = false;
         let ledger = std::sync::Arc::new(crate::session::subagent::Ledger::default());
         ctx.aside_ledger = Some(ledger.clone());
-        ctx.web_fetch_pricing = crate::usage::Pricing {
-            input: 5.0,
-            output: 10.0,
-        };
+        ctx.web_fetch_pricing = crate::usage::Pricing::new(5.0, 10.0);
         let mock = std::sync::Arc::new(crate::provider::mock::MockProvider::text(
             "A short summary.",
         ));

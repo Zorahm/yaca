@@ -62,6 +62,12 @@ pub(crate) fn path_of(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(text))
 }
 
+/// Normalizes a `file://` URI so percent-encoded colons, non-ASCII letters,
+/// and drive-letter casing match [`file_uri`].
+pub(crate) fn canonical_uri(uri: &str) -> String {
+    path_of(uri).map_or_else(|| uri.to_string(), |path| file_uri(&path))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

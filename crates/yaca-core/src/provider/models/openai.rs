@@ -217,10 +217,10 @@ fn openai_model(m: &OpenAiModel) -> ModelInfo {
 
 /// Dollars per million, from dollars per token.
 fn per_million(pricing: &OpenAiPricing) -> Option<Pricing> {
-    Some(Pricing {
-        input: super::price::per_million(pricing.prompt.as_deref())?,
-        output: super::price::per_million(pricing.completion.as_deref())?,
-    })
+    Some(Pricing::new(
+        super::price::per_million(pricing.prompt.as_deref())?,
+        super::price::per_million(pricing.completion.as_deref())?,
+    ))
 }
 
 #[cfg(test)]
@@ -268,13 +268,7 @@ mod tests {
         let facts = model.fetched.as_ref().unwrap();
         assert_eq!(facts.context_max, None);
         assert_eq!(facts.max_output, Some(8192));
-        assert_eq!(
-            facts.pricing,
-            Some(Pricing {
-                input: 0.0,
-                output: 0.0
-            })
-        );
+        assert_eq!(facts.pricing, Some(Pricing::new(0.0, 0.0)));
         assert_eq!(model.cache_read, Some(0.15));
         assert_eq!(model.cache_write, None);
         let wire = serde_json::to_value(model).unwrap();

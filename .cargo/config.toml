@@ -1,4 +1,4 @@
-# ts-rs пишет сгенерированные типы прямо во фронтенд, чтобы TS-объединение
-# не могло разойтись с Rust-энамом. Путь относителен корня воркспейса.
+# ts-rs writes generated types straight into the frontend so the TS union
+# cannot drift from the Rust enum. Path is relative to the workspace root.
 [env]
-TS_RS_EXPORT_DIR = { value = "src/core/bindings", relative = true }
+TS_RS_EXPORT_DIR = { value = "apps/desktop/src/core/bindings", relative = true }

@@ -62,10 +62,7 @@ pub fn model_infos() -> Vec<ModelInfo> {
             display_name: format!("Model {i}"),
             context_max: 200_000,
             max_output: 64_000,
-            pricing: Pricing {
-                input: 3.0,
-                output: 15.0,
-            },
+            pricing: Pricing::new(3.0, 15.0),
             supports_effort: i % 2 == 0,
             supports_thinking: true,
             context_source,

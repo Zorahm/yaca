@@ -147,7 +147,7 @@ components:
 
 # Design System: Yaca
 
-The source of truth is `src/ui/tokens.css`. This file describes it; if they
+The source of truth is `apps/desktop/src/ui/tokens.css`. This file describes it; if they
 disagree, the code is current and this file is stale. Components never carry a
 raw colour: they read tokens, and the theme changes the tokens.
 
@@ -206,7 +206,7 @@ only carrier.
 Graphite with teal and amber, nothing louder: keywords and tags in `accent-ink`,
 strings and numbers in `warn`, types, operators and properties in `muted`,
 functions in `ink`, comments a step lighter than `muted`. Class mapping lives
-in `src/ui/syntax.css`.
+in `apps/desktop/src/ui/syntax.css`.
 
 ### Named Rules
 **One accent.** Teal is the only decorative hue. A second accent, or any
@@ -285,14 +285,14 @@ task and its agent/model options to the lead agent through the normal message
 path. The tab shows both active work and failure indicators, and report file-line
 references open the file panel at that line.
 
-**Narrow window** (below `NARROW` = 680px in `src/ui/resize.ts`, which the CSS
+**Narrow window** (below `NARROW` = 680px in `apps/desktop/src/ui/resize.ts`, which the CSS
 repeats as `max-width: 679.98px`): a phone, or a window dragged that thin. The
 sidebar becomes a drawer from the left edge (at most 320px, 56px of window left
 showing under `--scrim`), opened by the menu button in the top bar or the home
 screen's header and shut by the scrim, a swipe left, Back, or by picking where
 to go. Panels and the browser take the screen whole and slide in from the right;
 settings become two screens, the list of sections and a section with an up
-arrow. The system Back closes the layer on top (`src/ui/back.ts`). Margins drop
+arrow. The system Back closes the layer on top (`apps/desktop/src/ui/back.ts`). Margins drop
 from 24px to 12–16px, the top bar's title to 14px, the home greeting to 24px.
 
 **Touch.** Hover rules apply only where a pointer hovers: the build wraps every

@@ -94,7 +94,9 @@ pub fn hunks(before: &str, after: &str) -> Vec<Hunk> {
 /// The full view of one file: hunks interleaved with the unchanged text between
 /// them. `after` is what is on disk now, so unchanged lines come from it.
 pub fn view(before: &str, after: &str, fact: Option<FileFact>) -> FileView {
-    let before_lines: Vec<&str> = before.split_inclusive('\n').collect();
+    // Match `similar::TextDiff::from_lines` line boundaries (`\r\n`, `\n`, `\r`)
+    // so `hunk.old_start` / `old_lines` always stay within `before_lines`.
+    let before_lines: Vec<&str> = split_lines(before);
     let all = hunks(before, after);
 
     let mut segments = Vec::new();
@@ -146,6 +148,39 @@ pub fn view(before: &str, after: &str, fact: Option<FileFact>) -> FileView {
         segments,
         truncated,
     }
+}
+
+fn split_lines(text: &str) -> Vec<&str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\r' => {
+                if bytes.get(i + 1) == Some(&b'\n') {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                out.push(&text[start..i]);
+                start = i;
+            }
+            b'\n' => {
+                i += 1;
+                out.push(&text[start..i]);
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    if start < bytes.len() {
+        out.push(&text[start..]);
+    }
+    out
 }
 
 /// Lines equal in both versions, numbered on both sides. `new_at` is where the
@@ -239,5 +274,13 @@ mod tests {
             })
             .sum();
         assert!(shown <= MAX_VIEW_LINES);
+    }
+
+    #[test]
+    fn view_handles_lone_carriage_returns_without_panicking() {
+        let before = "a\rb\rc\nd\n";
+        let after = "a\rb\rc\nD\n";
+        let v = view(before, after, Some(fact()));
+        assert!(!v.segments.is_empty());
     }
 }

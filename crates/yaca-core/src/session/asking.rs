@@ -85,14 +85,9 @@ impl Caller {
             None => (self.provider.clone(), self.model().id, None),
         };
         let pricing = if self.shared.decision.is_some() {
-            self.shared
-                .decision_pricing
-                .unwrap_or(crate::usage::Pricing {
-                    input: 0.0,
-                    output: 0.0,
-                })
+            self.shared.decision_pricing.unwrap_or_default()
         } else {
-            self.model().pricing
+            self.model().effective_pricing()
         };
         tokio::select! {
             _ = cancel.cancelled() => false,

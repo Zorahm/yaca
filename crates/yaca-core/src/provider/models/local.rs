@@ -128,6 +128,12 @@ fn is_local(spec: &ProviderSpec) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+fn local_endpoint(spec: &ProviderSpec, path: &str) -> String {
+    let base = spec.base_url.trim_end_matches('/');
+    let root = base.strip_suffix("/v1").unwrap_or(base);
+    format!("{root}{path}")
+}
+
 /// A `GET` of a local endpoint, parsed as JSON.
 ///
 /// Unlike the OpenAI shape's list, a refusal here is not an error to raise:
@@ -148,7 +154,7 @@ async fn get_json(
         reqwest::header::HeaderValue::from_static("application/json"),
     );
     let resp = client
-        .get(spec.endpoint(path))
+        .get(local_endpoint(spec, path))
         .headers(headers)
         .send()
         .await
@@ -174,7 +180,7 @@ async fn post_json(
         reqwest::header::HeaderValue::from_static("application/json"),
     );
     let resp = client
-        .post(spec.endpoint(path))
+        .post(local_endpoint(spec, path))
         .headers(headers)
         .json(&body)
         .send()
@@ -488,5 +494,17 @@ mod tests {
         assert!(!base("http://192.168.1.10:11434"));
         // A host that never was a URL is as remote as any other.
         assert!(!base("not a url"));
+    }
+
+    #[test]
+    fn local_endpoint_strips_v1_suffix_from_openai_base_url() {
+        let mut spec = ProviderSpec::anthropic();
+        spec.base_url = "http://localhost:11434/v1/".into();
+        assert_eq!(local_endpoint(&spec, "/api/ps"), "http://localhost:11434/api/ps");
+        spec.base_url = "http://localhost:1234/v1".into();
+        assert_eq!(
+            local_endpoint(&spec, "/api/v1/models"),
+            "http://localhost:1234/api/v1/models"
+        );
     }
 }

@@ -164,7 +164,9 @@ fn apply(catalog: &Catalog, models: &mut [ModelInfo]) {
         facts.fill_missing(other);
         if let Some(context) = facts.context_max {
             model.context_max = context;
-            model.context_source = ContextSource::ProviderReported;
+            if model.context_source == ContextSource::DefaultGuess {
+                model.context_source = ContextSource::ProviderReported;
+            }
         }
         if let Some(output) = facts.max_output {
             model.max_output = output;
@@ -253,7 +255,7 @@ fn absorb_openrouter(catalog: &mut Catalog, page: &Value) {
                     per_million(pricing["prompt"].as_str()),
                     per_million(pricing["completion"].as_str()),
                 ) {
-                    (Some(input), Some(output)) => Some(Pricing { input, output }),
+                    (Some(input), Some(output)) => Some(Pricing::new(input, output)),
                     _ => None,
                 },
                 cache_read: per_million(pricing["input_cache_read"].as_str()),
@@ -321,10 +323,7 @@ mod tests {
             ModelInfo {
                 context_max: 64_000,
                 context_source: ContextSource::ProviderReported,
-                pricing: Pricing {
-                    input: 1.0,
-                    output: 2.0,
-                },
+                pricing: Pricing::new(1.0, 2.0),
                 max_output: 4_096,
                 ..info("deepseek-v4-pro")
             },
@@ -335,10 +334,7 @@ mod tests {
             ModelFacts {
                 context_max: Some(1_048_576),
                 max_output: Some(393_216),
-                pricing: Some(Pricing {
-                    input: 0.15,
-                    output: 0.6,
-                }),
+                pricing: Some(Pricing::new(0.15, 0.6)),
                 supports_effort: Some(true),
                 ..ModelFacts::default()
             },
@@ -348,10 +344,7 @@ mod tests {
             ModelFacts {
                 context_max: Some(1_000_000),
                 max_output: Some(64_000),
-                pricing: Some(Pricing {
-                    input: 9.0,
-                    output: 9.0,
-                }),
+                pricing: Some(Pricing::new(9.0, 9.0)),
                 supports_effort: Some(true),
                 ..ModelFacts::default()
             },
@@ -397,20 +390,14 @@ mod tests {
     fn a_price_set_by_hand_survives_the_catalog() {
         let mut model = info("m");
         model.pricing_by_hand = true;
-        model.pricing = Pricing {
-            input: 3.0,
-            output: 12.0,
-        };
+        model.pricing = Pricing::new(3.0, 12.0);
         let mut models = vec![model];
 
         let mut catalog = Catalog::default();
         catalog.insert(
             "m",
             ModelFacts {
-                pricing: Some(Pricing {
-                    input: 1.0,
-                    output: 2.0,
-                }),
+                pricing: Some(Pricing::new(1.0, 2.0)),
                 ..ModelFacts::default()
             },
         );
@@ -451,10 +438,7 @@ mod tests {
             context_max: 128_000,
             context_source: ContextSource::ProviderReported,
             max_output: 16_000,
-            pricing: Pricing {
-                input: 1.0,
-                output: 2.0,
-            },
+            pricing: Pricing::new(1.0, 2.0),
             ..info("m")
         };
         assert!(needs_facts(&stated));
@@ -470,5 +454,26 @@ mod tests {
         let mut hand = info("m");
         hand.by_hand = true;
         assert!(!needs_facts(&hand));
+    }
+
+    #[test]
+    fn catalog_enrichment_preserves_detected_local_context_source() {
+        let mut model = info("mystery-model");
+        model.context_max = 32_768;
+        model.context_source = ContextSource::DetectedAllocated;
+
+        let mut catalog = Catalog::default();
+        absorb_openrouter(
+            &mut catalog,
+            &serde_json::from_str(
+                r#"{"data":[{"id":"vendor/mystery-model","context_length":200000}]}"#,
+            )
+            .unwrap(),
+        );
+
+        let mut models = vec![model];
+        apply(&catalog, &mut models);
+        assert_eq!(models[0].context_max, 32_768);
+        assert_eq!(models[0].context_source, ContextSource::DetectedAllocated);
     }
 }

@@ -308,3 +308,122 @@ async fn a_refused_login_leaves_the_server_waiting_with_the_reason() {
     .await;
     assert!(!failed.logged_in);
 }
+
+#[tokio::test]
+async fn expired_bearer_token_is_refreshed_mid_session_or_asks_for_login() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use yaca_core::mcp::oauth::Grant;
+
+    let accept_refreshed = Arc::new(AtomicBool::new(true));
+    let expected_token = Arc::new(Mutex::new("tok-2".to_string()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (base_task, accept_task, expected_task) =
+        (base.clone(), accept_refreshed.clone(), expected_token.clone());
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let (base, accept, expected) =
+                (base_task.clone(), accept_task.clone(), expected_task.clone());
+            tokio::spawn(async move {
+                let Some(request) = read(&mut socket).await else {
+                    return;
+                };
+                let path = request.line.split_whitespace().nth(1).unwrap_or("/");
+                let reply = match path {
+                    "/token" => {
+                        if accept.load(Ordering::SeqCst) {
+                            json_answer(
+                                "200 OK",
+                                &json!({ "access_token": "tok-2", "token_type": "Bearer", "expires_in": 3600, "refresh_token": "r-2" }),
+                                "",
+                            )
+                        } else {
+                            json_answer("400 Bad Request", &json!({ "error": "invalid_grant" }), "")
+                        }
+                    }
+                    "/mcp" => {
+                        let want = format!("authorization: bearer {}", expected.lock().unwrap());
+                        if !request.headers.contains(&want) {
+                            json_answer(
+                                "401 Unauthorized",
+                                &json!({ "error": "unauthorized" }),
+                                &format!("WWW-Authenticate: Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource/mcp\"\r\n"),
+                            )
+                        } else if request.line.starts_with("GET") || request.line.starts_with("DELETE") {
+                            "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()
+                        } else {
+                            let message: Value = serde_json::from_str(&request.body).unwrap_or(Value::Null);
+                            let id = message["id"].clone();
+                            match message["method"].as_str().unwrap_or_default() {
+                                "initialize" => json_answer(
+                                    "200 OK",
+                                    &json!({ "jsonrpc": "2.0", "id": id, "result": {
+                                        "protocolVersion": "2025-06-18",
+                                        "capabilities": { "tools": {} },
+                                        "serverInfo": { "name": "guarded", "version": "1.0" },
+                                    } }),
+                                    "",
+                                ),
+                                "tools/list" => json_answer(
+                                    "200 OK",
+                                    &json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": [] } }),
+                                    "",
+                                ),
+                                "prompts/list" => json_answer(
+                                    "200 OK",
+                                    &json!({ "jsonrpc": "2.0", "id": id, "result": { "prompts": [] } }),
+                                    "",
+                                ),
+                                _ => "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+                            }
+                        }
+                    }
+                    _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+                };
+                let _ = socket.write_all(reply.as_bytes()).await;
+                let _ = socket.flush().await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+
+    let url = format!("{base}/mcp");
+    let dir = TempProject::new();
+    let tokens = TempProject::new();
+    let store = TokenStore::Dir(tokens.path().to_path_buf());
+    // Seed a grant whose local `expires_at` looks fresh so `connect` sends `tok-1`
+    // and exercises reactive 401 refresh mid-connect / mid-session.
+    store
+        .save(
+            &url,
+            &Grant {
+                access_token: "tok-1".into(),
+                refresh_token: Some("r-1".into()),
+                expires_at: None,
+                token_endpoint: format!("{base}/token"),
+                client_id: "yaca-test".into(),
+                client_secret: None,
+                resource: url.clone(),
+            },
+        )
+        .unwrap();
+
+    let handle = open(&dir, &tokens, &url);
+    let ready = until(&handle, |s| s.status == McpStatus::Ready).await;
+    assert!(ready.logged_in);
+
+    // Now force another 401 while refresh fails: server must fall back to NeedsLogin.
+    *expected_token.lock().unwrap() = "tok-3".into();
+    accept_refreshed.store(false, Ordering::SeqCst);
+    handle
+        .send(Command::ReconnectMcpServer {
+            server: "guarded".into(),
+        })
+        .await
+        .unwrap();
+    let relogin = until(&handle, |s| s.status == McpStatus::NeedsLogin).await;
+    assert!(!relogin.logged_in);
+}

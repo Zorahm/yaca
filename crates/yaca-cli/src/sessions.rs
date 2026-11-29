@@ -69,6 +69,7 @@ pub enum KeyAction {
 
 /// Subcommand names, for telling a mistyped invocation from a prompt.
 const NAMES: &[&str] = &[
+    "lsp",
     "sessions",
     "search",
     "export",
@@ -77,6 +78,8 @@ const NAMES: &[&str] = &[
     "duplicate",
     "key",
     "mcp",
+    "skills",
+    "plugins",
     "serve",
 ];
 

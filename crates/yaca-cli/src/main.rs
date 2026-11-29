@@ -213,6 +213,7 @@ async fn main() -> Result<()> {
             journal,
             isolate: args.isolate,
             additional_roots: args.add_dir,
+            lsp_registry: None,
         },
     )?;
 
@@ -497,5 +498,23 @@ fn state_text(state: &ProcessState) -> String {
         ProcessState::Exited { code: Some(code) } => format!("code {code}"),
         ProcessState::Exited { code: None } => "killed by signal".into(),
         ProcessState::Stopped => "stopped".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn every_subcommand_is_guarded_against_being_sent_as_a_prompt() {
+        for sub in Args::command().get_subcommands() {
+            let name = sub.get_name();
+            assert!(
+                sessions::is_command_name(name),
+                "subcommand `{name}` is missing from sessions::NAMES"
+            );
+        }
     }
 }

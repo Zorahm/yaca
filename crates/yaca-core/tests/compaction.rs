@@ -37,10 +37,7 @@ fn tiny_session(dir: &TempProject, provider: Arc<MockProvider>) -> SessionHandle
         display_name: "tiny".into(),
         context_max: 10_000,
         max_output: 1_000,
-        pricing: Pricing {
-            input: 0.0,
-            output: 0.0,
-        },
+        pricing: Pricing::default(),
         supports_effort: false,
         supports_thinking: false,
         context_source: yaca_core::usage::ContextSource::ProviderReported,

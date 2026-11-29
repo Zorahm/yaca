@@ -16,12 +16,16 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use super::config::Launch;
+use super::oauth::{Grant, TokenStore};
 use super::McpError;
 
 /// What a transport hands up.
 #[derive(Debug)]
 pub(crate) enum Incoming {
     Message(Value),
+    /// The server rejected the current OAuth credential with 401 and refresh
+    /// could not recover it.
+    Unauthorized(Option<String>),
     /// The server is gone, with why as far as it can be told. Nothing arrives
     /// after this.
     Closed(String),
@@ -42,7 +46,11 @@ pub(crate) trait Transport: Send + Sync {
 }
 
 /// Opens the transport a declaration asks for.
-pub(crate) async fn open(launch: Launch, inbox: Inbox) -> Result<Arc<dyn Transport>, McpError> {
+pub(crate) async fn open(
+    launch: Launch,
+    oauth: Option<(TokenStore, Option<Grant>)>,
+    inbox: Inbox,
+) -> Result<Arc<dyn Transport>, McpError> {
     Ok(match launch {
         Launch::Stdio {
             program,
@@ -50,7 +58,7 @@ pub(crate) async fn open(launch: Launch, inbox: Inbox) -> Result<Arc<dyn Transpo
             env,
             cwd,
         } => Arc::new(stdio::Stdio::spawn(&program, &args, &env, &cwd, inbox)?),
-        Launch::Http { url, headers } => Arc::new(http::Http::new(url, &headers, inbox)?),
+        Launch::Http { url, headers } => Arc::new(http::Http::new(url, &headers, oauth, inbox)?),
         Launch::App(link) => Arc::new(app::App::open(&*link.server, inbox)),
     })
 }

@@ -78,8 +78,10 @@ impl StreamDecoder for Decoder {
 
         // Counters arrive in a separate chunk, already without `choices`.
         if let Some(usage) = chunk.usage {
-            self.cost = usage.cost.filter(|v| v.is_finite() && *v >= 0.0);
-            self.usage = usage.into();
+            if let Some(cost) = usage.cost.filter(|v| v.is_finite() && *v >= 0.0) {
+                self.cost = Some(cost);
+            }
+            self.usage.merge(usage.into());
         }
 
         for choice in chunk.choices {
@@ -296,9 +298,9 @@ struct WireError {
 struct WireUsage {
     #[serde(default)]
     cost: Option<f64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     prompt_tokens: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     completion_tokens: u32,
     #[serde(default)]
     prompt_tokens_details: Option<WirePromptDetails>,
@@ -306,7 +308,7 @@ struct WireUsage {
 
 #[derive(Debug, Default, Deserialize)]
 struct WirePromptDetails {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     cached_tokens: u32,
 }
 
@@ -622,6 +624,37 @@ mod tests {
                 },
                 ProviderEvent::MessageStop,
             ]
+        ));
+    }
+
+    #[test]
+    fn explicit_nulls_in_usage_and_later_costless_chunk_preserve_state() {
+        let mut d = Decoder::default();
+        decode(
+            &mut d,
+            r#"{"choices":[{"delta":{"content":"hi"}}],"usage":{"cost":0.12,"prompt_tokens":10,"completion_tokens":null,"prompt_tokens_details":{"cached_tokens":null}}}"#,
+        );
+        decode(
+            &mut d,
+            r#"{"choices":[],"usage":{"prompt_tokens":null,"completion_tokens":5}}"#,
+        );
+        let tail = d.finish();
+        assert!(matches!(
+            tail.as_slice(),
+            [
+                ProviderEvent::BlockStop { index: 0 },
+                ProviderEvent::MessageDelta {
+                    usage: TokenCounts {
+                        input: 10,
+                        output: 5,
+                        cache_write: 0,
+                        cache_read: 0,
+                    },
+                    ..
+                },
+                ProviderEvent::Cost { usd },
+                ProviderEvent::MessageStop,
+            ] if (*usd - 0.12).abs() < f64::EPSILON
         ));
     }
 }

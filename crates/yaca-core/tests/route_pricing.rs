@@ -24,7 +24,7 @@ fn priced(id: &str, provider: &str, input: f64, output: f64) -> ModelInfo {
         display_name: id.into(),
         context_max: 100_000,
         max_output: 8_000,
-        pricing: Pricing { input, output },
+        pricing: Pricing::new(input, output),
         supports_effort: false,
         supports_thinking: false,
         context_source: ContextSource::ProviderReported,

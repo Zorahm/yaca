@@ -201,9 +201,13 @@ impl ProviderSpec {
     fn all_headers(&self) -> BTreeMap<String, String> {
         let mut all: BTreeMap<String, String> = protocol_headers(self.protocol)
             .iter()
-            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .map(|(k, v)| (k.to_ascii_lowercase(), (*v).to_string()))
             .collect();
-        all.extend(self.headers.iter().map(|(k, v)| (k.clone(), v.clone())));
+        all.extend(
+            self.headers
+                .iter()
+                .map(|(k, v)| (k.to_ascii_lowercase(), v.clone())),
+        );
         all
     }
 }
@@ -350,11 +354,15 @@ impl Providers {
                 .map(|(spec, _)| spec)
                 .ok_or_else(|| CoreError::Config(format!("no provider has the model «{model}»")))?
         } else {
-            self.list.iter().find(|p| !p.models.is_empty()).ok_or_else(|| {
-                CoreError::Config(
-                    "no provider has answered with a list of models yet: refresh a provider in the providers panel".into(),
-                )
-            })?
+            self.list
+                .iter()
+                .find(|p| p.models.iter().any(|m| m.enabled))
+                .or_else(|| self.list.iter().find(|p| !p.models.is_empty()))
+                .ok_or_else(|| {
+                    CoreError::Config(
+                        "no provider has answered with a list of models yet: refresh a provider in the providers panel".into(),
+                    )
+                })?
         };
         Ok((spec, spec.resolve_model(model)?))
     }

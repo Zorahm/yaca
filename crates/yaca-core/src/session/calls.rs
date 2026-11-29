@@ -492,7 +492,7 @@ impl Caller {
             ws: self.ws.clone(),
             processes: self.shared.processes.clone(),
             events: self.shared.tool_events(),
-            progress: Progress::new(call_id.clone(), self.shared.events.clone()),
+            progress: Progress::new(call_id.clone(), self.shared.tool_events()),
             cancel: cancel.clone(),
             // A subagent does not send another: the agent is the one who sees
             // the whole task and decides how to split it.
@@ -506,17 +506,11 @@ impl Caller {
             shell: self.shared.shell,
             respect_robots: self.shared.respect_robots,
             aside_ledger: Some(self.shared.ledger.clone()),
-            decision_pricing: self
-                .shared
-                .decision_pricing
-                .unwrap_or(crate::usage::Pricing {
-                    input: 0.0,
-                    output: 0.0,
-                }),
+            decision_pricing: self.shared.decision_pricing.unwrap_or_default(),
             web_fetch_pricing: self
                 .shared
                 .web_fetch_pricing
-                .unwrap_or_else(|| self.model().pricing),
+                .unwrap_or_else(|| self.model().effective_pricing()),
             web_fetch_model: self.shared.summarize_web_fetch.then(|| {
                 self.shared.web_fetch_model.clone().unwrap_or_else(|| {
                     crate::tool::decision::DecisionSetup {

@@ -44,6 +44,10 @@ impl EventLog {
             .map_or(0, |meta| meta.len())
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// A write failure must not bring the turn down: the log is useful, but not critical.
     pub fn append(&self, event: &AgentEvent) {
         let Ok(line) = serde_json::to_string(event) else {

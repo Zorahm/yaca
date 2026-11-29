@@ -50,6 +50,7 @@ impl Shared {
         }
 
         let refused = match retry::open(provider, request.clone(), cancel, scheduled).await {
+            Err(err) if cancel.is_cancelled() => return Err(err),
             Err(err) if err.is_unacceptable() => err,
             other => return other,
         };
@@ -59,7 +60,11 @@ impl Shared {
         let model = blind.model.clone();
         match retry::open(provider, blind, cancel, scheduled).await {
             Ok(stream) => {
-                self.blind.lock().unwrap().insert(model);
+                // RouterProvider tracks blindness per real target; recording its
+                // virtual name here would strip images from vision-capable routes.
+                if provider.name() != crate::router::ROUTER_ID {
+                    self.blind.lock().unwrap().insert(model);
+                }
                 Ok(stream)
             }
             // Refused either way, so the images were not why. The first

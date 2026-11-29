@@ -170,7 +170,7 @@ impl Tool for ReadFile {
             )));
         }
 
-        let window = (start + limit).min(total);
+        let window = start.saturating_add(limit).min(total);
         let mut out = String::new();
         // The last line shown, which the budget may put before the window's
         // end. The first line always fits: a clipped line is a few kilobytes.
@@ -552,5 +552,19 @@ mod tests {
         );
         assert_eq!(out.meta.items, Some(1));
         assert!(ws.was_read(&path));
+    }
+
+    #[tokio::test]
+    async fn huge_limit_with_offset_does_not_overflow_or_panic() {
+        let dir = TempDir::new();
+        dir.write("a.txt", "1\n2\n3\n");
+        let (ctx, _ws) = ctx_for(&dir);
+
+        let out = ReadFile
+            .run(&ctx, json!({ "path": "a.txt", "offset": 2, "limit": u64::MAX }))
+            .await
+            .unwrap();
+        assert!(out.text.contains("2\t2"), "{}", out.text);
+        assert!(out.text.contains("3\t3"), "{}", out.text);
     }
 }

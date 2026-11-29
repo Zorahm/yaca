@@ -3,7 +3,7 @@
 //! A sheet is a sparse grid: the file keeps only the cells that hold
 //! something, each with its address (`B2`). They are put back into rows so the
 //! model reads a table rather than a list of addresses, and the first row is
-//! drawn as the header вЂ” in a spreadsheet that is what the first row is for.
+//! drawn as the header — in a spreadsheet that is what the first row is for.
 //!
 //! Two things are read beyond the text. Shared strings, because a cell holding
 //! text keeps only an index into `sharedStrings.xml` and a reader that missed
@@ -168,7 +168,7 @@ fn sheets(pkg: &mut Package) -> Result<Vec<Sheet>, ToolError> {
 }
 
 /// The relationships of one part, by id, with targets made absolute inside
-/// the package: `worksheets/sheet1.xml` under `xl/` is `xl/worksheets/вЂ¦`.
+/// the package: `worksheets/sheet1.xml` under `xl/` is `xl/worksheets/…`.
 fn relationships(pkg: &mut Package, part: &str) -> Result<HashMap<String, String>, ToolError> {
     let (dir, file) = match part.rfind('/') {
         Some(at) => (&part[..at + 1], &part[at + 1..]),
@@ -428,7 +428,7 @@ fn cell_value(
     }
 }
 
-/// The column of a cell address: `A1` в†’ 0, `AB12` в†’ 27.
+/// The column of a cell address: `A1` → 0, `AB12` → 27.
 fn column_of(address: &str) -> Option<usize> {
     let letters: Vec<u32> = address
         .chars()

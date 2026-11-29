@@ -42,19 +42,26 @@ pub fn markdown(meta: &SessionMeta, records: &[Record]) -> String {
     }
 
     let results = results_by_call(records);
+    let mut copies = 0usize;
 
     for record in records {
         match record {
             Record::Prompt { text, .. } => {
+                copies = 0;
                 out.push_str("---\n\n### You\n\n");
                 out.push_str(text.trim());
                 out.push_str("\n\n");
             }
-            Record::Reset { .. } => {
+            Record::Reset { kept, .. } => {
                 // §5.11: what follows is a summary, not the conversation it
                 // replaced. Saying so is the difference between a transcript
-                // and a transcript with a hole in it.
+                // and a transcript with a hole in it. The kept tail messages
+                // that follow were already recorded before the reset.
+                copies = *kept;
                 out.push_str("---\n\n_History was compacted here._\n\n");
+            }
+            Record::Message { .. } if copies > 0 => {
+                copies -= 1;
             }
             Record::Message { message, .. } if message.role == Role::Assistant => {
                 let body = assistant(&message.content, &results);
@@ -66,9 +73,9 @@ pub fn markdown(meta: &SessionMeta, records: &[Record]) -> String {
             // The user message that carries the prompt is already above it,
             // and the ones carrying tool results are folded into the calls.
             Record::Message { .. } => {}
-            // Bookkeeping for the model's reasoning, which the export leaves
-            // out anyway.
-            Record::Prefix { .. } => {}
+            // Bookkeeping for the model's reasoning and manual renames, neither
+            // of which belongs in the message transcript.
+            Record::Prefix { .. } | Record::Renamed { .. } => {}
         }
     }
 
@@ -269,5 +276,21 @@ mod tests {
         let (mut meta, records) = session();
         meta.title = String::new();
         assert!(markdown(&meta, &records).starts_with("# Session"));
+    }
+
+    #[test]
+    fn kept_messages_after_compaction_are_not_exported_twice() {
+        let (meta, mut records) = session();
+        let kept_assistant = records[1].clone();
+        let kept_results = records[2].clone();
+        records.push(Record::Reset {
+            turn: TurnId::from("t2"),
+            kept: 2,
+        });
+        records.push(kept_assistant);
+        records.push(kept_results);
+
+        let md = markdown(&meta, &records);
+        assert_eq!(md.matches("Looking at parser.").count(), 1, "{md}");
     }
 }

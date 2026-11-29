@@ -16,12 +16,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::StreamExt;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::{Inbox, Incoming, Transport};
+use crate::mcp::oauth::{self, Grant, TokenStore};
 use crate::mcp::McpError;
 use crate::provider::sse::SseDecoder;
 
@@ -42,8 +43,11 @@ pub(crate) struct Http {
 struct Link {
     http: reqwest::Client,
     url: String,
-    /// The declaration's headers.
+    /// The declaration's headers (excluding dynamic OAuth bearer when `oauth` is set).
     headers: HeaderMap,
+    oauth: Option<TokenStore>,
+    grant: Mutex<Option<Grant>>,
+    auth_lock: tokio::sync::Mutex<()>,
     /// Given by the server with its answer to `initialize`, and sent back with
     /// everything after.
     session: Mutex<Option<String>>,
@@ -55,6 +59,7 @@ impl Http {
     pub(crate) fn new(
         url: String,
         headers: &BTreeMap<String, String>,
+        oauth: Option<(TokenStore, Option<Grant>)>,
         inbox: Inbox,
     ) -> Result<Self, McpError> {
         let mut map = HeaderMap::new();
@@ -64,6 +69,10 @@ impl Http {
             let value = HeaderValue::try_from(value.as_str()).map_err(|e| bad(&e.to_string()))?;
             map.insert(key, value);
         }
+        let (store, grant) = match oauth {
+            Some((store, grant)) => (Some(store), grant),
+            None => (None, None),
+        };
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .build()
@@ -73,6 +82,9 @@ impl Http {
                 http,
                 url,
                 headers: map,
+                oauth: store,
+                grant: Mutex::new(grant),
+                auth_lock: tokio::sync::Mutex::new(()),
                 session: Mutex::default(),
                 version: Mutex::default(),
                 inbox,
@@ -83,11 +95,18 @@ impl Http {
 }
 
 impl Link {
-    fn request(&self, method: reqwest::Method) -> reqwest::RequestBuilder {
+    fn request_with_token(
+        &self,
+        method: reqwest::Method,
+        token: Option<&str>,
+    ) -> reqwest::RequestBuilder {
         let mut request = self
             .http
             .request(method, &self.url)
             .headers(self.headers.clone());
+        if let Some(tok) = token {
+            request = request.header(AUTHORIZATION, format!("Bearer {tok}"));
+        }
         if let Some(session) = self.session.lock().unwrap().as_deref() {
             request = request.header(SESSION_HEADER, session);
         }
@@ -95,6 +114,39 @@ impl Link {
             request = request.header(VERSION_HEADER, version);
         }
         request
+    }
+
+    async fn current_token(&self) -> Option<String> {
+        let store = self.oauth.as_ref()?;
+        if let Some(grant) = self.grant.lock().unwrap().as_ref() {
+            if oauth::is_fresh(grant) {
+                return Some(grant.access_token.clone());
+            }
+        }
+        let _guard = self.auth_lock.lock().await;
+        if let Some(grant) = self.grant.lock().unwrap().as_ref() {
+            if oauth::is_fresh(grant) {
+                return Some(grant.access_token.clone());
+            }
+        }
+        let renewed = oauth::bearer_grant(store, &self.url).await;
+        let token = renewed.as_ref().map(|g| g.access_token.clone());
+        *self.grant.lock().unwrap() = renewed;
+        token
+    }
+
+    async fn refresh_after_401(&self, failed_token: Option<&str>) -> Option<String> {
+        let store = self.oauth.as_ref()?;
+        let _guard = self.auth_lock.lock().await;
+        if let Some(grant) = self.grant.lock().unwrap().as_ref() {
+            if failed_token != Some(grant.access_token.as_str()) {
+                return Some(grant.access_token.clone());
+            }
+        }
+        let renewed = oauth::refresh_grant(store, &self.url).await;
+        let token = renewed.as_ref().map(|g| g.access_token.clone());
+        *self.grant.lock().unwrap() = renewed;
+        token
     }
 
     fn deliver(&self, message: Value) {
@@ -151,13 +203,26 @@ impl Transport for Http {
         // Set only for a request of ours: that is what an answer is owed to.
         let awaited = message.get("id").filter(|_| is_request(&message)).cloned();
 
-        let response = link
-            .request(reqwest::Method::POST)
+        let token = link.current_token().await;
+        let mut response = link
+            .request_with_token(reqwest::Method::POST, token.as_deref())
             .header(ACCEPT, "application/json, text/event-stream")
             .json(&message)
             .send()
             .await
             .map_err(|e| McpError::Transport(format!("network: {e}")))?;
+
+        if response.status() == StatusCode::UNAUTHORIZED {
+            if let Some(fresh) = link.refresh_after_401(token.as_deref()).await {
+                response = link
+                    .request_with_token(reqwest::Method::POST, Some(&fresh))
+                    .header(ACCEPT, "application/json, text/event-stream")
+                    .json(&message)
+                    .send()
+                    .await
+                    .map_err(|e| McpError::Transport(format!("network: {e}")))?;
+            }
+        }
 
         let status = response.status();
         if status == StatusCode::NOT_FOUND && link.session.lock().unwrap().is_some() {
@@ -173,6 +238,7 @@ impl Transport for Http {
                 .get("www-authenticate")
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_string);
+            let _ = link.inbox.send(Incoming::Unauthorized(challenge.clone()));
             return Err(McpError::Unauthorized(challenge));
         }
         if !status.is_success() {
@@ -239,9 +305,13 @@ impl Transport for Http {
 /// given up on when the server refuses it.
 async fn listen(link: Arc<Link>, alive: CancellationToken) {
     loop {
+        let token = link.current_token().await;
         let opened = tokio::select! {
             _ = alive.cancelled() => return,
-            opened = link.request(reqwest::Method::GET).header(ACCEPT, "text/event-stream").send() => opened,
+            opened = link
+                .request_with_token(reqwest::Method::GET, token.as_deref())
+                .header(ACCEPT, "text/event-stream")
+                .send() => opened,
         };
         match opened {
             Ok(response) if response.status().is_success() && is_event_stream(&response) => {
@@ -273,7 +343,16 @@ impl Drop for Http {
             return;
         }
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let request = self.link.request(reqwest::Method::DELETE);
+            let token = self
+                .link
+                .grant
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|g| g.access_token.clone());
+            let request = self
+                .link
+                .request_with_token(reqwest::Method::DELETE, token.as_deref());
             runtime.spawn(async move {
                 let _ = tokio::time::timeout(Duration::from_secs(5), request.send()).await;
             });

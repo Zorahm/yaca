@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/yaca-core", "crates/yaca-cli", "crates/yaca-evals", "crates/yaca-remote", "src-tauri"]
+members = ["crates/yaca-core", "crates/yaca-cli", "crates/yaca-evals", "crates/yaca-remote", "apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "1.0.9"
@@ -65,7 +65,7 @@ tokio-tungstenite = "0.26"
 tokio-util = "0.7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-ts-rs = { version = "10", features = ["serde-json-impl"] }
+ts-rs = { version = "10", features = ["serde-json-impl", "no-serde-warnings"] }
 uuid = { version = "1", features = ["v4"] }
 # Skill headers are YAML written for other clients: block scalars and nested
 # `metadata` are common, and a `key: value` reader loses both.

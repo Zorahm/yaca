@@ -246,7 +246,7 @@ impl Subagents {
             // the request is paid for by the model the router chose.
             shared.ledger.add(
                 done.usage,
-                shared.pricing_of(done.routed.as_ref(), model.pricing),
+                shared.pricing_of(done.routed.as_ref(), model.effective_pricing()),
                 done.cost,
             );
             for &(counts, price, cost) in &done.aside_usage {

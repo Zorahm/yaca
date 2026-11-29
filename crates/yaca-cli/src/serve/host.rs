@@ -59,6 +59,10 @@ pub fn shown(path: &Path) -> String {
 pub struct CliHost {
     /// Canonical, as [`canonical_projects`] makes them.
     projects: Vec<PathBuf>,
+    lsps: Mutex<Option<Arc<yaca_core::lsp::runtime::Registry>>>,
+    /// Serializes concurrent chat starts so two phones opening the same
+    /// recorded chat get one live chat without holding `live` across startup.
+    opening: tokio::sync::Mutex<()>,
     live: Mutex<Vec<LiveChat>>,
     changed: watch::Sender<u64>,
 }
@@ -68,9 +72,22 @@ impl CliHost {
         let (changed, _) = watch::channel(0);
         Self {
             projects,
+            lsps: Mutex::new(None),
+            opening: tokio::sync::Mutex::new(()),
             live: Mutex::new(Vec::new()),
             changed,
         }
+    }
+
+    fn lsps(&self) -> Result<Arc<yaca_core::lsp::runtime::Registry>, String> {
+        let mut slot = lock(&self.lsps);
+        if let Some(registry) = slot.as_ref() {
+            return Ok(registry.clone());
+        }
+        let dir = registry::config_dir().map_err(|e| e.to_string())?;
+        let registry = Arc::new(yaca_core::lsp::runtime::Registry::new(dir));
+        *slot = Some(registry.clone());
+        Ok(registry)
     }
 
     /// The served folder that `project` names, however it is spelled: a trailing
@@ -118,7 +135,7 @@ impl Host for CliHost {
         // The router is listed beside the providers' models when its file is
         // usable, as the window's switcher lists it (`routing::offered` there).
         if let Status::Ready(router) = attach::status(&dir, &providers) {
-            models.push(router);
+            models.push(*router);
         }
         Ok(models)
     }
@@ -129,28 +146,27 @@ impl Host for CliHost {
         resume: Option<SessionId>,
         startup: Option<Startup>,
     ) -> Result<LiveChat, String> {
-        let root = self.served(project)?;
-        let name = shown(root);
-        // Held across the start, so two phones asking for the same recorded chat
-        // at once get one chat, not two. Nothing below awaits.
-        let mut live = lock(&self.live);
+        let root = self.served(project)?.to_path_buf();
+        let name = shown(&root);
+        let _opening = self.opening.lock().await;
         if let Some(id) = &resume {
-            if let Some(running) = live.iter().find(|c| c.handle.id() == id) {
-                return Ok(running.clone());
+            if let Some(running) = self.chat(id) {
+                return Ok(running);
             }
-            if recorded(root)?.meta(id).is_none() {
+            if recorded(&root)?.meta(id).is_none() {
                 return Err(format!("there is no recorded chat {id} in {name}"));
             }
         }
+        let lsp_registry = self.lsps()?;
         let (config, provider) =
-            session_config(root, choice_for(startup, resume)).map_err(|e| format!("{e:#}"))?;
+            session_config(&root, choice_for(startup, resume, Some(lsp_registry)))
+                .map_err(|e| format!("{e:#}"))?;
         let handle = yaca_core::spawn(config, provider).map_err(|e| e.to_string())?;
         let chat = LiveChat {
             handle: Arc::new(handle),
             project: name,
         };
-        live.push(chat.clone());
-        drop(live);
+        lock(&self.live).push(chat.clone());
         self.bump();
         Ok(chat)
     }
@@ -191,7 +207,11 @@ impl Host for CliHost {
 /// home screen makes; without one, the project's settings decide. Every chat
 /// `yaca serve` starts is journaled, so it can be resumed and is listed by the
 /// window.
-fn choice_for(startup: Option<Startup>, resume: Option<SessionId>) -> Choice {
+fn choice_for(
+    startup: Option<Startup>,
+    resume: Option<SessionId>,
+    lsp_registry: Option<Arc<yaca_core::lsp::runtime::Registry>>,
+) -> Choice {
     let (provider, model, mode, profile, effort) = match startup {
         Some(s) => (
             s.provider,
@@ -212,6 +232,7 @@ fn choice_for(startup: Option<Startup>, resume: Option<SessionId>) -> Choice {
         journal: true,
         isolate: false,
         additional_roots: Vec::new(),
+        lsp_registry,
     }
 }
 
@@ -321,9 +342,18 @@ mod tests {
 
     #[test]
     fn a_chat_without_a_startup_leaves_the_project_in_charge() {
-        let choice = choice_for(None, None);
+        let choice = choice_for(None, None, None);
         assert!(choice.provider.is_empty() && choice.model.is_empty());
         assert!(choice.mode.is_none() && choice.effort.is_none());
         assert!(choice.journal);
+    }
+
+    #[test]
+    fn chats_share_one_lsp_registry() {
+        let dir = temp_dir();
+        let host = host_serving(dir.path());
+        let first = host.lsps().unwrap();
+        let second = host.lsps().unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
     }
 }

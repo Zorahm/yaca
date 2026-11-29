@@ -390,8 +390,7 @@ impl Worker {
                 json!({ "prompt": text }),
                 cancel,
             )
-            .await
-            .unwrap_or_default();
+            .await?;
         for said in project {
             if let EventEnding::Passed(_) = said.ending {
                 let out = said.output_for_model();
@@ -416,6 +415,9 @@ impl Worker {
                     cancel,
                 )
                 .await;
+            if cancel.is_cancelled() {
+                return None;
+            }
             for Said { plugin, verdict } in said {
                 for notice in verdict.notices {
                     self.shared
@@ -428,6 +430,9 @@ impl Worker {
                 }
                 context.extend(verdict.context.into_iter().map(|t| (plugin.clone(), t)));
             }
+        }
+        if cancel.is_cancelled() {
+            return None;
         }
         let mut message = self.hear(turn_id, text, attachments).await;
         for (plugin, text) in context {
