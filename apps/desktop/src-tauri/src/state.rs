@@ -14,8 +14,11 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::Receiver;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
+use yaca_core::event::AgentEvent;
 use yaca_core::id::SessionId;
 use yaca_core::{Attach, Replay, SessionHandle};
 
@@ -160,6 +163,14 @@ impl AppState {
             handle.subscribe(),
             stop.clone(),
         ));
+        let initial_busy = handle.state().busy;
+        tokio::spawn(watch_chat_meta(
+            handle.clone(),
+            handle.subscribe(),
+            stop.clone(),
+            self.changed.clone(),
+            initial_busy,
+        ));
 
         let chat = Chat {
             handle,
@@ -221,7 +232,15 @@ impl AppState {
                 tokio::spawn(crate::notify::watch(
                     app.clone(),
                     chat.handle.subscribe(),
+                    stop.clone(),
+                ));
+                let initial_busy = chat.handle.state().busy;
+                tokio::spawn(watch_chat_meta(
+                    chat.handle.clone(),
+                    chat.handle.subscribe(),
                     stop,
+                    self.changed.clone(),
+                    initial_busy,
                 ));
 
                 Rebound {
@@ -241,4 +260,35 @@ pub struct Rebound {
     pub project: String,
     pub epoch: u32,
     pub replay: Replay,
+}
+
+/// Bumps `changed` whenever a chat's title or busy status changes so remote
+/// clients learn about live updates without polling.
+async fn watch_chat_meta(
+    handle: Arc<SessionHandle>,
+    mut events: Receiver<AgentEvent>,
+    stop: CancellationToken,
+    changed: watch::Sender<u64>,
+    mut last_busy: bool,
+) {
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => break,
+            received = events.recv() => match received {
+                Ok(event) => {
+                    let busy = handle.state().busy;
+                    let title_set = matches!(event, AgentEvent::TitleSet { .. });
+                    if title_set || busy != last_busy {
+                        last_busy = busy;
+                        changed.send_modify(|count| *count = count.wrapping_add(1));
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {
+                    last_busy = handle.state().busy;
+                    changed.send_modify(|count| *count = count.wrapping_add(1));
+                }
+                Err(RecvError::Closed) => break,
+            }
+        }
+    }
 }

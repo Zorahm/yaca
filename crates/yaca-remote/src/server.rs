@@ -7,11 +7,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 
 use crate::addresses::lan_addresses;
 use crate::connection;
 use crate::devices::{DeviceSummary, Devices};
 use crate::error::Error;
+use crate::handshake;
 use crate::host::Host;
 use crate::pairing::{offer_uri, Pairing, PairingOffer};
 use crate::protocol::DeviceId;
@@ -21,6 +23,11 @@ use crate::tls::Identity;
 /// How long the accept loop waits after a failed accept. A full descriptor table
 /// fails every accept, and retrying at once would spin.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+
+/// Maximum number of connections simultaneously inside TLS/WebSocket upgrade
+/// or handshake. Completed sessions release their permit before entering the
+/// message loop so long-lived clients do not exhaust handshake slots.
+const MAX_CONCURRENT_HANDSHAKES: usize = 64;
 
 /// Where and how the server listens.
 #[derive(Debug, Clone)]
@@ -111,12 +118,21 @@ impl Drop for RemoteServer {
 }
 
 async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
+    let handshakes = Arc::new(Semaphore::new(MAX_CONCURRENT_HANDSHAKES));
     loop {
         tokio::select! {
             () = shared.cancel.cancelled() => break,
             accepted = listener.accept() => match accepted {
                 Ok((socket, peer)) => {
-                    tokio::spawn(connection::serve(socket, peer, Arc::clone(&shared)));
+                    let Ok(permit) = Arc::clone(&handshakes).try_acquire_owned() else {
+                        tracing::debug!(%peer, "concurrent handshake limit reached, dropping connection");
+                        drop(socket);
+                        continue;
+                    };
+                    tokio::spawn(handshake::scope_permit(
+                        permit,
+                        connection::serve(socket, peer, Arc::clone(&shared)),
+                    ));
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "could not accept a connection");
@@ -124,5 +140,234 @@ async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use futures_util::{SinkExt, StreamExt};
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
+    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+    use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpStream;
+    use tokio::sync::watch;
+    use tokio::time::timeout;
+    use tokio_rustls::TlsConnector;
+    use tokio_tungstenite::client_async;
+    use tokio_tungstenite::tungstenite::Message;
+    use yaca_core::event::AgentEvent;
+    use yaca_core::id::SessionId;
+    use yaca_core::usage::ModelInfo;
+    use yaca_core::SessionMeta;
+
+    use super::*;
+    use crate::files::TestDir;
+    use crate::host::LiveChat;
+    use crate::protocol::{ClientMessage, ServerMessage, Startup, PROTOCOL_VERSION};
+    use crate::tls::fingerprint;
+
+    struct DummyHost {
+        changed: watch::Sender<u64>,
+    }
+
+    impl DummyHost {
+        fn new() -> Arc<Self> {
+            let (changed, _) = watch::channel(0);
+            Arc::new(Self { changed })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Host for DummyHost {
+        fn name(&self) -> String {
+            "test-host".into()
+        }
+
+        fn projects(&self) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+
+        fn sessions(&self, _project: &str) -> Result<Vec<SessionMeta>, String> {
+            Ok(Vec::new())
+        }
+
+        fn feed(&self, _project: &str, _session: &SessionId) -> Result<Vec<AgentEvent>, String> {
+            Ok(Vec::new())
+        }
+
+        fn models(&self) -> Result<Vec<ModelInfo>, String> {
+            Ok(Vec::new())
+        }
+
+        async fn open_chat(
+            &self,
+            _project: &str,
+            _resume: Option<SessionId>,
+            _startup: Option<Startup>,
+        ) -> Result<LiveChat, String> {
+            Err("unused".into())
+        }
+
+        fn live_chats(&self) -> Vec<LiveChat> {
+            Vec::new()
+        }
+
+        fn chat(&self, _session: &SessionId) -> Option<LiveChat> {
+            None
+        }
+
+        async fn close_chat(&self, _session: &SessionId) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn chats_changed(&self) -> watch::Receiver<u64> {
+            self.changed.subscribe()
+        }
+    }
+
+    #[derive(Debug)]
+    struct PinnedCert {
+        fingerprint: String,
+        provider: Arc<CryptoProvider>,
+    }
+
+    impl ServerCertVerifier for PinnedCert {
+        fn verify_server_cert(
+            &self,
+            end_entity: &CertificateDer<'_>,
+            _intermediates: &[CertificateDer<'_>],
+            _server_name: &ServerName<'_>,
+            _ocsp: &[u8],
+            _now: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            if fingerprint(end_entity.as_ref()) == self.fingerprint {
+                Ok(ServerCertVerified::assertion())
+            } else {
+                Err(rustls::Error::General("unexpected certificate".into()))
+            }
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            verify_tls12_signature(
+                message,
+                cert,
+                dss,
+                &self.provider.signature_verification_algorithms,
+            )
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            verify_tls13_signature(
+                message,
+                cert,
+                dss,
+                &self.provider.signature_verification_algorithms,
+            )
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            self.provider
+                .signature_verification_algorithms
+                .supported_schemes()
+        }
+    }
+
+    #[tokio::test]
+    async fn handshake_semaphore_bounds_in_flight_handshakes_but_not_live_sessions() {
+        let dir = TestDir::new();
+        let server = RemoteServer::start(
+            ServerOptions {
+                dir: dir.path().to_path_buf(),
+                port: 0,
+                bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            },
+            DummyHost::new(),
+        )
+        .await
+        .unwrap();
+
+        // Establish one authenticated session and keep it open; it must release
+        // its handshake permit once admitted.
+        let code = server
+            .offer_pairing()
+            .unwrap()
+            .uri
+            .split(['?', '&'])
+            .find_map(|pair| pair.strip_prefix("code="))
+            .unwrap()
+            .to_string();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let verifier = Arc::new(PinnedCert {
+            fingerprint: server.fingerprint().to_string(),
+            provider: Arc::clone(&provider),
+        });
+        let tls_cfg = Arc::new(
+            ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .dangerous()
+                .with_custom_certificate_verifier(verifier)
+                .with_no_client_auth(),
+        );
+        let tcp = TcpStream::connect(server.local_addr()).await.unwrap();
+        let tls = TlsConnector::from(tls_cfg)
+            .connect(ServerName::try_from("yaca.local").unwrap(), tcp)
+            .await
+            .unwrap();
+        let (mut authed_ws, _) = client_async("wss://yaca.local/", tls).await.unwrap();
+        let pair_msg = serde_json::to_string(&ClientMessage::Pair {
+            code,
+            device_name: "Phone".into(),
+            protocol: PROTOCOL_VERSION,
+        })
+        .unwrap();
+        authed_ws.send(Message::text(pair_msg)).await.unwrap();
+        match authed_ws.next().await.unwrap().unwrap() {
+            Message::Text(text) => {
+                assert!(matches!(
+                    serde_json::from_str::<ServerMessage>(text.as_str()).unwrap(),
+                    ServerMessage::Paired { .. }
+                ));
+            }
+            other => panic!("expected Paired, got {other:?}"),
+        }
+
+        // Fill all MAX_CONCURRENT_HANDSHAKES slots with idle TCP sockets; all
+        // 64 must be accepted (proving the live session released its slot).
+        let mut idle = Vec::with_capacity(MAX_CONCURRENT_HANDSHAKES);
+        for _ in 0..MAX_CONCURRENT_HANDSHAKES {
+            idle.push(TcpStream::connect(server.local_addr()).await.unwrap());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // The 64th idle socket is waiting on TLS ClientHello, not closed.
+        let mut buf = [0u8; 1];
+        assert!(
+            timeout(Duration::from_millis(50), idle[MAX_CONCURRENT_HANDSHAKES - 1].read(&mut buf))
+                .await
+                .is_err(),
+            "64th handshake slot should still be held open"
+        );
+
+        // One more connection beyond MAX_CONCURRENT_HANDSHAKES is dropped cleanly.
+        let mut overflow = TcpStream::connect(server.local_addr()).await.unwrap();
+        let read_res = timeout(Duration::from_secs(1), overflow.read(&mut buf))
+            .await
+            .expect("overflow connection should close promptly");
+        assert!(matches!(read_res, Ok(0) | Err(_)));
     }
 }

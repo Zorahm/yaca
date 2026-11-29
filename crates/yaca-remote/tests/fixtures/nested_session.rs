@@ -145,6 +145,8 @@ pub fn session_states() -> Vec<SessionState> {
                     branch: "yaca/session-2".to_owned(),
                     path: format!("C:/Projects/{PROJECT}-wt"),
                 }),
+                project_trust_pending: None,
+                auto_compact: true,
             }
         })
         .collect()

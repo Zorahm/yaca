@@ -10,14 +10,17 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::Receiver;
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 use yaca_core::event::AgentEvent;
 use yaca_core::id::SessionId;
 use yaca_core::provider::registry::{self, Providers};
 use yaca_core::router::attach::{self, Status};
 use yaca_core::store::{self, SessionStore};
 use yaca_core::usage::ModelInfo;
-use yaca_core::{Command, SessionMeta};
+use yaca_core::{Command, SessionHandle, SessionMeta};
 use yaca_remote::protocol::Startup;
 use yaca_remote::{Host, LiveChat};
 
@@ -56,6 +59,11 @@ pub fn shown(path: &Path) -> String {
     }
 }
 
+struct RunningChat {
+    chat: LiveChat,
+    stop: CancellationToken,
+}
+
 pub struct CliHost {
     /// Canonical, as [`canonical_projects`] makes them.
     projects: Vec<PathBuf>,
@@ -63,8 +71,16 @@ pub struct CliHost {
     /// Serializes concurrent chat starts so two phones opening the same
     /// recorded chat get one live chat without holding `live` across startup.
     opening: tokio::sync::Mutex<()>,
-    live: Mutex<Vec<LiveChat>>,
+    live: Mutex<Vec<RunningChat>>,
     changed: watch::Sender<u64>,
+}
+
+impl Drop for CliHost {
+    fn drop(&mut self) {
+        for running in lock(&self.live).iter() {
+            running.stop.cancel();
+        }
+    }
 }
 
 impl CliHost {
@@ -107,6 +123,36 @@ impl CliHost {
     fn bump(&self) {
         self.changed
             .send_modify(|count| *count = count.wrapping_add(1));
+    }
+
+    fn register_chat(&self, handle: Arc<SessionHandle>, project: String) -> LiveChat {
+        let stop = CancellationToken::new();
+        let initial_busy = handle.state().busy;
+        let events = handle.subscribe();
+        tokio::spawn(watch_chat_meta(
+            Arc::clone(&handle),
+            events,
+            stop.clone(),
+            self.changed.clone(),
+            initial_busy,
+        ));
+        let chat = LiveChat { handle, project };
+        {
+            let mut live = lock(&self.live);
+            if let Some(pos) = live
+                .iter()
+                .position(|running| running.chat.handle.id() == chat.handle.id())
+            {
+                let replaced = live.remove(pos);
+                replaced.stop.cancel();
+            }
+            live.push(RunningChat {
+                chat: chat.clone(),
+                stop,
+            });
+        }
+        self.bump();
+        chat
     }
 }
 
@@ -162,37 +208,37 @@ impl Host for CliHost {
             session_config(&root, choice_for(startup, resume, Some(lsp_registry)))
                 .map_err(|e| format!("{e:#}"))?;
         let handle = yaca_core::spawn(config, provider).map_err(|e| e.to_string())?;
-        let chat = LiveChat {
-            handle: Arc::new(handle),
-            project: name,
-        };
-        lock(&self.live).push(chat.clone());
-        self.bump();
-        Ok(chat)
+        Ok(self.register_chat(Arc::new(handle), name))
     }
 
     fn live_chats(&self) -> Vec<LiveChat> {
-        lock(&self.live).clone()
+        lock(&self.live)
+            .iter()
+            .map(|running| running.chat.clone())
+            .collect()
     }
 
     fn chat(&self, session: &SessionId) -> Option<LiveChat> {
         lock(&self.live)
             .iter()
-            .find(|c| c.handle.id() == session)
-            .cloned()
+            .find(|running| running.chat.handle.id() == session)
+            .map(|running| running.chat.clone())
     }
 
     async fn close_chat(&self, session: &SessionId) -> Result<(), String> {
         let closed = {
             let mut live = lock(&self.live);
-            let index = live.iter().position(|c| c.handle.id() == session);
+            let index = live
+                .iter()
+                .position(|running| running.chat.handle.id() == session);
             index.map(|i| live.remove(i))
         };
-        if let Some(chat) = closed {
+        if let Some(running) = closed {
+            running.stop.cancel();
             // Cancel before the handle goes: otherwise the started turn would
             // finish its work and only then notice that nobody is waiting for
             // it. The window does the same.
-            let _ = chat.handle.send(Command::Cancel).await;
+            let _ = running.chat.handle.send(Command::Cancel).await;
             self.bump();
         }
         Ok(())
@@ -233,6 +279,9 @@ fn choice_for(
         isolate: false,
         additional_roots: Vec::new(),
         lsp_registry,
+        auto_compact: true,
+        sandbox: false,
+        budget: None,
     }
 }
 
@@ -245,6 +294,37 @@ fn recorded(root: &Path) -> Result<SessionStore, String> {
 /// still holds a consistent list.
 fn lock<T>(list: &Mutex<T>) -> MutexGuard<'_, T> {
     list.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Bumps `changed` whenever a chat's title or busy status changes so remote
+/// clients learn about live updates without polling.
+async fn watch_chat_meta(
+    handle: Arc<SessionHandle>,
+    mut events: Receiver<AgentEvent>,
+    stop: CancellationToken,
+    changed: watch::Sender<u64>,
+    mut last_busy: bool,
+) {
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => break,
+            received = events.recv() => match received {
+                Ok(event) => {
+                    let busy = handle.state().busy;
+                    let title_set = matches!(event, AgentEvent::TitleSet { .. });
+                    if title_set || busy != last_busy {
+                        last_busy = busy;
+                        changed.send_modify(|count| *count = count.wrapping_add(1));
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {
+                    last_busy = handle.state().busy;
+                    changed.send_modify(|count| *count = count.wrapping_add(1));
+                }
+                Err(RecvError::Closed) => break,
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -355,5 +435,76 @@ mod tests {
         let first = host.lsps().unwrap();
         let second = host.lsps().unwrap();
         assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[tokio::test]
+    async fn chats_changed_ticks_on_busy_and_title_set() {
+        use std::time::Duration;
+        use yaca_core::provider::mock::{script_text, script_tool_call, MockProvider, Turn};
+        use yaca_core::SessionConfig;
+
+        let project = temp_dir();
+        let journal = temp_dir();
+        let host = host_serving(project.path());
+        let mut changed = host.chats_changed();
+
+        let provider = Arc::new(
+            MockProvider::new(vec![
+                Turn::Events(script_tool_call(
+                    "call_title",
+                    "SetTitle",
+                    serde_json::json!({ "title": "Parsing dates" }),
+                )),
+                Turn::Events(script_text("Done.")),
+            ])
+            .with_gap(Duration::from_millis(25)),
+        );
+        let mut config = SessionConfig::new(project.path());
+        config.journal = Some(journal.path().to_path_buf());
+        let handle = Arc::new(yaca_core::spawn(config, provider).unwrap());
+        let session_id = handle.id().clone();
+
+        host.register_chat(Arc::clone(&handle), shown(project.path()));
+        tokio::time::timeout(Duration::from_secs(2), changed.changed())
+            .await
+            .unwrap()
+            .unwrap();
+
+        handle
+            .send(Command::SendMessage {
+                text: "hello".into(),
+                attachments: Vec::new(),
+            })
+            .await
+            .unwrap();
+
+        let mut saw_busy = false;
+        let mut saw_title = false;
+        let mut saw_idle_after_title = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !(saw_busy && saw_title && saw_idle_after_title) {
+            tokio::time::timeout_at(deadline, changed.changed())
+                .await
+                .expect("timed out waiting for chats_changed notification")
+                .unwrap();
+            let busy = handle.state().busy;
+            let title = handle.meta().map(|m| m.title).unwrap_or_default();
+            if busy {
+                saw_busy = true;
+            }
+            if title == "Parsing dates" {
+                saw_title = true;
+                if !busy {
+                    saw_idle_after_title = true;
+                }
+            }
+        }
+
+        host.close_chat(&session_id).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), changed.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(host.live_chats().is_empty());
     }
 }

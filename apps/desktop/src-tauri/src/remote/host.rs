@@ -8,6 +8,8 @@
 //! chats and checks it, the phone has no such list, so [`DesktopHost::open_chat`]
 //! checks the table instead.
 
+use std::path::Path;
+
 use async_trait::async_trait;
 use tauri::{AppHandle, Manager};
 use tokio::sync::{watch, Mutex};
@@ -42,6 +44,24 @@ impl DesktopHost {
     fn state(&self) -> tauri::State<'_, AppState> {
         self.app.state::<AppState>()
     }
+
+    fn allowed_project(&self, project: &str) -> Result<(), String> {
+        let target = crate::project_path(project)?;
+        let registered = crate::projects()?;
+        if !is_registered_project(&target, &registered) {
+            return Err(format!("unregistered project: {project}"));
+        }
+        Ok(())
+    }
+}
+
+fn is_registered_project(target: &Path, projects: &[String]) -> bool {
+    let Ok(target) = std::fs::canonicalize(target) else {
+        return false;
+    };
+    projects
+        .iter()
+        .any(|project| crate::project_path(project).is_ok_and(|registered| registered == target))
 }
 
 #[async_trait]
@@ -55,10 +75,12 @@ impl Host for DesktopHost {
     }
 
     fn sessions(&self, project: &str) -> Result<Vec<SessionMeta>, String> {
+        self.allowed_project(project)?;
         Ok(store(project)?.list())
     }
 
     fn feed(&self, project: &str, session: &SessionId) -> Result<Vec<AgentEvent>, String> {
+        self.allowed_project(project)?;
         Ok(store(project)?.feed(session))
     }
 
@@ -72,6 +94,7 @@ impl Host for DesktopHost {
         resume: Option<SessionId>,
         startup: Option<RemoteStartup>,
     ) -> Result<LiveChat, String> {
+        self.allowed_project(project)?;
         let _opening = self.opening.lock().await;
         if let Some(id) = &resume {
             // Already running: hand back the live one. Its project is the one it was
@@ -121,5 +144,21 @@ impl Host for DesktopHost {
 
     fn chats_changed(&self) -> watch::Receiver<u64> {
         self.state().chats_changed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_registered_project;
+
+    #[test]
+    fn unregistered_directory_is_rejected() {
+        let registered = tempfile::tempdir().unwrap();
+        let unregistered = tempfile::tempdir().unwrap();
+        let projects = vec![registered.path().to_string_lossy().into_owned()];
+
+        assert!(is_registered_project(registered.path(), &projects));
+        assert!(!is_registered_project(unregistered.path(), &projects));
+        assert!(!is_registered_project(&unregistered.path().join("missing"), &projects));
     }
 }

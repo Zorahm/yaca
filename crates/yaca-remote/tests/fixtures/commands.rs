@@ -68,6 +68,12 @@ pub fn all() -> Vec<Command> {
         Command::InstallLspServer {
             server: "pyright".to_owned(),
         },
+        Command::ApproveProjectSettings,
+        Command::SetAutoCompact { on: false },
+        Command::RevertHunk {
+            path: "src/greet.rs".to_owned(),
+            hunk_index: 0,
+        },
     ];
 
     commands.extend(

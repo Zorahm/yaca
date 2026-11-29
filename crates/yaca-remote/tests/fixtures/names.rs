@@ -90,6 +90,9 @@ pub fn command_name(command: &Command) -> &'static str {
         Command::RestartLspServer { .. } => "restartLspServer",
         Command::SetLspServerEnabled { .. } => "setLspServerEnabled",
         Command::InstallLspServer { .. } => "installLspServer",
+        Command::ApproveProjectSettings => "approveProjectSettings",
+        Command::SetAutoCompact { .. } => "setAutoCompact",
+        Command::RevertHunk { .. } => "revertHunk",
     }
 }
 

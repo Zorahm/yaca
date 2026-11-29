@@ -39,6 +39,7 @@ pub fn permission_kinds() -> Vec<PermissionKind> {
         PermissionKind::DeleteDirectory,
         PermissionKind::MoveFile,
         PermissionKind::EditFile,
+        PermissionKind::ReadFile,
         PermissionKind::FetchUrl,
         PermissionKind::McpWrite,
     ]
@@ -209,6 +210,8 @@ pub fn invariants() -> Vec<Invariant> {
         Invariant::GitPush,
         Invariant::GitUnresolved,
         Invariant::GitConfig,
+        Invariant::ProjectConfig,
+        Invariant::SecretFile,
     ]
 }
 

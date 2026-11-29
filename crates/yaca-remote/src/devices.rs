@@ -21,6 +21,7 @@ use crate::protocol::DeviceId;
 use crate::secret::{constant_time_eq, random_token, sha256_hex};
 
 const FILE: &str = "devices.json";
+const LOCK_FILE: &str = "devices.lock";
 /// 256 bits: a token that a guesser cannot enumerate in any useful time.
 const TOKEN_BYTES: usize = 32;
 const MAX_NAME_CHARS: usize = 64;
@@ -40,9 +41,10 @@ struct StoredDevice {
 /// The paired devices of one host.
 ///
 /// The file is the only copy: every call reads it and every change writes it
-/// back, under one lock per process. Two hosts can share the directory (the
-/// desktop and `yaca serve`), and a list cached in one of them would let its
-/// next write bring back a device the other had just revoked.
+/// back, under an in-process mutex and a cross-process advisory file lock. Two
+/// hosts can share the directory (the desktop and `yaca serve`), and a list
+/// cached or modified without cross-process locking would let one host's write
+/// bring back a device the other had just revoked.
 pub struct Devices {
     dir: PathBuf,
     lock: Mutex<()>,
@@ -69,7 +71,8 @@ impl Devices {
             last_seen: None,
         };
 
-        let _guard = self.lock();
+        std::fs::create_dir_all(&self.dir)?;
+        let _guard = self.lock()?;
         let mut stored = self.read();
         stored.push(device);
         self.save(&stored)?;
@@ -79,8 +82,13 @@ impl Devices {
     /// Whether `token` is the one `id` was paired with. A device that was
     /// revoked is absent, so it fails the same way an unknown id does.
     pub fn verify(&self, id: &DeviceId, token: &str) -> bool {
+        if !self.dir.exists() {
+            return false;
+        }
         let presented = sha256_hex(token.as_bytes());
-        let _guard = self.lock();
+        let Ok(_guard) = self.lock() else {
+            return false;
+        };
         let mut stored = self.read();
         let Some(index) = stored.iter().position(|d| d.id == *id) else {
             return false;
@@ -99,7 +107,12 @@ impl Devices {
     }
 
     pub fn list(&self) -> Vec<DeviceSummary> {
-        let _guard = self.lock();
+        if !self.dir.exists() {
+            return Vec::new();
+        }
+        let Ok(_guard) = self.lock() else {
+            return Vec::new();
+        };
         self.read()
             .iter()
             .map(|d| DeviceSummary {
@@ -113,7 +126,12 @@ impl Devices {
 
     /// Whether `id` is paired right now.
     pub fn contains(&self, id: &DeviceId) -> bool {
-        let _guard = self.lock();
+        if !self.dir.exists() {
+            return false;
+        }
+        let Ok(_guard) = self.lock() else {
+            return false;
+        };
         self.read().iter().any(|d| d.id == *id)
     }
 
@@ -121,7 +139,10 @@ impl Devices {
     /// was no such device, which is not an error: the answer is the same either
     /// way.
     pub fn revoke(&self, id: &DeviceId) -> Result<bool, Error> {
-        let _guard = self.lock();
+        if !self.dir.exists() {
+            return Ok(false);
+        }
+        let _guard = self.lock()?;
         let stored = self.read();
         if !stored.iter().any(|d| d.id == *id) {
             return Ok(false);
@@ -139,10 +160,117 @@ impl Devices {
         save_json(&self.dir.join(FILE), devices)
     }
 
-    fn lock(&self) -> MutexGuard<'_, ()> {
+    fn lock(&self) -> Result<DevicesGuard<'_>, Error> {
         // Guards no data, only the read-modify-write order, so a poisoned lock
-        // leaves nothing half-done behind it.
-        self.lock.lock().unwrap_or_else(|e| e.into_inner())
+        // leaves nothing half-done behind it. Acquired before the OS file lock
+        // and released after it (via field drop order).
+        let mutex = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let file = FileLock::acquire(&self.dir.join(LOCK_FILE))?;
+        Ok(DevicesGuard {
+            _file: file,
+            _mutex: mutex,
+        })
+    }
+}
+
+/// Releases the OS file lock before releasing the in-process mutex.
+struct DevicesGuard<'a> {
+    _file: FileLock,
+    _mutex: MutexGuard<'a, ()>,
+}
+
+/// Exclusive advisory lock on a lockfile, released on drop.
+///
+/// Implemented directly over `flock` / `LockFileEx` because `File::lock` was
+/// stabilized in Rust 1.89 while this workspace targets MSRV 1.85.
+struct FileLock {
+    file: std::fs::File,
+}
+
+impl FileLock {
+    fn acquire(path: &Path) -> Result<Self, Error> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(path)?;
+
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            loop {
+                // SAFETY: `file.as_raw_fd()` is a valid open file descriptor owned by `file`.
+                let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+                if rc == 0 {
+                    break;
+                }
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(err.into());
+            }
+        }
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Foundation::HANDLE;
+            use windows_sys::Win32::Storage::FileSystem::{LockFileEx, LOCKFILE_EXCLUSIVE_LOCK};
+            use windows_sys::Win32::System::IO::OVERLAPPED;
+
+            let handle: HANDLE = file.as_raw_handle();
+            // SAFETY: all-zero `OVERLAPPED` is valid for a synchronous offset-0 lock.
+            let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+            // SAFETY: `handle` is valid for `file` and `overlapped` points to valid memory.
+            let ok = unsafe {
+                LockFileEx(
+                    handle,
+                    LOCKFILE_EXCLUSIVE_LOCK,
+                    0,
+                    1,
+                    0,
+                    &mut overlapped,
+                )
+            };
+            if ok == 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+        }
+
+        Ok(Self { file })
+    }
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            // SAFETY: `self.file` still owns a valid open fd until after this call.
+            unsafe {
+                libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+            }
+        }
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Foundation::HANDLE;
+            use windows_sys::Win32::Storage::FileSystem::UnlockFileEx;
+            use windows_sys::Win32::System::IO::OVERLAPPED;
+
+            let handle: HANDLE = self.file.as_raw_handle();
+            // SAFETY: all-zero `OVERLAPPED` matches the offset-0 lock acquired above.
+            let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+            // SAFETY: `handle` is valid for `self.file` and `overlapped` points to valid memory.
+            unsafe {
+                UnlockFileEx(handle, 0, 1, 0, &mut overlapped);
+            }
+        }
     }
 }
 
@@ -323,5 +451,80 @@ mod tests {
         let t = UNIX_EPOCH + std::time::Duration::from_millis(1_234);
         assert_eq!(epoch_ms(t), 1_234);
         assert_eq!(epoch_ms(UNIX_EPOCH - std::time::Duration::from_secs(1)), 0);
+    }
+
+    #[test]
+    fn missing_dir_does_not_create_directory_on_read_or_revoke() {
+        let dir = TestDir::new();
+        let devices = Devices::load(dir.path());
+        let unknown = DeviceId("missing".into());
+
+        assert!(devices.list().is_empty());
+        assert!(!devices.contains(&unknown));
+        assert!(!devices.verify(&unknown, "token"));
+        assert!(!devices.revoke(&unknown).unwrap());
+        assert!(
+            !dir.path().exists(),
+            "read-only or no-op calls on a missing dir must not create it"
+        );
+    }
+
+    #[test]
+    fn concurrent_verify_and_revoke_across_instances_never_resurrects_device() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Barrier};
+
+        for _ in 0..20 {
+            let dir = TestDir::new();
+            let a = Arc::new(Devices::load(dir.path()));
+            let b = Arc::new(Devices::load(dir.path()));
+            let (id, token) = a.register("Pixel 8").unwrap();
+
+            let barrier = Arc::new(Barrier::new(2));
+            let stop = Arc::new(AtomicBool::new(false));
+
+            let verify_thread = {
+                let a = Arc::clone(&a);
+                let id = id.clone();
+                let token = token.clone();
+                let barrier = Arc::clone(&barrier);
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    for _ in 0..64 {
+                        let _ = a.verify(&id, &token);
+                        if stop.load(Ordering::Acquire) {
+                            // Keep hammering briefly after revoke to catch stale write-back.
+                            for _ in 0..8 {
+                                assert!(!a.verify(&id, &token));
+                            }
+                            break;
+                        }
+                    }
+                })
+            };
+
+            let revoke_thread = {
+                let b = Arc::clone(&b);
+                let id = id.clone();
+                let barrier = Arc::clone(&barrier);
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    std::thread::yield_now();
+                    let removed = b.revoke(&id).unwrap();
+                    stop.store(true, Ordering::Release);
+                    assert!(removed);
+                })
+            };
+
+            verify_thread.join().unwrap();
+            revoke_thread.join().unwrap();
+
+            assert!(!a.contains(&id));
+            assert!(!b.contains(&id));
+            assert!(!a.verify(&id, &token));
+            assert!(b.list().is_empty());
+        }
     }
 }

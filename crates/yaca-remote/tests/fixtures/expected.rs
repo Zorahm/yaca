@@ -77,6 +77,9 @@ pub const COMMANDS: &[&str] = &[
     "restartLspServer",
     "setLspServerEnabled",
     "installLspServer",
+    "approveProjectSettings",
+    "setAutoCompact",
+    "revertHunk",
 ];
 
 pub const CLIENT_MESSAGES: &[&str] = &["pair", "hello", "request"];
@@ -139,6 +142,7 @@ pub const PERMISSION_KINDS: &[&str] = &[
     "deleteDirectory",
     "moveFile",
     "editFile",
+    "readFile",
     "fetchUrl",
     "mcpWrite",
 ];
@@ -197,7 +201,14 @@ pub const CONTEXT_SOURCES: &[&str] = &[
     "hand",
 ];
 
-pub const INVARIANTS: &[&str] = &["gitCommit", "gitPush", "gitUnresolved", "gitConfig"];
+pub const INVARIANTS: &[&str] = &[
+    "gitCommit",
+    "gitPush",
+    "gitUnresolved",
+    "gitConfig",
+    "projectConfig",
+    "secretFile",
+];
 
 pub const ELICIT_KINDS: &[&str] = &["text", "number", "integer", "boolean", "choice"];
 

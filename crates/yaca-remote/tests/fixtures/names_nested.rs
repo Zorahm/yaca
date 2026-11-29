@@ -34,6 +34,7 @@ pub(crate) fn permission_kind_name(kind: &PermissionKind) -> &'static str {
         PermissionKind::DeleteDirectory => "deleteDirectory",
         PermissionKind::MoveFile => "moveFile",
         PermissionKind::EditFile => "editFile",
+        PermissionKind::ReadFile => "readFile",
         PermissionKind::FetchUrl => "fetchUrl",
         PermissionKind::McpWrite => "mcpWrite",
     }
@@ -183,6 +184,8 @@ pub(crate) fn invariant_name(invariant: &Invariant) -> &'static str {
         Invariant::GitPush => "gitPush",
         Invariant::GitUnresolved => "gitUnresolved",
         Invariant::GitConfig => "gitConfig",
+        Invariant::ProjectConfig => "projectConfig",
+        Invariant::SecretFile => "secretFile",
     }
 }
 

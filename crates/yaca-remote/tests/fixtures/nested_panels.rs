@@ -26,6 +26,7 @@ fn sample(kind: &PermissionKind) -> (&'static str, &'static str) {
         PermissionKind::DeleteDirectory => ("cache", "target/cache"),
         PermissionKind::MoveFile => ("lib.rs", "src/lib.rs -> src/core.rs"),
         PermissionKind::EditFile => ("greet.rs", "src/greet.rs"),
+        PermissionKind::ReadFile => (".env", ".env"),
         PermissionKind::FetchUrl => ("docs.rs", "https://docs.rs/serde/latest/serde/"),
         PermissionKind::McpWrite => ("create_task", "{\"name\":\"Release notes\"}"),
     }
