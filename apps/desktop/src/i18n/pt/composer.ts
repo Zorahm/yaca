@@ -136,4 +136,9 @@ export const composer = {
   "composer.queue": "Na fila",
   "composer.bypass_badge": "Ignorar",
   "composer.working": "Trabalhando…",
+  "ask.read_file": "Permitir que o Yaca leia este arquivo?",
+  "ask.invariant.project_config": "Este arquivo controla hooks, regras de permissão ou servidores MCP do projeto. Pergunto diretamente; regras permanentes não se aplicam",
+  "ask.invariant.secret_file": "Este caminho parece um arquivo de segredos ou credenciais (.env, chave privada, config SSH/nuvem). Pergunto em todos os modos; regras permanentes não se aplicam",
+  "ctx.auto_compact_on": "Compactação auto: ligada",
+  "ctx.auto_compact_off": "Compactação auto: desligada",
 } satisfies Record<keyof typeof source, string>;

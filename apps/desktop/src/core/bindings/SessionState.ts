@@ -3,6 +3,7 @@ import type { Effort } from "./Effort";
 import type { Isolation } from "./Isolation";
 import type { Mode } from "./Mode";
 import type { Profile } from "./Profile";
+import type { ProjectTrustSummary } from "./ProjectTrustSummary";
 
 /**
  * Snapshot of the session settings for the composer's bottom row.
@@ -29,4 +30,13 @@ bypass: boolean,
  * The worktree this chat works in, when it was asked to be isolated
  * (`isolation`). Absent for a chat in the project's own tree.
  */
-isolation?: Isolation, };
+isolation?: Isolation, 
+/**
+ * Set when `.yaca/settings.json` declares hooks, `verify`, allow rules, or
+ * project MCP servers whose fingerprint has not yet been approved.
+ */
+projectTrustPending?: ProjectTrustSummary, 
+/**
+ * Whether automatic context compaction runs when the window nears full.
+ */
+autoCompact: boolean, };

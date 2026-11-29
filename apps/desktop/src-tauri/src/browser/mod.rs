@@ -483,8 +483,8 @@ pub fn normalize(input: &str) -> Result<String, String> {
         })
         .map(|(scheme, _)| scheme.to_ascii_lowercase());
     let url = match schemed.as_deref() {
-        Some("http" | "https" | "file" | "about" | "data") => text.to_string(),
-        Some(other) => return Err(format!("{other}: pages open over http, https or file only")),
+        Some("http" | "https" | "about" | "data") => text.to_string(),
+        Some(other) => return Err(format!("{other}: pages open over http or https only")),
         None if local(text) => format!("http://{text}"),
         None => format!("https://{text}"),
     };
@@ -510,7 +510,7 @@ pub fn allowed(url: &Url) -> bool {
             // The window's dev server, in a build that loads from one.
             !(cfg!(debug_assertions) && host == "127.0.0.1" && url.port() == Some(1420))
         }
-        "about" | "data" | "blob" | "file" => true,
+        "about" | "data" | "blob" => true,
         _ => false,
     }
 }
@@ -549,6 +549,8 @@ mod tests {
         assert!(normalize("").is_err());
         assert!(normalize("javascript:alert(1)").is_err());
         assert!(normalize("ftp://example.com").is_err());
+        assert!(normalize("file:///etc/passwd").is_err());
+        assert!(normalize("file:///C:/Windows/win.ini").is_err());
     }
 
     #[test]
@@ -561,6 +563,8 @@ mod tests {
         assert!(!ok("http://ipc.localhost/plugin:event|listen"));
         assert!(!ok("tauri://localhost/"));
         assert!(!ok("javascript:alert(1)"));
+        assert!(!ok("file:///etc/passwd"));
+        assert!(!ok("file:///C:/Windows/win.ini"));
         assert_eq!(ok("http://127.0.0.1:1420/"), !cfg!(debug_assertions));
     }
 }

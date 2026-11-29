@@ -223,4 +223,8 @@ export const settings = {
   "rules.hint_command": "et tout ce qui commence par elle",
   "rules.hint_domain": "toute page de l'hôte",
   "rules.hint_mcp": "chacun de ses outils",
+  "tools.sandbox": "Bac à sable OS des commandes",
+  "tools.sandbox_hint": "Linux : bubblewrap (bwrap), macOS : sandbox-exec, Windows : Job Object strict (isolation presse-papiers/bureau et arrêt de l’arbre de processus). S’applique aux nouveaux chats.",
+  "tools.auto_compact": "Compactage automatique du contexte",
+  "tools.auto_compact_hint": "Résumer automatiquement l’historique lorsque la fenêtre de contexte approche de sa limite. Le compactage manuel reste toujours disponible.",
 } satisfies Record<keyof typeof source, string>;

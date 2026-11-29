@@ -109,6 +109,12 @@ pub struct Preferences {
     /// every few hours after (see [`crate::update`]). Off still leaves the
     /// button in the About screen; it only stops the app from asking by itself.
     pub check_updates: bool,
+    /// Automatically compact conversation history when the context window nears
+    /// full. Manual compaction remains available when turned off.
+    pub auto_compact: bool,
+    /// Run shell commands inside an OS sandbox (`bwrap` on Linux,
+    /// `sandbox-exec` on macOS, strict Job Object UI limits on Windows).
+    pub sandbox: bool,
 }
 
 impl Default for Preferences {
@@ -124,6 +130,8 @@ impl Default for Preferences {
             co_author_commits: false,
             shell: ShellChoice::default(),
             check_updates: true,
+            auto_compact: true,
+            sandbox: false,
         }
     }
 }

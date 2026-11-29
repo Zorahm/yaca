@@ -91,6 +91,9 @@ import type { Language } from "./bindings/Language";
 import type { Preferences } from "./bindings/Preferences";
 import type { Theme } from "./bindings/Theme";
 import type { Refusal } from "./bindings/Refusal";
+import type { BudgetSettings } from "./bindings/BudgetSettings";
+import type { MemoryNote } from "./bindings/MemoryNote";
+import type { ProjectTrustSummary } from "./bindings/ProjectTrustSummary";
 import type { Settings } from "./bindings/Settings";
 import type { Startup } from "./bindings/Startup";
 import type { TodoItem } from "./bindings/TodoItem";
@@ -113,6 +116,9 @@ export type {
   Preferences,
   Theme,
   Refusal,
+  BudgetSettings,
+  MemoryNote,
+  ProjectTrustSummary,
   Settings,
   CheckpointChange,
   CheckpointId,
@@ -1145,6 +1151,13 @@ export const commands = {
   installLspServer: (server: string): Command => ({ type: "installLspServer", server }),
   loginMcpServer: (server: string): Command => ({ type: "loginMcpServer", server }),
   logoutMcpServer: (server: string): Command => ({ type: "logoutMcpServer", server }),
+  approveProjectSettings: (): Command => ({ type: "approveProjectSettings" }),
+  setAutoCompact: (on: boolean): Command => ({ type: "setAutoCompact", on }),
+  revertHunk: (path: string, hunkIndex: number): Command => ({
+    type: "revertHunk",
+    path,
+    hunkIndex,
+  }),
   answerElicitation: (requestId: string, reply: ElicitationReply): Command => ({
     type: "answerElicitation",
     requestId,
@@ -1301,6 +1314,8 @@ export const DEFAULT_PREFS: Preferences = {
   coAuthorCommits: false,
   shell: "auto",
   checkUpdates: true,
+  autoCompact: true,
+  sandbox: false,
 };
 
 /**
@@ -1400,6 +1415,46 @@ export function saveProjectSettings(project: string, settings: Settings): Promis
     return Promise.resolve();
   }
   return invoke<void>("save_project_settings", { project, settings });
+}
+
+let demoMemoryNotes: MemoryNote[] = [];
+
+/** Lists `.yaca/memory/*.md` notes for the project. */
+export function projectMemoryList(project: string): Promise<MemoryNote[]> {
+  if (!inTauri) return Promise.resolve(structuredClone(demoMemoryNotes));
+  return invoke<MemoryNote[]>("project_memory_list", { project });
+}
+
+/** Creates or replaces a `.yaca/memory/<name>` note. */
+export function projectMemorySave(
+  project: string,
+  name: string,
+  title: string | null,
+  hook: string,
+  body: string,
+): Promise<void> {
+  if (!inTauri) {
+    const next: MemoryNote = {
+      name,
+      title: title ?? name.replace(/\.md$/, ""),
+      hook,
+      body,
+    };
+    demoMemoryNotes = [...demoMemoryNotes.filter((n) => n.name !== name), next].sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+    return Promise.resolve();
+  }
+  return invoke<void>("project_memory_save", { project, name, title, hook, body });
+}
+
+/** Deletes a `.yaca/memory/<name>` note. */
+export function projectMemoryDelete(project: string, name: string): Promise<void> {
+  if (!inTauri) {
+    demoMemoryNotes = demoMemoryNotes.filter((n) => n.name !== name);
+    return Promise.resolve();
+  }
+  return invoke<void>("project_memory_delete", { project, name });
 }
 
 /**

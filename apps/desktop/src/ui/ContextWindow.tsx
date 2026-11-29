@@ -27,9 +27,13 @@ const LABEL: Record<PartKind, Key> = {
 
 export function ContextWindow({
   usage,
+  autoCompact = true,
+  onToggleAutoCompact,
   onCompact,
 }: {
   usage: UsageSnapshot;
+  autoCompact?: boolean;
+  onToggleAutoCompact?: (on: boolean) => void;
   onCompact?: () => void;
 }) {
   const parts = partsOf(usage);
@@ -88,6 +92,16 @@ export function ContextWindow({
         <span className="ctx-foot-actions">
           {usage.costUsd > 0 && (
             <span className="ctx-cost">{t("ctx.cost", { cost: money(usage.costUsd) })}</span>
+          )}
+          {onToggleAutoCompact && (
+            <button
+              type="button"
+              className="btn btn-row"
+              aria-pressed={autoCompact}
+              onClick={() => onToggleAutoCompact(!autoCompact)}
+            >
+              {t(autoCompact ? "ctx.auto_compact_on" : "ctx.auto_compact_off")}
+            </button>
           )}
           {onCompact && (
             <button type="button" className="btn btn-row" onClick={onCompact}>

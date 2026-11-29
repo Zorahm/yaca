@@ -15,6 +15,8 @@ export const INVARIANT_LINE: Record<Invariant, Key> = {
   gitPush: "ask.invariant.git",
   gitUnresolved: "ask.invariant.git_unresolved",
   gitConfig: "ask.invariant.git_config",
+  projectConfig: "ask.invariant.project_config",
+  secretFile: "ask.invariant.secret_file",
 };
 
 /**

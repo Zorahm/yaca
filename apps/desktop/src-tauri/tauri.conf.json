@@ -22,7 +22,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: sent: http://sent.localhost https://sent.localhost; media-src 'self' data: blob: sent: http://sent.localhost https://sent.localhost; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost sent: http://sent.localhost https://sent.localhost; frame-src 'self' blob: data: sent: http://sent.localhost https://sent.localhost; object-src 'none'; base-uri 'self'; form-action 'none'"
     }
   },
   "plugins": {

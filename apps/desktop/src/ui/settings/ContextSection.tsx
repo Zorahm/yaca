@@ -7,7 +7,9 @@ import {
   openProjectInstructions,
   projectCommands,
   projectInstructionsPreview,
+  projectMemoryList,
   projectSkills,
+  type MemoryNote,
   type SkillInfo,
   type SkillReport,
   type SlashCommand,
@@ -23,6 +25,7 @@ import {
   type ContextTab,
   type SkillScopeFilter,
 } from "./contextFilter";
+import { MemoryTab } from "./MemoryTab";
 import { compactPluginPath } from "./pluginPresentation";
 import "./context.css";
 
@@ -40,11 +43,16 @@ export function ContextSection({ project }: { project: string }) {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [commands, setCommands] = useState<SlashCommand[]>([]);
+  const [memories, setMemories] = useState<MemoryNote[]>([]);
   const [skills, setSkills] = useState<SkillReport>({ skills: [], diagnostics: [] });
   const [tab, setTab] = useState<ContextTab>("skills");
   const [scope, setScope] = useState<SkillScopeFilter>("all");
   const [query, setQuery] = useState("");
   const [expandedCmd, setExpandedCmd] = useState<string | null>(null);
+
+  const reloadMemories = () => {
+    void projectMemoryList(project).then(setMemories, (e: unknown) => setError(String(e)));
+  };
 
   useEffect(() => {
     let live = true;
@@ -60,7 +68,8 @@ export function ContextSection({ project }: { project: string }) {
       projectInstructionsPreview(project),
       projectCommands(project),
       projectSkills(project),
-    ]).then(([instRes, cmdRes, skillRes]) => {
+      projectMemoryList(project),
+    ]).then(([instRes, cmdRes, skillRes, memRes]) => {
       if (!live) return;
       const errors: string[] = [];
 
@@ -86,6 +95,13 @@ export function ContextSection({ project }: { project: string }) {
       } else {
         setSkills({ skills: [], diagnostics: [] });
         errors.push(String(skillRes.reason));
+      }
+
+      if (memRes.status === "fulfilled") {
+        setMemories(memRes.value);
+      } else {
+        setMemories([]);
+        errors.push(String(memRes.reason));
       }
 
       if (errors.length > 0) setError(errors.join("\n"));
@@ -189,6 +205,16 @@ export function ContextSection({ project }: { project: string }) {
               onClick={() => setTab("commands")}
             >
               {t("proj.commands")} · {commands.length}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              className="segment"
+              aria-selected={visibleTab === "memory"}
+              aria-pressed={visibleTab === "memory"}
+              onClick={() => setTab("memory")}
+            >
+              {t("proj.memory")} · {memories.length}
             </button>
             <button
               type="button"
@@ -327,6 +353,15 @@ export function ContextSection({ project }: { project: string }) {
                 </div>
               )}
             </div>
+          )}
+
+          {visibleTab === "memory" && (
+            <MemoryTab
+              project={project}
+              notes={memories}
+              onChanged={reloadMemories}
+              onError={setError}
+            />
           )}
 
           {visibleTab === "instructions" && (

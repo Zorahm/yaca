@@ -2010,3 +2010,85 @@
     inset: -8px;
   }
 }
+
+/* --- interactive proposed plan ------------------------------------------- */
+
+.plan-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--sunk);
+  border-bottom: 1px solid var(--line);
+}
+
+.plan-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.plan-badge {
+  padding: 1px 6px;
+  border-radius: var(--radius-s);
+  background: var(--note-bg);
+  color: var(--accent-ink);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+.plan-head-actions,
+.plan-actions,
+.plan-revise-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plan-body {
+  padding: 12px 14px;
+  max-height: 460px;
+  overflow: auto;
+}
+
+.plan-editor,
+.plan-comment {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 12px 14px;
+  background: var(--sunk);
+  color: var(--ink);
+  font: 400 var(--text-sm)/1.6 var(--mono);
+  resize: vertical;
+}
+
+.plan-revise {
+  border-top: 1px solid var(--line);
+  background: var(--sunk);
+}
+
+.plan-revise-actions {
+  justify-content: flex-end;
+  padding: 8px 14px;
+}
+
+.plan-actions {
+  justify-content: flex-end;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+}

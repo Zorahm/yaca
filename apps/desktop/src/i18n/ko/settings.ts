@@ -217,4 +217,8 @@ export const settings = {
   "rules.hint_command": "이것으로 시작하는 모든 것",
   "rules.hint_domain": "호스트의 모든 페이지",
   "rules.hint_mcp": "이 서버의 모든 도구",
+  "tools.sandbox": "OS 프로세스 샌드박스",
+  "tools.sandbox_hint": "Linux: bubblewrap (bwrap), macOS: sandbox-exec, Windows: 엄격한 Job Object(클립보드/데스크톱 격리 및 프로세스 트리 자동 종료). 새 채팅에 적용됩니다.",
+  "tools.auto_compact": "자동 컨텍스트 압축",
+  "tools.auto_compact_hint": "컨텍스트 창이 가득 차면 대화를 자동으로 요약합니다. 수동 압축은 언제든 사용할 수 있습니다.",
 } satisfies Record<keyof typeof source, string>;

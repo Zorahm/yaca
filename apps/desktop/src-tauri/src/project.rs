@@ -41,9 +41,47 @@ pub fn save_project_settings(
     project: String,
     settings: Settings,
 ) -> Result<(), String> {
-    settings.save(&root(&project)?).map_err(|e| e.to_string())?;
+    let project_root = root(&project)?;
+    settings.save(&project_root).map_err(|e| e.to_string())?;
+    // The human explicitly saved these project settings through the UI, so
+    // record approval for this fingerprint right away.
+    if let Ok(dir) = crate::config_dir() {
+        yaca_core::project_trust::ProjectApprovals::new(Some(&dir), &project_root)
+            .record(&settings);
+    }
     crate::providers::announce(&app);
     Ok(())
+}
+
+/// Lists all `.yaca/memory/*.md` notes for the Settings Memory tab.
+#[tauri::command]
+pub fn project_memory_list(
+    project: String,
+) -> Result<Vec<yaca_core::tool::memory::store::MemoryNote>, String> {
+    let ws = yaca_core::Workspace::open(root(&project)?).map_err(|e| e.to_string())?;
+    yaca_core::tool::memory::store::list(&ws).map_err(|e| e.to_string())
+}
+
+/// Creates or updates a `.yaca/memory/<name>` note and rebuilds `MEMORY.md`.
+#[tauri::command]
+pub fn project_memory_save(
+    project: String,
+    name: String,
+    title: Option<String>,
+    hook: String,
+    body: String,
+) -> Result<(), String> {
+    let ws = yaca_core::Workspace::open(root(&project)?).map_err(|e| e.to_string())?;
+    yaca_core::tool::memory::store::write(&ws, &name, title.as_deref(), &hook, &body)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Deletes a `.yaca/memory/<name>` note and rebuilds `MEMORY.md`.
+#[tauri::command]
+pub fn project_memory_delete(project: String, name: String) -> Result<(), String> {
+    let ws = yaca_core::Workspace::open(root(&project)?).map_err(|e| e.to_string())?;
+    yaca_core::tool::memory::store::delete(&ws, &name).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

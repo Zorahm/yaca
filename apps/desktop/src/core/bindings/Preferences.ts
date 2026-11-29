@@ -60,4 +60,14 @@ shell: ShellChoice,
  * every few hours after (see [`crate::update`]). Off still leaves the
  * button in the About screen; it only stops the app from asking by itself.
  */
-checkUpdates: boolean, };
+checkUpdates: boolean, 
+/**
+ * Automatically compact conversation history when the context window nears
+ * full. Manual compaction remains available when turned off.
+ */
+autoCompact: boolean, 
+/**
+ * Run shell commands inside an OS sandbox (`bwrap` on Linux,
+ * `sandbox-exec` on macOS, strict Job Object UI limits on Windows).
+ */
+sandbox: boolean, };

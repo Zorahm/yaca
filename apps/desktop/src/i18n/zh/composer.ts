@@ -136,4 +136,9 @@ export const composer = {
   "composer.queue": "加入队列",
   "composer.bypass_badge": "绕过",
   "composer.working": "工作中…",
+  "ask.read_file": "允许 Yaca 读取此文件吗？",
+  "ask.invariant.project_config": "此文件控制项目的钩子、权限规则或 MCP 服务器。需要您亲自确认；常驻规则不生效",
+  "ask.invariant.secret_file": "此路径疑似密钥或凭据文件（.env、私钥、SSH/云配置等）。在所有模式下都会询问；常驻规则不生效",
+  "ctx.auto_compact_on": "自动压缩：开",
+  "ctx.auto_compact_off": "自动压缩：关",
 } satisfies Record<keyof typeof source, string>;

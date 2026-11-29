@@ -2,7 +2,7 @@
 
 import type { SkillInfo, SkillScope } from "../../core/client";
 
-export type ContextTab = "skills" | "commands" | "instructions" | "problems";
+export type ContextTab = "skills" | "commands" | "memory" | "instructions" | "problems";
 export type SkillScopeFilter = "all" | SkillScope;
 
 /**

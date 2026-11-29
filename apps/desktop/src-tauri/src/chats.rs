@@ -48,6 +48,8 @@ pub(crate) async fn open_chat(
     config.respect_robots = state.prefs().respect_robots;
     config.summarize_web_fetch = state.prefs().summarize_web_fetch;
     config.co_author_commits = state.prefs().co_author_commits;
+    config.auto_compact = state.prefs().auto_compact;
+    config.sandbox = state.prefs().sandbox;
     config.web_fetch_model = yaca_core::router::attach::web_fetch_setup(&config_dir()?, &providers);
     config.web_fetch_pricing = config
         .web_fetch_model
@@ -66,7 +68,8 @@ pub(crate) async fn open_chat(
     config.plugins = yaca_core::plugin::PluginSources::standard(&config_home)
         .load()
         .enabled();
-    config.mcp_approvals = Some(config_home);
+    config.mcp_approvals = Some(config_home.clone());
+    config.project_approvals = Some(config_home);
     config.journal = Some(yaca_core::store::chats_dir().map_err(|e| e.to_string())?);
     let settings = AppSettings::load(&config_dir()?);
     config.additional_roots = crate::project_entries::session_folders(

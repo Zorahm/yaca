@@ -217,4 +217,8 @@ export const settings = {
   "rules.hint_command": "そのコマンドで始まるすべて",
   "rules.hint_domain": "ホストのすべてのページ",
   "rules.hint_mcp": "そのすべてのツール",
+  "tools.sandbox": "OS プロセスサンドボックス",
+  "tools.sandbox_hint": "Linux: bubblewrap (bwrap)、macOS: sandbox-exec、Windows: 厳格な Job Object（クリップボード・デスクトップ分離およびプロセスツリー自動終了）。新しいチャットに適用されます。",
+  "tools.auto_compact": "コンテキストの自動圧縮",
+  "tools.auto_compact_hint": "コンテキストウィンドウが上限に近づくと履歴を自動で要約します。手動圧縮はいつでも利用できます。",
 } satisfies Record<keyof typeof source, string>;

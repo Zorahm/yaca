@@ -136,4 +136,9 @@ export const composer = {
   "ctx.free": "Free space",
   "ctx.estimate": "The split is an estimate",
   "ctx.cost": "Session ${cost}",
+  "ask.read_file": "Allow Yaca to read this file?",
+  "ask.invariant.project_config": "This file controls project hooks, permission rules, or MCP servers. Asking you directly; standing rules do not apply",
+  "ask.invariant.secret_file": "This path looks like a secret or credential file (.env, private key, SSH/cloud config). Asking in every mode; standing rules do not apply",
+  "ctx.auto_compact_on": "Auto-compact: on",
+  "ctx.auto_compact_off": "Auto-compact: off",
 } satisfies Record<keyof typeof source, string>;

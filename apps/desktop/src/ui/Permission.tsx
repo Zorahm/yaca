@@ -38,6 +38,7 @@ const QUESTION: Record<PermissionKind, Key> = {
   deleteDirectory: "ask.delete_dir",
   moveFile: "ask.move_file",
   editFile: "ask.edit_file",
+  readFile: "ask.read_file",
   fetchUrl: "ask.fetch_url",
   mcpWrite: "ask.mcp_write",
 };

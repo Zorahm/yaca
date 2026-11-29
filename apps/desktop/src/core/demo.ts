@@ -30,6 +30,7 @@ export const demoState: SessionState = {
   effort: "extra",
   busy: false,
   bypass: false,
+  autoCompact: true,
 };
 
 /**

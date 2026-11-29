@@ -470,6 +470,23 @@ export default function App({ prefs }: { prefs: Preferences }) {
       setAgentFocus(ids);
       setPanel("agents");
     },
+    executePlan: (editedPlan) => {
+      if (!active) return;
+      if (active.feed.state?.mode === "plan") {
+        send(commands.setMode("auto"));
+      }
+      const message = editedPlan
+        ? `Execute this edited plan:\n\n${editedPlan}`
+        : "Plan approved. Proceed with execution.";
+      send(commands.send(message));
+    },
+    revisePlan: (feedback, editedPlan) => {
+      if (!active) return;
+      const parts: string[] = [];
+      if (editedPlan) parts.push(`Updated plan:\n\n${editedPlan}`);
+      if (feedback) parts.push(`Feedback on the plan:\n${feedback}`);
+      if (parts.length > 0) send(commands.send(parts.join("\n\n")));
+    },
     retry: () => {
       if (!active) return;
       const last = [...visible(active.feed)].reverse().find((b) => b.kind === "human");
@@ -496,6 +513,7 @@ export default function App({ prefs }: { prefs: Preferences }) {
     // Built-in commands are done by the interface: they are the same actions as
     // the notice bar's and the sidebar's "New chat" row.
     compact: () => send(commands.compact()),
+    setAutoCompact: (on) => send(commands.setAutoCompact(on)),
     openCheckpoints: () => setPanel("checkpoints"),
     openMcp: () => setPanel("mcp"),
     openLsp: () => setPanel("lsp"),
@@ -796,6 +814,7 @@ export default function App({ prefs }: { prefs: Preferences }) {
             onCompact={() => send(commands.compact())}
             onOpenMcp={() => setPanel("mcp")}
             onOpenLsp={() => setPanel("lsp")}
+            onApproveProjectTrust={() => send(commands.approveProjectSettings())}
           />
         </div>
 
@@ -809,6 +828,7 @@ export default function App({ prefs }: { prefs: Preferences }) {
             model: state.model,
             effort: state.effort,
             bypass: state.bypass,
+            autoCompact: state.autoCompact,
           }}
           busy={state.busy}
           usage={active.feed.usage}
@@ -885,6 +905,7 @@ export default function App({ prefs }: { prefs: Preferences }) {
               location={filePanelLocation}
               feed={active.feed}
               onRead={(path) => send(commands.readFileView(path))}
+              onRevertHunk={(path, hunkIndex) => send(commands.revertHunk(path, hunkIndex))}
               touchedFiles={chatTouchedFiles}
               onSelectFile={(path) => {
                 setArtifact(null);

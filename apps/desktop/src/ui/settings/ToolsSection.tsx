@@ -120,6 +120,22 @@ export function ToolsSection({
             onChange={(coAuthorCommits) => onPatch({ coAuthorCommits })}
           />
         </Row>
+
+        <Row name={t("tools.sandbox")} hint={t("tools.sandbox_hint")}>
+          <Switch
+            on={prefs.sandbox}
+            label={t("tools.sandbox")}
+            onChange={(sandbox) => onPatch({ sandbox })}
+          />
+        </Row>
+
+        <Row name={t("tools.auto_compact")} hint={t("tools.auto_compact_hint")}>
+          <Switch
+            on={prefs.autoCompact}
+            label={t("tools.auto_compact")}
+            onChange={(autoCompact) => onPatch({ autoCompact })}
+          />
+        </Row>
       </div>
       <h2 className="set-subname set-subhead-sep">{t("settings.web_access")}</h2>
       <div className="set-rows">

@@ -223,4 +223,8 @@ export const settings = {
   "rules.hint_command": "e tudo que começa com ele",
   "rules.hint_domain": "qualquer página do host",
   "rules.hint_mcp": "qualquer uma de suas ferramentas",
+  "tools.sandbox": "Sandbox de processos do SO",
+  "tools.sandbox_hint": "Linux: bubblewrap (bwrap), macOS: sandbox-exec, Windows: Job Object estrito (isolamento de área de transferência/desktop e encerramento da árvore de processos). Vale para novos chats.",
+  "tools.auto_compact": "Compactação automática de contexto",
+  "tools.auto_compact_hint": "Resumir o histórico automaticamente quando a janela de contexto estiver quase cheia. A compactação manual continua sempre disponível.",
 } satisfies Record<keyof typeof source, string>;

@@ -25,6 +25,7 @@ import {
   Code,
   Copy,
   Eye,
+  GitDiff,
   MagnifyingGlass,
   X,
 } from "@phosphor-icons/react";
@@ -37,6 +38,7 @@ import { Diff } from "../Diff";
 import { plainPath } from "../format";
 import { MarkdownDoc } from "../MarkdownDoc";
 import { useCopy } from "../useCopy";
+import { FileDiffView } from "./FileDiffView";
 import { Panel } from "./Panel";
 
 export function FilePanel({
@@ -44,6 +46,7 @@ export function FilePanel({
   location,
   feed,
   onRead,
+  onRevertHunk,
   touchedFiles,
   onSelectFile,
   onBackToAgents,
@@ -53,6 +56,7 @@ export function FilePanel({
   feed: Feed;
   /** Asks the core for the whole file. */
   onRead: (path: string) => void;
+  onRevertHunk?: (path: string, hunkIndex: number) => void;
   touchedFiles?: string[];
   onSelectFile?: (path: string) => void;
   onBackToAgents?: (() => void) | null;
@@ -79,11 +83,28 @@ export function FilePanel({
   const ready = shown !== undefined && shown !== null && !gone;
 
   const [full, setFull] = useState(false);
-  // The rendered view exists only for Markdown; a search runs over the lines
-  // of the code view, so opening the render closes it.
+  // The rendered view exists only for Markdown; the diff view exists when the
+  // session has uncommitted hunks for this file.
   const markdown = /\.(md|markdown|mdown|mkd)$/i.test(path);
-  const [view, setView] = useState<"code" | "render">("code");
-  const rendered = markdown && view === "render";
+  const hasDiff =
+    shown !== undefined &&
+    shown !== null &&
+    shown.fact !== null &&
+    shown.segments.some((s) => s.kind === "hunk");
+  const [view, setView] = useState<"diff" | "code" | "render">("code");
+  const effectiveView =
+    view === "diff" && !hasDiff
+      ? "code"
+      : view === "render" && !markdown
+        ? "code"
+        : view;
+  const rendered = effectiveView === "render";
+  const showingDiff = effectiveView === "diff";
+  const viewModes: ("diff" | "code" | "render")[] = [
+    ...(hasDiff ? (["diff"] as const) : []),
+    "code",
+    ...(markdown ? (["render"] as const) : []),
+  ];
   const text = useMemo(() => lines.map((line) => line.text).join("\n"), [lines]);
   const { copied, copy } = useCopy();
 
@@ -165,22 +186,34 @@ export function FilePanel({
             </button>
           </div>
         )}
-        {markdown && (
+        {viewModes.length > 1 && (
           <div className="file-view" role="group">
-            {(["code", "render"] as const).map((kind) => {
-              const label = t(kind === "code" ? "file.view_code" : "file.view_render");
+            {viewModes.map((kind) => {
+              const label = t(
+                kind === "diff"
+                  ? "file.view_diff"
+                  : kind === "code"
+                    ? "file.view_code"
+                    : "file.view_render",
+              );
               return (
                 <button
                   key={kind}
                   className="file-view-btn"
-                  aria-pressed={view === kind}
+                  aria-pressed={effectiveView === kind}
                   title={label}
                   onClick={() => {
                     setView(kind);
-                    if (kind === "render") setQuery(null);
+                    if (kind !== "code") setQuery(null);
                   }}
                 >
-                  {kind === "code" ? <Code size={14} /> : <Eye size={14} />}
+                  {kind === "diff" ? (
+                    <GitDiff size={14} />
+                  ) : kind === "code" ? (
+                    <Code size={14} />
+                  ) : (
+                    <Eye size={14} />
+                  )}
                   {label}
                 </button>
               );
@@ -192,7 +225,7 @@ export function FilePanel({
           aria-label={t("file.search")}
           title={t("file.search")}
           aria-pressed={query !== null}
-          disabled={!ready || rendered}
+          disabled={!ready || rendered || showingDiff}
           onClick={() => setQuery((now) => (now === null ? "" : null))}
         >
           <MagnifyingGlass size={15} />
@@ -274,7 +307,16 @@ export function FilePanel({
             {shown.truncated && <div className="md-note">{t("file.truncated")}</div>}
           </div>
         )}
-        {ready && !rendered && (
+        {ready && showingDiff && shown.fact && (
+          <FileDiffView
+            path={path}
+            fact={shown.fact}
+            segments={shown.segments}
+            truncated={shown.truncated}
+            onRevertHunk={onRevertHunk ? (index) => onRevertHunk(path, index) : undefined}
+          />
+        )}
+        {ready && !rendered && !showingDiff && (
           <Diff
             body={{
               lines,

@@ -80,6 +80,7 @@ export type ComposerActions = {
    * nowhere to go.
    */
   compact?: () => void;
+  setAutoCompact?: (on: boolean) => void;
   newChat?: () => void;
   /** `/checkpoints` (§7.3, §1.1) — the points of this conversation, not of the project. */
   openCheckpoints?: () => void;
@@ -149,6 +150,7 @@ export type ComposerSettings = {
   model: string;
   effort: Effort;
   bypass: boolean;
+  autoCompact?: boolean;
 };
 
 export type ComposerDraft = {
@@ -676,6 +678,8 @@ export function Composer({
               {menu === "context" && (
                 <ContextWindow
                   usage={usage}
+                  autoCompact={settings.autoCompact ?? true}
+                  onToggleAutoCompact={actions.setAutoCompact}
                   onCompact={
                     actions.compact
                       ? () => {

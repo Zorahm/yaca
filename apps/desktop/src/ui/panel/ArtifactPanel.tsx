@@ -79,8 +79,8 @@ export function ArtifactPanel({ file, root }: { file: SentFile; root: string }) 
 function TextPreview({ mime, text }: { mime: string; text: string }) {
   if (mime === "text/html") {
     // An opaque origin blocks parent access; CSP blocks external subresources.
-    const policy = "default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'";
-    return <iframe className="artifact-frame" title={t("sent.preview")} sandbox="allow-scripts" srcDoc={`<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">${text}`} />;
+    const policy = "default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'";
+    return <iframe className="artifact-frame" title={t("sent.preview")} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={`<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">${text}`} />;
   }
   if (mime === "text/csv") return <CsvPreview text={text} />;
   if (mime === "text/markdown") return <Markdown text={text} />;

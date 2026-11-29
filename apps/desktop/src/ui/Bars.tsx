@@ -32,11 +32,13 @@ export function Notices({
   onCompact,
   onOpenMcp,
   onOpenLsp,
+  onApproveProjectTrust,
 }: {
   feed: Feed;
   onCompact: () => void;
   onOpenMcp: () => void;
   onOpenLsp: () => void;
+  onApproveProjectTrust?: () => void;
 }) {
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   const hide = (id: string) => setDismissed(new Set(dismissed).add(id));
@@ -74,9 +76,40 @@ export function Notices({
   } as const;
   const lspMissing = (feed.lsp ?? []).filter((server) => server.status === "missing").map((server) => server.name);
   const installId = `lsp-install:${lspMissing.join(",")}`;
+  const trustPending = feed.state?.projectTrustPending ?? null;
+  const trustParts: string[] = [];
+  if (trustPending) {
+    if (trustPending.hooks > 0) trustParts.push(t("notice.trust_hooks", { n: trustPending.hooks }));
+    if (trustPending.hasVerify) trustParts.push(t("notice.trust_verify"));
+    if (trustPending.rules > 0) trustParts.push(t("notice.trust_rules", { n: trustPending.rules }));
+    if (trustPending.mcpServers > 0) trustParts.push(t("notice.trust_mcp", { n: trustPending.mcpServers }));
+  }
+  const trustId = trustPending
+    ? `project-trust:${trustPending.hooks}:${trustPending.hasVerify}:${trustPending.rules}:${trustPending.mcpServers}`
+    : "";
 
   return (
     <>
+      {trustPending !== null && !dismissed.has(trustId) && (
+        <div className="bar">
+          <span className="bar-icon"><Warning size={15} /></span>
+          <span className="bar-note">
+            {t("notice.project_trust", { items: trustParts.join(", ") })}
+          </span>
+          {onApproveProjectTrust && (
+            <button className="btn btn-small btn-accent" onClick={onApproveProjectTrust}>
+              {t("notice.approve")}
+            </button>
+          )}
+          <button
+            className="bar-close"
+            onClick={() => hide(trustId)}
+            aria-label={t("notice.dismiss")}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
       {lspMissing.length > 0 && !dismissed.has(installId) && (
         <div className="bar">
           <span className="bar-icon"><Warning size={15} /></span>

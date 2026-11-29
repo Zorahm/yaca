@@ -122,6 +122,144 @@ export function ProjectSection({
         </button>
       </div>
 
+      <div className="set-subhead set-subhead-sep">
+        <div>
+          <span className="set-subname">{t("proj.budget")}</span>
+          <span className="set-subhint">{t("proj.budget_hint")}</span>
+        </div>
+      </div>
+
+      <div className="set-rows">
+        <div className="set-row">
+          <div className="set-row-text">
+            <div className="set-row-name">{t("proj.budget_turn_usd")}</div>
+          </div>
+          <input
+            className="prov-input prov-input-mono"
+            type="number"
+            min="0"
+            step="0.1"
+            placeholder={t("proj.budget_unlimited")}
+            value={settings.budget?.maxTurnUsd ?? ""}
+            onChange={(e) => {
+              const raw = e.target.value.trim();
+              const val = raw === "" ? null : Number(raw);
+              if (val !== null && (!Number.isFinite(val) || val < 0)) return;
+              onPatch((now) => {
+                const next = {
+                  maxTurnUsd: val,
+                  maxSessionUsd: now.budget?.maxSessionUsd ?? null,
+                  maxTurnTokens: now.budget?.maxTurnTokens ?? null,
+                  maxSessionTokens: now.budget?.maxSessionTokens ?? null,
+                };
+                const empty =
+                  next.maxTurnUsd === null &&
+                  next.maxSessionUsd === null &&
+                  next.maxTurnTokens === null &&
+                  next.maxSessionTokens === null;
+                return { ...now, budget: empty ? undefined : next };
+              });
+            }}
+          />
+        </div>
+        <div className="set-row">
+          <div className="set-row-text">
+            <div className="set-row-name">{t("proj.budget_session_usd")}</div>
+          </div>
+          <input
+            className="prov-input prov-input-mono"
+            type="number"
+            min="0"
+            step="0.5"
+            placeholder={t("proj.budget_unlimited")}
+            value={settings.budget?.maxSessionUsd ?? ""}
+            onChange={(e) => {
+              const raw = e.target.value.trim();
+              const val = raw === "" ? null : Number(raw);
+              if (val !== null && (!Number.isFinite(val) || val < 0)) return;
+              onPatch((now) => {
+                const next = {
+                  maxTurnUsd: now.budget?.maxTurnUsd ?? null,
+                  maxSessionUsd: val,
+                  maxTurnTokens: now.budget?.maxTurnTokens ?? null,
+                  maxSessionTokens: now.budget?.maxSessionTokens ?? null,
+                };
+                const empty =
+                  next.maxTurnUsd === null &&
+                  next.maxSessionUsd === null &&
+                  next.maxTurnTokens === null &&
+                  next.maxSessionTokens === null;
+                return { ...now, budget: empty ? undefined : next };
+              });
+            }}
+          />
+        </div>
+        <div className="set-row">
+          <div className="set-row-text">
+            <div className="set-row-name">{t("proj.budget_turn_tokens")}</div>
+          </div>
+          <input
+            className="prov-input prov-input-mono"
+            type="number"
+            min="0"
+            step="10000"
+            placeholder={t("proj.budget_unlimited")}
+            value={settings.budget?.maxTurnTokens ?? ""}
+            onChange={(e) => {
+              const raw = e.target.value.trim();
+              const val = raw === "" ? null : Math.floor(Number(raw));
+              if (val !== null && (!Number.isFinite(val) || val < 0)) return;
+              onPatch((now) => {
+                const next = {
+                  maxTurnUsd: now.budget?.maxTurnUsd ?? null,
+                  maxSessionUsd: now.budget?.maxSessionUsd ?? null,
+                  maxTurnTokens: val,
+                  maxSessionTokens: now.budget?.maxSessionTokens ?? null,
+                };
+                const empty =
+                  next.maxTurnUsd === null &&
+                  next.maxSessionUsd === null &&
+                  next.maxTurnTokens === null &&
+                  next.maxSessionTokens === null;
+                return { ...now, budget: empty ? undefined : next };
+              });
+            }}
+          />
+        </div>
+        <div className="set-row">
+          <div className="set-row-text">
+            <div className="set-row-name">{t("proj.budget_session_tokens")}</div>
+          </div>
+          <input
+            className="prov-input prov-input-mono"
+            type="number"
+            min="0"
+            step="50000"
+            placeholder={t("proj.budget_unlimited")}
+            value={settings.budget?.maxSessionTokens ?? ""}
+            onChange={(e) => {
+              const raw = e.target.value.trim();
+              const val = raw === "" ? null : Math.floor(Number(raw));
+              if (val !== null && (!Number.isFinite(val) || val < 0)) return;
+              onPatch((now) => {
+                const next = {
+                  maxTurnUsd: now.budget?.maxTurnUsd ?? null,
+                  maxSessionUsd: now.budget?.maxSessionUsd ?? null,
+                  maxTurnTokens: now.budget?.maxTurnTokens ?? null,
+                  maxSessionTokens: val,
+                };
+                const empty =
+                  next.maxTurnUsd === null &&
+                  next.maxSessionUsd === null &&
+                  next.maxTurnTokens === null &&
+                  next.maxSessionTokens === null;
+                return { ...now, budget: empty ? undefined : next };
+              });
+            }}
+          />
+        </div>
+      </div>
+
     </>
   );
 }

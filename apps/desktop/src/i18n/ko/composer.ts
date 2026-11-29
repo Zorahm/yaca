@@ -136,4 +136,9 @@ export const composer = {
   "composer.queue": "대기열에 추가",
   "composer.bypass_badge": "우회",
   "composer.working": "작업 중…",
+  "ask.read_file": "Yaca가 이 파일을 읽도록 허용할까요?",
+  "ask.invariant.project_config": "이 파일은 프로젝트 훅, 권한 규칙 또는 MCP 서버를 제어합니다. 상시 규칙은 적용되지 않으며 직접 확인합니다",
+  "ask.invariant.secret_file": "이 경로는 시크릿 또는 자격 증명 파일(.env, 개인 키, SSH/클라우드 설정 등)로 보입니다. 모든 모드에서 확인하며 상시 규칙은 적용되지 않습니다",
+  "ctx.auto_compact_on": "자동 압축: 켜짐",
+  "ctx.auto_compact_off": "자동 압축: 꺼짐",
 } satisfies Record<keyof typeof source, string>;

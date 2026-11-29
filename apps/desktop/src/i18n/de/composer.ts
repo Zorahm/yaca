@@ -136,4 +136,9 @@ export const composer = {
   "composer.queue": "In Warteschlange",
   "composer.bypass_badge": "Bypass",
   "composer.working": "Arbeitet…",
+  "ask.read_file": "Yaca erlauben, diese Datei zu lesen?",
+  "ask.invariant.project_config": "Diese Datei steuert Projekt-Hooks, Berechtigungsregeln oder MCP-Server. Ich frage direkt nach; dauerhafte Regeln gelten hier nicht",
+  "ask.invariant.secret_file": "Dieser Pfad wirkt wie eine Geheim- oder Zugangsdatei (.env, Schlüssel, SSH/Cloud-Konfiguration). Ich frage in jedem Modus; dauerhafte Regeln gelten hier nicht",
+  "ctx.auto_compact_on": "Auto-Komprimierung: ein",
+  "ctx.auto_compact_off": "Auto-Komprimierung: aus",
 } satisfies Record<keyof typeof source, string>;

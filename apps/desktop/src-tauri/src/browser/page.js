@@ -37,6 +37,7 @@
     button: "button", submit: "button", reset: "button", image: "button",
     checkbox: "checkbox", radio: "radio", range: "slider", file: "button",
     search: "searchbox", number: "spinbutton", color: "button",
+    password: "password",
   };
 
   const role = (el) => {
@@ -65,7 +66,7 @@
   };
 
   const INTERACTIVE = new Set([
-    "button", "link", "checkbox", "radio", "slider", "textbox", "searchbox", "spinbutton",
+    "button", "link", "checkbox", "radio", "slider", "textbox", "password", "searchbox", "spinbutton",
     "combobox", "listbox", "option", "tab", "menuitem", "menuitemcheckbox", "menuitemradio",
     "switch", "treeitem",
   ]);
@@ -94,6 +95,9 @@
     return name ? `${r} "${name}"` : r;
   };
 
+  const isPasswordInput = (el) =>
+    el?.tagName?.toUpperCase() === "INPUT" && (el.type || "").toLowerCase() === "password";
+
   const state = (el, r) => {
     const out = [];
     if (r === "heading") out.push("level=" + (el.getAttribute("aria-level") || el.tagName[1]));
@@ -103,7 +107,7 @@
     }
     if (el.disabled || el.getAttribute("aria-disabled") === "true") out.push("disabled");
     if (el.getAttribute("aria-expanded")) out.push("expanded=" + el.getAttribute("aria-expanded"));
-    if (["textbox", "searchbox", "spinbutton"].includes(r) && "value" in el) {
+    if (r !== "password" && !isPasswordInput(el) && ["textbox", "searchbox", "spinbutton"].includes(r) && "value" in el) {
       out.push(`value="${clip(el.value, 60)}"`);
     }
     if (r === "combobox" && el.tagName === "SELECT") {
@@ -278,7 +282,9 @@
   };
 
   function chatContext() {
-    const selected = window.getSelection()?.toString().trim();
+    const selected = isPasswordInput(document.activeElement)
+      ? ""
+      : window.getSelection()?.toString().trim();
     return {
       url: location.href,
       title: document.title.slice(0, 300),

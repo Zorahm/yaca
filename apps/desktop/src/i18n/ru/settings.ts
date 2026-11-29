@@ -224,4 +224,8 @@ export const settings = {
   "rules.hint_command": "и всё, что с неё начинается",
   "rules.hint_domain": "любая страница хоста",
   "rules.hint_mcp": "любой его инструмент",
+  "tools.sandbox": "Изоляция команд (OS sandbox)",
+  "tools.sandbox_hint": "Linux: bubblewrap (bwrap), macOS: sandbox-exec, Windows: строгий Job Object (изоляция буфера/рабочего стола и автозавершение дерева процессов). Действует в новых чатах.",
+  "tools.auto_compact": "Автоматическое сжатие контекста",
+  "tools.auto_compact_hint": "Автоматически сжимать историю, когда контекстное окно почти заполнено. Ручное сжатие доступно всегда.",
 } as const;

@@ -7,4 +7,4 @@
  * No "always" is offered for these questions, and a matching grant is ignored.
  * The command variants remain for persisted permission events and BashRestart.
  */
-export type Invariant = "gitCommit" | "gitPush" | "gitUnresolved" | "gitConfig";
+export type Invariant = "gitCommit" | "gitPush" | "gitUnresolved" | "gitConfig" | "projectConfig" | "secretFile";

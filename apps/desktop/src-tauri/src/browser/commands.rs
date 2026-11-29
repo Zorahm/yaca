@@ -65,7 +65,7 @@ fn address(input: &str) -> Result<String, String> {
     }
     let authority = input.split(['/', '?', '#']).next().unwrap_or_default();
     let explicit = input.contains("://")
-        || ["about:", "data:", "file:", "javascript:"]
+        || ["about:", "data:", "javascript:"]
             .iter()
             .any(|prefix| input.to_ascii_lowercase().starts_with(prefix));
     if explicit
@@ -249,7 +249,7 @@ pub async fn browser_chat_context(
     let engine = tools::open_page(&browser)?;
     let value = engine.helper("chatContext()").await?;
     let mut url = Url::parse(value["url"].as_str().unwrap_or_default()).map_err(|e| e.to_string())?;
-    if !allowed(&url) || !matches!(url.scheme(), "http" | "https" | "file") {
+    if !allowed(&url) || !matches!(url.scheme(), "http" | "https") {
         return Err("there is no shareable page".into());
     }
     let _ = url.set_username("");
@@ -269,6 +269,8 @@ mod tests {
         assert_eq!(address("localhost:5173").unwrap(), "http://localhost:5173");
         assert_eq!(address("example.org/docs").unwrap(), "https://example.org/docs");
         assert!(address("javascript:alert(1)").is_err());
+        assert!(address("file:///etc/passwd").is_err());
+        assert!(address("file:///C:/Windows/win.ini").is_err());
     }
 }
 

@@ -481,6 +481,28 @@ fn installed_shells() -> Vec<yaca_core::ShellChoice> {
     yaca_core::process::shell::installed()
 }
 
+fn resolve_project_file(root: &std::path::Path, path: &str) -> Result<PathBuf, String> {
+    if path.trim().is_empty() {
+        return Err("The path is empty".into());
+    }
+    let candidate = std::path::Path::new(path);
+    if candidate.is_absolute()
+        || candidate.has_root()
+        || candidate
+            .components()
+            .any(|component| matches!(component, std::path::Component::Prefix(_)))
+    {
+        return Err("The path must stay inside the project".into());
+    }
+    let canon_root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let canon_target =
+        std::fs::canonicalize(canon_root.join(candidate)).map_err(|e| e.to_string())?;
+    if !canon_target.starts_with(&canon_root) {
+        return Err("The path escapes the project".into());
+    }
+    Ok(canon_target)
+}
+
 /// What an attachment is, and its thumbnail if it is an image (§7.2).
 ///
 /// The page gets pixels, not access: it cannot read the disk, and opening
@@ -493,9 +515,12 @@ async fn attachment_look(
     path: String,
 ) -> Result<yaca_core::picture::AttachmentLook, String> {
     let root = project_path(&project)?;
-    tauri::async_runtime::spawn_blocking(move || yaca_core::picture::look(&root.join(path)))
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = resolve_project_file(&root, &path)?;
+        Ok(yaca_core::picture::look(&target))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// The image whole, for the viewer: the preview is too small to look into.
@@ -503,7 +528,8 @@ async fn attachment_look(
 async fn image_full(project: String, path: String) -> Result<String, String> {
     let root = project_path(&project)?;
     tauri::async_runtime::spawn_blocking(move || {
-        yaca_core::picture::original(&root.join(path)).map_err(|e| e.to_string())
+        let target = resolve_project_file(&root, &path)?;
+        yaca_core::picture::original(&target).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -526,7 +552,8 @@ async fn stash_image(project: String, data: String) -> Result<String, String> {
 #[tauri::command]
 async fn save_image(project: String, path: String, destination: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let source = project_path(&project)?.join(path);
+        let root = project_path(&project)?;
+        let source = resolve_project_file(&root, &path)?;
         if !source.is_file() || !yaca_core::picture::is_picture(&source) {
             return Err("The source is not an image".into());
         }
@@ -766,6 +793,9 @@ pub fn run() {
             project::project_instructions_preview,
             project::open_project_instructions,
             project::save_project_settings,
+            project::project_memory_list,
+            project::project_memory_save,
+            project::project_memory_delete,
             project::project_instructions,
             project::shadow_excluded_dirs,
             mcp::global_mcp_servers,
@@ -793,4 +823,39 @@ pub fn run() {
         ]))
         .run(context)
         .expect("could not start the application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_project_file;
+
+    #[test]
+    fn project_file_resolution_rejects_traversal_absolute_and_escaping_symlinks() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("project");
+        std::fs::create_dir_all(root.join("images")).unwrap();
+        let inside = root.join("images/ok.png");
+        std::fs::write(&inside, b"ok").unwrap();
+        let outside = base.path().join("outside.png");
+        std::fs::write(&outside, b"secret").unwrap();
+
+        assert_eq!(
+            resolve_project_file(&root, "images/ok.png").unwrap(),
+            std::fs::canonicalize(&inside).unwrap()
+        );
+        assert!(resolve_project_file(&root, "").is_err());
+        assert!(resolve_project_file(&root, "   ").is_err());
+        assert!(resolve_project_file(&root, "../outside.png").is_err());
+        assert!(resolve_project_file(&root, "images/../../outside.png").is_err());
+        assert!(resolve_project_file(&root, outside.to_str().unwrap()).is_err());
+        assert!(resolve_project_file(&root, inside.to_str().unwrap()).is_err());
+
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&outside, root.join("escape.png"));
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&outside, root.join("escape.png"));
+        if linked.is_ok() {
+            assert!(resolve_project_file(&root, "escape.png").is_err());
+        }
+    }
 }

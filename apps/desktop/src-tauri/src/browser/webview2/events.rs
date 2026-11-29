@@ -193,7 +193,9 @@ pub(crate) async fn follow(
                     let url = url.to_string();
                     tokio::spawn(async move {
                         let _turn = browser.calls.lock().await;
-                        if agent && browser.paused.load(Ordering::SeqCst) {
+                        let paused = browser.paused.load(Ordering::SeqCst);
+                        let taken = browser.taken.load(Ordering::SeqCst);
+                        if !should_open_popup(&url, agent, paused, taken) {
                             return;
                         }
                         let _busy = agent.then(|| browser.busy());
@@ -274,5 +276,33 @@ async fn intercept(shared: std::sync::Arc<Shared>, cdp: Cdp, params: Value, top:
             fail(&shared, raw_url, PageError::Policy);
         }
         let _ = cdp.call("Fetch.failRequest", json!({ "requestId": id, "errorReason": "BlockedByClient" })).await;
+    }
+}
+
+fn should_open_popup(url: &str, agent: bool, paused: bool, taken: bool) -> bool {
+    // `wry` does not report user-initiation, so while paused only human-taken control may open tabs.
+    if paused && (agent || !taken) {
+        return false;
+    }
+    Url::parse(url).ok().as_ref().is_some_and(crate::browser::allowed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_open_popup;
+
+    #[test]
+    fn popup_requires_allowed_url_and_respects_pause_state() {
+        assert!(should_open_popup("https://example.com/next", false, false, false));
+        assert!(should_open_popup("https://example.com/next", true, false, false));
+        assert!(!should_open_popup("https://example.com/next", true, true, false));
+        assert!(!should_open_popup("https://example.com/next", true, true, true));
+        assert!(!should_open_popup("https://example.com/next", false, true, false));
+        assert!(should_open_popup("https://example.com/next", false, true, true));
+
+        assert!(!should_open_popup("http://tauri.localhost/", false, false, false));
+        assert!(!should_open_popup("file:///etc/passwd", false, false, false));
+        assert!(!should_open_popup("javascript:alert(1)", false, false, false));
+        assert!(!should_open_popup("not a url", false, false, false));
     }
 }

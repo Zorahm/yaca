@@ -136,4 +136,9 @@ export const composer = {
   "composer.queue": "キューに追加",
   "composer.bypass_badge": "バイパス",
   "composer.working": "作業中…",
+  "ask.read_file": "Yaca がこのファイルを読み取ることを許可しますか？",
+  "ask.invariant.project_config": "このファイルはプロジェクトのフック、権限ルール、または MCP サーバーを制御します。常設ルールは適用されず、毎回確認します",
+  "ask.invariant.secret_file": "このパスはシークレットや認証情報（.env、秘密鍵、SSH/クラウド設定など）の可能性があります。すべてのモードで確認し、常設ルールは適用されません",
+  "ctx.auto_compact_on": "自動圧縮: オン",
+  "ctx.auto_compact_off": "自動圧縮: オフ",
 } satisfies Record<keyof typeof source, string>;

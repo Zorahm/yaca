@@ -46,7 +46,7 @@ import {
   HookNote,
   RouteNote,
 } from "./Blocks";
-import { CodeBlock } from "./CodeBlock";
+import { PlanBlock } from "./PlanBlock";
 import { Permission } from "./Permission";
 import { Elicitation } from "./Elicitation";
 import { Question } from "./Question";
@@ -86,6 +86,8 @@ export type FeedActions = {
   openArtifact: (file: FileDelivery) => void;
   /** Opens the agents panel on these subagents, by their `Task` call ids. */
   openAgents: (ids: string[]) => void;
+  executePlan?: (editedPlan: string | null) => void;
+  revisePlan?: (feedback: string, editedPlan: string | null) => void;
   retry: () => void;
 };
 
@@ -427,9 +429,12 @@ function Block({
 
     case "plan":
       return (
-        <div className="plan">
-          <CodeBlock text={block.plan} />
-        </div>
+        <PlanBlock
+          plan={block.plan}
+          busy={feed.state?.busy ?? false}
+          onExecute={(edited) => actions.executePlan?.(edited)}
+          onRevise={(feedback, edited) => actions.revisePlan?.(feedback, edited)}
+        />
       );
 
     case "shown":

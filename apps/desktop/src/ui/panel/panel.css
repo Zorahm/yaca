@@ -994,3 +994,47 @@
     height: 36px;
   }
 }
+
+/* --- file panel diff / per-hunk revert ----------------------------------- */
+
+.file-diff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  overflow: auto;
+  height: 100%;
+  box-sizing: border-box;
+}
+
+.file-hunk-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  overflow: hidden;
+  flex: none;
+}
+
+.file-hunk-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  background: var(--sunk);
+  border-bottom: 1px solid var(--line);
+}
+
+.file-hunk-range {
+  font: 400 11.5px var(--mono);
+  color: var(--muted);
+}
+
+.file-hunk-counts {
+  display: inline-flex;
+  gap: 6px;
+  font: 500 11.5px var(--mono);
+}
+
+.file-hunk-revert {
+  margin-left: auto;
+}

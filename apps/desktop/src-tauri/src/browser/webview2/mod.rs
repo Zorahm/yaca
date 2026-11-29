@@ -124,7 +124,20 @@ impl WebView2 {
                 allowed
             })
             .on_new_window(move |url, _| {
-                let agent = owner.upgrade().is_some_and(|b| b.busy.load(Ordering::SeqCst));
+                // `NewWindowFeatures` in tauri/wry does not expose user-initiation.
+                if !super::allowed(&url) {
+                    return NewWindowResponse::Deny;
+                }
+                let (agent, paused, taken) = owner.upgrade().map_or((false, false, false), |b| {
+                    (
+                        b.busy.load(Ordering::SeqCst),
+                        b.paused.load(Ordering::SeqCst),
+                        b.taken.load(Ordering::SeqCst),
+                    )
+                });
+                if paused && (agent || !taken) {
+                    return NewWindowResponse::Deny;
+                }
                 let _ = opens.send(("yaca.open", json!({ "url": url.as_str(), "agent": agent })));
                 NewWindowResponse::Deny
             })

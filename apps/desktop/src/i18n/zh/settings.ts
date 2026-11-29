@@ -217,4 +217,8 @@ export const settings = {
   "rules.hint_command": "以它开头的所有命令",
   "rules.hint_domain": "该主机上的任何页面",
   "rules.hint_mcp": "它的任何工具",
+  "tools.sandbox": "操作系统进程沙箱",
+  "tools.sandbox_hint": "Linux：bubblewrap (bwrap)，macOS：sandbox-exec，Windows：严格 Job Object（剪贴板/桌面隔离及关闭时终止整个进程树）。仅对新对话生效。",
+  "tools.auto_compact": "自动压缩上下文",
+  "tools.auto_compact_hint": "当上下文窗口接近满载时自动摘要历史记录。手动压缩始终可用。",
 } satisfies Record<keyof typeof source, string>;
