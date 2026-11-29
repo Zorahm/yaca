@@ -40,6 +40,10 @@ const OUTPUT_LIMIT_RETRY: &str =
     "[Output limit] The previous response was cut short. Continue the task. \
      Keep the next step concise and split large tool arguments across calls.";
 
+/// Maximum automatic retries when a provider stream drops mid-response with a
+/// retryable transport/server error.
+const MAX_STREAM_RETRIES: u32 = 2;
+
 /// How a turn came to its end.
 enum End {
     Finished(StopReason),
@@ -47,6 +51,8 @@ enum End {
     Failed(ProviderError),
     /// The ceiling on steps in the settings.
     OutOfSteps(u32),
+    /// A configured USD or token budget cap was reached.
+    BudgetExceeded(String),
     /// The model answered with no text and no call: reasoning alone, or nothing.
     Silent(StopReason),
 }
@@ -232,6 +238,7 @@ impl Worker {
             }),
             End::Failed(err) => self.fail_turn(turn_id, err),
             End::OutOfSteps(max_steps) => self.stop_at_ceiling(turn_id, max_steps),
+            End::BudgetExceeded(reason) => self.stop_at_budget(turn_id, reason),
             End::Silent(stop_reason) => self.stop_silent(turn_id, stop_reason),
         }
     }
@@ -285,10 +292,12 @@ impl Worker {
         self.shared.mcp.settled(cancel).await;
         self.take_mcp();
 
+        self.shared.budget.reset_turn();
         // Set once a request refused as too long has been compacted and sent
         // again, until one gets through.
         let mut rescued = false;
         let mut retried_output_limit = false;
+        let mut stream_retries = 0u32;
         let mut retry_note = None;
         // Answers received in this turn, against the ceiling in the settings.
         // A request that was refused and sent again is one answer, not two.
@@ -306,6 +315,9 @@ impl Worker {
             if steps >= max_steps {
                 return End::OutOfSteps(max_steps);
             }
+            if let Some(reason) = self.shared.budget.exceeded(self.model_is_free()) {
+                return End::BudgetExceeded(reason);
+            }
 
             // Before every request, not only before the human's message: a
             // turn of many calls fills the window between its steps (§6.1.1).
@@ -318,7 +330,11 @@ impl Worker {
                 // The provider measured what the estimate did not. Compacted
                 // and sent again, once: refused again, what is left does not
                 // fit either, and the provider's words are the answer.
-                Err(err) if err.is_context_overflow() && !rescued => {
+                Err(err)
+                    if err.is_context_overflow()
+                        && !rescued
+                        && self.shared.state.lock().unwrap().auto_compact =>
+                {
                     rescued = true;
                     if compact::plan(&self.history).is_some()
                         && self.compact(cancel, Some(turn_id)).await
@@ -334,10 +350,14 @@ impl Worker {
 
             let mut acc = Accumulator::new(turn_id.clone());
             let caller = self.caller();
+            let mut stream_err = None;
             loop {
                 tokio::select! {
                     biased;
-                    _ = cancel.cancelled() => return End::Cancelled,
+                    _ = cancel.cancelled() => {
+                        self.record_partial_usage(acc);
+                        return End::Cancelled;
+                    }
                     item = stream.next() => match item {
                         None => break,
                         Some(Ok(event)) => {
@@ -348,10 +368,40 @@ impl Worker {
                             // human sees which model answered before what it said.
                             self.show_route(acc.route(), &mut shown_route);
                         }
-                        Some(Err(err)) => return End::Failed(err),
+                        Some(Err(err)) => {
+                            stream_err = Some(err);
+                            break;
+                        }
                     },
                 }
             }
+            if let Some(err) = stream_err {
+                // Record any tokens/cost already billed before the drop so the
+                // meter and budget caps stay truthful.
+                self.record_partial_usage(acc);
+                if let Some(reason) = self.shared.budget.exceeded(self.model_is_free()) {
+                    return End::BudgetExceeded(reason);
+                }
+                if err.is_retryable()
+                    && stream_retries < MAX_STREAM_RETRIES
+                    && !cancel.is_cancelled()
+                {
+                    stream_retries += 1;
+                    let delay = super::retry::stream_backoff(stream_retries, &err);
+                    self.emit(AgentEvent::RetryScheduled {
+                        attempt: stream_retries,
+                        of: MAX_STREAM_RETRIES,
+                        delay_ms: delay.as_millis() as u32,
+                        reason: err.to_string(),
+                    });
+                    tokio::select! {
+                        _ = tokio::time::sleep(delay) => continue,
+                        _ = cancel.cancelled() => return End::Cancelled,
+                    }
+                }
+                return End::Failed(err);
+            }
+            stream_retries = 0;
 
             let done = acc.finish();
             steps += 1;
@@ -359,9 +409,11 @@ impl Worker {
             let pricing = self.pricing_of(done.routed.as_ref());
             self.usage.record(done.usage, pricing);
             self.usage.reconcile_cost(done.usage, pricing, done.cost);
+            self.shared.budget.record(done.usage, pricing, done.cost);
             for &(counts, price, cost) in &done.aside_usage {
                 self.usage.record_aside(counts, price);
                 self.usage.reconcile_cost(counts, price, cost);
+                self.shared.budget.record(counts, price, cost);
             }
 
             let spoke = done
@@ -846,6 +898,53 @@ impl Worker {
             code: "empty_answer".to_string(),
             message: format!("The model {why}. Say \"continue\" to ask again."),
             retryable: true,
+        });
+        self.emit(AgentEvent::TurnFinished {
+            turn_id,
+            stop_reason: StopReason::Failed,
+            at: TsMillis::now(),
+        });
+    }
+
+    fn model_is_free(&self) -> bool {
+        super::budget::is_free(self.pricing_of(None))
+    }
+
+    /// Records any partial usage/cost accumulated before a stream error or
+    /// cancellation so the usage meter and budget caps never lose billed tokens.
+    fn record_partial_usage(&mut self, acc: Accumulator) {
+        let partial = acc.finish();
+        let has_usage = partial.usage.input > 0
+            || partial.usage.output > 0
+            || partial.usage.cache_read > 0
+            || partial.usage.cache_write > 0
+            || partial.cost.is_some();
+        if !has_usage && partial.aside_usage.is_empty() {
+            return;
+        }
+        if has_usage {
+            let pricing = self.pricing_of(partial.routed.as_ref());
+            self.usage.record(partial.usage, pricing);
+            self.usage
+                .reconcile_cost(partial.usage, pricing, partial.cost);
+            self.shared
+                .budget
+                .record(partial.usage, pricing, partial.cost);
+        }
+        for &(counts, price, cost) in &partial.aside_usage {
+            self.usage.record_aside(counts, price);
+            self.usage.reconcile_cost(counts, price, cost);
+            self.shared.budget.record(counts, price, cost);
+        }
+        let usage = self.usage_snapshot();
+        self.emit(AgentEvent::UsageUpdated { usage });
+    }
+
+    fn stop_at_budget(&self, turn_id: TurnId, message: String) {
+        self.emit(AgentEvent::Error {
+            code: "budget_exceeded".to_string(),
+            message,
+            retryable: false,
         });
         self.emit(AgentEvent::TurnFinished {
             turn_id,

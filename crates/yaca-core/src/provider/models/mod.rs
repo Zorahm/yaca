@@ -231,7 +231,13 @@ pub async fn residency(
     match spec.protocol {
         Protocol::Anthropic => Ok(HashMap::new()),
         Protocol::OpenAi if deepseek::catalog_url(spec).is_some() => Ok(HashMap::new()),
-        Protocol::OpenAi => openai::residency(&reqwest::Client::new(), spec, key).await,
+        Protocol::OpenAi => {
+            let client = reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(30))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new());
+            openai::residency(&client, spec, key).await
+        }
     }
 }
 

@@ -169,7 +169,7 @@ async fn chat_workspace_survives_resume_and_is_removed_on_delete() {
 }
 
 #[tokio::test]
-async fn chat_copies_external_file_before_reading_it() {
+async fn chat_refuses_external_file_without_copying_it() {
     let project = TempDir::new();
     let journals = TempDir::new();
     let external = TempDir::new();
@@ -189,14 +189,10 @@ async fn chat_copies_external_file_before_reading_it() {
     let mut rx = handle.subscribe();
     ask(&handle, "Read the file").await;
     let events = collect(&mut rx).await;
-    assert!(events.iter().any(|event| matches!(event, AgentEvent::ToolCallProgress { chunk, .. } if chunk.contains("original content"))));
+    assert!(!events.iter().any(|event| matches!(event, AgentEvent::ToolCallProgress { chunk, .. } if chunk.contains("original content"))));
     let workspace = SessionStore::open(journals.path(), project.path()).chat_workspace(handle.id());
-    assert_eq!(
-        std::fs::read_to_string(workspace.join("attachments/outside.txt")).unwrap(),
-        "original content"
-    );
+    assert!(!workspace.join("attachments/outside.txt").exists());
     assert_eq!(std::fs::read_to_string(file).unwrap(), "original content");
-    assert!(format!("{:?}", provider.seen.lock().unwrap().last()).contains("outside the chat"));
 }
 
 #[tokio::test]

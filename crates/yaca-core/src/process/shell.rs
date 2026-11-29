@@ -154,10 +154,23 @@ pub struct Spawned {
     /// stdout and stderr merged, the way a terminal shows them. Closes when
     /// both pipes reach EOF, which is the signal that the output is complete.
     pub output: mpsc::Receiver<Vec<u8>>,
+    /// Windows Job Object guarding this process tree; closing on drop kills
+    /// any remaining descendants immediately (no-op on non-Windows).
+    pub job: Option<super::job::JobGuard>,
 }
 
 pub fn spawn(shell: Shell, command: &str, cwd: &Path) -> std::io::Result<Spawned> {
-    spawn_with(shell, command, cwd, &[], None)
+    spawn_with_sandbox(shell, command, cwd, &[], None, &super::sandbox::Sandbox::disabled())
+}
+
+/// [`spawn`] with optional OS sandboxing for workspace commands.
+pub fn spawn_sandboxed(
+    shell: Shell,
+    command: &str,
+    cwd: &Path,
+    sandbox: &super::sandbox::Sandbox,
+) -> std::io::Result<Spawned> {
+    spawn_with_sandbox(shell, command, cwd, &[], None, sandbox)
 }
 
 /// [`spawn`] with what a hook needs on top: extra environment variables, and
@@ -173,7 +186,26 @@ pub fn spawn_with(
     env: &[(&str, &str)],
     stdin: Option<Vec<u8>>,
 ) -> std::io::Result<Spawned> {
-    let mut cmd = tokio::process::Command::from(shell_command(shell, command)?);
+    spawn_with_sandbox(
+        shell,
+        command,
+        cwd,
+        env,
+        stdin,
+        &super::sandbox::Sandbox::disabled(),
+    )
+}
+
+fn spawn_with_sandbox(
+    shell: Shell,
+    command: &str,
+    cwd: &Path,
+    env: &[(&str, &str)],
+    stdin: Option<Vec<u8>>,
+    sandbox: &super::sandbox::Sandbox,
+) -> std::io::Result<Spawned> {
+    let raw_cmd = build_command(shell, command, cwd, sandbox)?;
+    let mut cmd = tokio::process::Command::from(raw_cmd);
     cmd.current_dir(cwd)
         // No terminal is attached. Anything that stops to ask a question would
         // otherwise wait for an answer that cannot arrive.
@@ -190,6 +222,11 @@ pub fn spawn_with(
 
     let mut child = cmd.spawn()?;
     let pid = child.id();
+
+    #[cfg(windows)]
+    let job = pid.and_then(|id| super::job::JobGuard::attach(id, sandbox.enabled));
+    #[cfg(not(windows))]
+    let job = None;
 
     if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
         // Written from a task of its own: a command that answers before it has
@@ -210,7 +247,32 @@ pub fn spawn_with(
         tokio::spawn(pump(err, tx));
     }
 
-    Ok(Spawned { child, pid, output })
+    Ok(Spawned {
+        child,
+        pid,
+        output,
+        job,
+    })
+}
+
+fn build_command(
+    shell: Shell,
+    command: &str,
+    cwd: &Path,
+    sandbox: &super::sandbox::Sandbox,
+) -> std::io::Result<std::process::Command> {
+    #[cfg(target_os = "linux")]
+    if sandbox.enabled {
+        return super::sandbox::linux_bwrap_command(command, cwd, &sandbox.writable_roots);
+    }
+    #[cfg(target_os = "macos")]
+    if sandbox.enabled {
+        let _ = cwd;
+        return super::sandbox::macos_seatbelt_command(command, &sandbox.writable_roots);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let _ = (cwd, sandbox);
+    shell_command(shell, command)
 }
 
 /// What PowerShell is started with. Ours entirely — the command is not in

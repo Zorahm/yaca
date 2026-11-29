@@ -39,6 +39,18 @@ pub struct ChangeSet {
     files: Mutex<Vec<Tracked>>,
 }
 
+/// Planned disk update produced by [`ChangeSet::plan_revert_hunk`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HunkRevertPlan {
+    pub path: String,
+    pub abs: PathBuf,
+    /// Content expected on disk before reverting (for stale-write detection).
+    pub expected_after: Option<String>,
+    /// Content to write to disk after reverting (`None` means delete a newly
+    /// created file whose entire creation hunk was reverted).
+    pub new_after: Option<String>,
+}
+
 impl ChangeSet {
     pub fn new() -> Self {
         Self::default()
@@ -80,6 +92,37 @@ impl ChangeSet {
         let files = self.files.lock().unwrap();
         let t = files.iter().find(|t| t.path == path && t.changed())?;
         Some(view::view(text(&t.baseline), text(&t.after), Some(fact(t))))
+    }
+
+    /// Computes what reverting hunk `hunk_index` (0-based) in `path` should
+    /// write to disk without mutating the set yet.
+    pub fn plan_revert_hunk(&self, path: &str, hunk_index: usize) -> Result<HunkRevertPlan, String> {
+        let files = self.files.lock().unwrap();
+        let Some(t) = files.iter().find(|t| t.path == path && t.changed()) else {
+            return Err(format!("no session changes tracked for {path}"));
+        };
+        let reverted = view::revert_hunk(text(&t.baseline), text(&t.after), hunk_index)
+            .ok_or_else(|| format!("hunk {hunk_index} no longer exists in {path}"))?;
+        let new_after = if t.baseline.is_none() && reverted.is_empty() {
+            None
+        } else {
+            Some(reverted)
+        };
+        Ok(HunkRevertPlan {
+            path: t.path.clone(),
+            abs: t.abs.clone(),
+            expected_after: t.after.clone(),
+            new_after,
+        })
+    }
+
+    /// Updates `after` for `abs` after a hunk revert has been written to disk.
+    pub fn apply_reverted(&self, abs: &std::path::Path, new_after: Option<String>) {
+        let mut files = self.files.lock().unwrap();
+        if let Some(t) = files.iter_mut().find(|t| t.abs == abs) {
+            t.after = new_after;
+        }
+        files.retain(|t| t.changed());
     }
 }
 

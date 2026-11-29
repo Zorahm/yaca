@@ -206,6 +206,12 @@ impl Subagents {
             let state = shared.state.lock().unwrap().clone();
             let model = me.model();
             let intent = state.mode.intent();
+            if let Some(reason) = shared
+                .budget
+                .exceeded(super::budget::is_free(model.effective_pricing()))
+            {
+                return Err(ToolError::failed(reason));
+            }
             // The reasoning so far was produced under the other mode's prompt
             // and tools, and a model that binds it to that prefix rejects the
             // history once the prefix moves (`binding`). The profile moves the
@@ -215,6 +221,8 @@ impl Subagents {
             }
             bound_to = Some((intent, state.profile));
 
+            let mut messages = shared.shown_to(&model, &history);
+            crate::message::merge_adjacent_roles(&mut messages);
             let request = ProviderRequest {
                 model: model.id.clone(),
                 system: prompt::with_mcp(
@@ -235,7 +243,7 @@ impl Subagents {
                     ),
                     me.mcp_notes.as_deref(),
                 ),
-                messages: shared.shown_to(&model, &history),
+                messages,
                 tools: me.registry.schemas(intent, state.profile),
                 max_tokens: model.max_output.min(MAX_OUTPUT_TOKENS),
                 effort: model.request_effort(state.effort),
@@ -244,13 +252,12 @@ impl Subagents {
             let done = self.complete(&me, request, cancel).await?;
             // The subagent runs on the session's model, which may be a router:
             // the request is paid for by the model the router chose.
-            shared.ledger.add(
-                done.usage,
-                shared.pricing_of(done.routed.as_ref(), model.effective_pricing()),
-                done.cost,
-            );
+            let price = shared.pricing_of(done.routed.as_ref(), model.effective_pricing());
+            shared.ledger.add(done.usage, price, done.cost);
+            shared.budget.record(done.usage, price, done.cost);
             for &(counts, price, cost) in &done.aside_usage {
                 shared.ledger.add(counts, price, cost);
+                shared.budget.record(counts, price, cost);
                 spent.add(counts);
             }
             spent.add(done.usage);

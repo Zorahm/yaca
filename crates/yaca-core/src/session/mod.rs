@@ -19,6 +19,7 @@ pub mod accumulator;
 mod asking;
 mod background;
 pub mod binding;
+mod budget;
 mod calls;
 mod changeset;
 mod chat_files;
@@ -169,6 +170,20 @@ pub struct SessionConfig {
     /// from the project's `.mcp.json` are kept between sessions. `None`: an
     /// approval lasts for the session it was given in.
     pub mcp_approvals: Option<PathBuf>,
+    /// The configuration directory where fingerprint approvals for executable
+    /// `.yaca/settings.json` sections (`hooks`, `verify`, `permissions.rules`,
+    /// `mcpServers`) are stored. `None` (default, used in unit tests) skips
+    /// the approval gate; desktop and CLI always populate it.
+    pub project_approvals: Option<PathBuf>,
+    /// Whether automatic context compaction runs when the window nears full.
+    /// Defaults to `true`; manual `Command::Compact` always works.
+    pub auto_compact: bool,
+    /// Whether OS-level process sandboxing is enabled for shell commands
+    /// (`bwrap` on Linux, `sandbox-exec` on macOS, strict Job Object UI
+    /// restrictions on Windows).
+    pub sandbox: bool,
+    /// Optional hard spending/token caps overlaid on top of `.yaca/settings.json`.
+    pub budget: Option<crate::settings::BudgetSettings>,
     /// The human's own language servers (`lsp::config`), on top of the
     /// built-in ones found on `PATH`. Application-level like `mcp_servers`:
     /// a project does not get to declare a program to be run.
@@ -227,6 +242,10 @@ impl SessionConfig {
             additional_roots: Vec::new(),
             mcp_servers: BTreeMap::new(),
             mcp_approvals: None,
+            project_approvals: None,
+            auto_compact: true,
+            sandbox: false,
+            budget: None,
             lsp_servers: BTreeMap::new(),
             lsp_autodetect: false,
             lsp_registry: None,
@@ -478,6 +497,15 @@ struct Shared {
     /// `.yaca/settings.json` as it was when the session opened. Read for what
     /// the core decides on its own — which model summarizes history (§5.11).
     settings: Settings,
+    /// Whether the executable/privileged parts of `.yaca/settings.json`
+    /// (`hooks`, `verify`, `permissions.rules`, `mcpServers`) are approved.
+    settings_trusted: std::sync::atomic::AtomicBool,
+    /// Config directory where project settings approvals are persisted.
+    project_approvals: Option<PathBuf>,
+    /// Hard USD and token spending limits shared across main turn and subagents.
+    budget: budget::BudgetTracker,
+    /// Whether OS-level sandboxing is active for shell commands.
+    sandbox: bool,
     /// What subagents spent and the worker has not counted yet.
     ledger: Arc<Ledger>,
     /// Subagents the running turn sent in the background (`background`).
@@ -614,6 +642,63 @@ impl Shared {
             bypass: state.bypass,
         }
     }
+
+    /// Project hooks when `.yaca/settings.json` is trusted, or an empty set
+    /// while awaiting approval.
+    pub(super) fn active_hooks(&self) -> &crate::settings::HooksSettings {
+        static EMPTY: crate::settings::HooksSettings = crate::settings::HooksSettings {
+            pre_tool_use: Vec::new(),
+            post_tool_use: Vec::new(),
+            session_start: Vec::new(),
+            user_prompt_submit: Vec::new(),
+            stop: Vec::new(),
+            subagent_stop: Vec::new(),
+            pre_compact: Vec::new(),
+            session_end: Vec::new(),
+            notification: Vec::new(),
+        };
+        if self
+            .settings_trusted
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.settings.hooks()
+        } else {
+            &EMPTY
+        }
+    }
+
+    /// Project post-edit `verify` command when `.yaca/settings.json` is trusted.
+    pub(super) fn active_verify(&self) -> Option<&crate::settings::VerifySettings> {
+        if self
+            .settings_trusted
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.settings.verify.as_ref()
+        } else {
+            None
+        }
+    }
+
+    /// Approves the pending `.yaca/settings.json` fingerprint, persists it to
+    /// `<config_dir>/project-approved.json`, activates standing allow rules and
+    /// project MCP servers, and clears the pending notice on `SessionState`.
+    fn approve_project_settings(&self) {
+        let was_trusted = self
+            .settings_trusted
+            .swap(true, std::sync::atomic::Ordering::AcqRel);
+        if let Some(dir) = &self.project_approvals {
+            crate::project_trust::ProjectApprovals::new(Some(dir), self.ws.home())
+                .record(&self.settings);
+        }
+        if !was_trusted {
+            for rule in &self.settings.permissions.rules {
+                self.broker.grant(rule.clone());
+            }
+            self.mcp.approve_project_servers();
+        }
+        self.state.lock().unwrap().project_trust_pending = None;
+        self.emit_state();
+    }
 }
 
 /// A resumed session comes back with the folders it was started with, and no
@@ -739,12 +824,29 @@ pub fn spawn(
 
     // Cost and tokens carry over, or a resumed session would report a day of
     // work as free (§7.1).
-    let usage = recorder
+    let (usage, resumed_usd, resumed_tokens) = recorder
         .as_ref()
         .map(|r| r.meta())
         .filter(|_| config.resume.is_some())
-        .map(|m| UsageMeter::resumed(m.tokens, m.cost_usd))
-        .unwrap_or_default();
+        .map(|m| {
+            let total = u64::from(m.tokens.input)
+                + u64::from(m.tokens.output)
+                + u64::from(m.tokens.cache_read)
+                + u64::from(m.tokens.cache_write);
+            (UsageMeter::resumed(m.tokens, m.cost_usd), m.cost_usd, total)
+        })
+        .unwrap_or_else(|| (UsageMeter::default(), 0.0, 0));
+
+    let settings_trusted = match config.project_approvals.as_deref() {
+        Some(dir) => crate::project_trust::ProjectApprovals::new(Some(dir), ws.home())
+            .is_approved(&settings),
+        None => true,
+    };
+    let project_trust_pending = (!settings_trusted)
+        .then(|| crate::project_trust::ProjectTrustSummary::of(&settings))
+        .flatten();
+
+    let effective_budget = merge_budget(settings.budget.as_ref(), config.budget.as_ref());
 
     let events = EventSink::new(event_tx.clone());
     // The project's folder, not the worktree: `.mcp.json` is the project's,
@@ -770,6 +872,7 @@ pub fn spawn(
             roots,
             events.clone(),
             config.mcp_approvals.as_deref(),
+            settings_trusted,
             config.mcp_tokens.clone(),
         )
     };
@@ -790,12 +893,13 @@ pub fn spawn(
         )
     };
     let broker = Broker::new(ws.root());
-    // Standing rules from the project (§5.7, §10). Neither "Always allow" nor
-    // "Always deny" writes here — a rule granted in a hurry does not outlive
-    // the hurry — so whatever is in the file was put there on purpose, through
-    // the settings window.
-    for rule in &settings.permissions.rules {
-        broker.grant(rule.clone());
+    // Standing allow rules from `.yaca/settings.json` only take effect once the
+    // project's settings fingerprint has been approved; denies always restrict
+    // and apply immediately.
+    if settings_trusted {
+        for rule in &settings.permissions.rules {
+            broker.grant(rule.clone());
+        }
     }
     for deny in &settings.permissions.denies {
         broker.refuse(deny.scope.clone(), deny.reason.clone());
@@ -865,6 +969,10 @@ pub fn spawn(
         isolation: isolation.clone(),
         recorder,
         settings,
+        settings_trusted: std::sync::atomic::AtomicBool::new(settings_trusted),
+        project_approvals: config.project_approvals.clone(),
+        budget: budget::BudgetTracker::new(effective_budget, resumed_usd, resumed_tokens),
+        sandbox: config.sandbox,
         ledger: Arc::default(),
         background: Default::default(),
         lane: tokio::sync::Mutex::new(()),
@@ -887,6 +995,8 @@ pub fn spawn(
             busy: false,
             bypass: false,
             isolation,
+            project_trust_pending,
+            auto_compact: config.auto_compact,
         }),
         cancel: Mutex::new(CancellationToken::new()),
         events,
@@ -1089,7 +1199,32 @@ async fn dispatch(mut rx: mpsc::Receiver<Command>, work: mpsc::Sender<Job>, shar
                 let processes = shared.processes.clone();
                 tokio::task::spawn_blocking(move || processes.stop(id));
             }
+            Command::ApproveProjectSettings => shared.approve_project_settings(),
+            Command::SetAutoCompact { on } => {
+                shared.state.lock().unwrap().auto_compact = on;
+                shared.emit_state();
+            }
+            Command::RevertHunk { path, hunk_index } => {
+                let shared = shared.clone();
+                tokio::spawn(async move { changeset::revert_hunk(&shared, path, hunk_index).await });
+            }
         }
+    }
+}
+
+fn merge_budget(
+    project: Option<&crate::settings::BudgetSettings>,
+    override_cfg: Option<&crate::settings::BudgetSettings>,
+) -> crate::settings::BudgetSettings {
+    let base = project.cloned().unwrap_or_default();
+    let Some(over) = override_cfg else {
+        return base;
+    };
+    crate::settings::BudgetSettings {
+        max_turn_usd: over.max_turn_usd.or(base.max_turn_usd),
+        max_session_usd: over.max_session_usd.or(base.max_session_usd),
+        max_turn_tokens: over.max_turn_tokens.or(base.max_turn_tokens),
+        max_session_tokens: over.max_session_tokens.or(base.max_session_tokens),
     }
 }
 

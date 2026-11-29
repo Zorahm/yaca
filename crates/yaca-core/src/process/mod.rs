@@ -6,8 +6,10 @@
 //! still running — so the panel is a function of what the core sends, the way
 //! the change bar is.
 
+pub mod job;
 pub mod kill;
 pub mod output;
+pub mod sandbox;
 pub mod shell;
 
 use std::collections::BTreeMap;

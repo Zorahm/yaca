@@ -97,6 +97,7 @@ pub async fn run(
         mut child,
         pid,
         mut output,
+        job: _job,
     } = spawned;
 
     let limit = settings.timeout();

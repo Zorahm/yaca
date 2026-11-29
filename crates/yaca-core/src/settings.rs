@@ -78,6 +78,52 @@ pub struct Settings {
     /// broken hook: the server is listed as failed with the reason, and the
     /// session works without its tools.
     pub mcp_servers: BTreeMap<String, McpServerSettings>,
+    /// Optional hard spending and token caps enforced per turn and per session.
+    #[ts(optional)]
+    pub budget: Option<BudgetSettings>,
+}
+
+/// Hard spending and token limits in `.yaca/settings.json`.
+///
+/// Any populated cap stops further model requests (including subagents) once
+/// reached, emitting `AgentEvent::Error` with code `budget_exceeded`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BudgetSettings {
+    /// Maximum USD spent within a single turn (`0.0` blocks paid requests).
+    pub max_turn_usd: Option<f64>,
+    /// Maximum cumulative USD spent across the session.
+    pub max_session_usd: Option<f64>,
+    /// Maximum total tokens (input + output) within a single turn.
+    #[ts(type = "number | null")]
+    pub max_turn_tokens: Option<u64>,
+    /// Maximum cumulative total tokens across the session.
+    #[ts(type = "number | null")]
+    pub max_session_tokens: Option<u64>,
+}
+
+impl BudgetSettings {
+    pub fn is_empty(&self) -> bool {
+        self.max_turn_usd.is_none()
+            && self.max_session_usd.is_none()
+            && self.max_turn_tokens.is_none()
+            && self.max_session_tokens.is_none()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, value) in [
+            ("budget.maxTurnUsd", self.max_turn_usd),
+            ("budget.maxSessionUsd", self.max_session_usd),
+        ] {
+            if let Some(v) = value {
+                if !v.is_finite() || v < 0.0 {
+                    return Err(format!("{name} must be a non-negative finite number, got {v}"));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// `"hooks": { "preToolUse": [...], "postToolUse": [...], "stop": [...] }` in
@@ -416,6 +462,11 @@ impl Settings {
         }
         if let Some(hooks) = &settings.hooks {
             hooks
+                .validate()
+                .map_err(|why| CoreError::Config(format!("{}: {why}", path.display())))?;
+        }
+        if let Some(budget) = &settings.budget {
+            budget
                 .validate()
                 .map_err(|why| CoreError::Config(format!("{}: {why}", path.display())))?;
         }

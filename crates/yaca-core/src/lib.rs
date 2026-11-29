@@ -46,6 +46,7 @@ pub mod plugin;
 pub mod process;
 pub mod profile;
 pub mod project;
+pub mod project_trust;
 pub mod provider;
 pub mod question;
 pub mod reasoning;
@@ -83,6 +84,7 @@ pub use permission::{PermissionAnswer, PermissionKind, PermissionRequest, ScopeK
 pub use process::shell::ShellChoice;
 pub use process::{ProcessId, ProcessState, ProcessSummary};
 pub use profile::Profile;
+pub use project_trust::ProjectTrustSummary;
 pub use provider::registry::{Protocol, ProviderSpec, Providers};
 pub use session::{spawn, Attach, Replay, SessionConfig, SessionHandle};
 pub use settings::Settings;

@@ -549,6 +549,7 @@ fn is_internal_note(text: &str) -> bool {
     text.starts_with("[Output limit]")
         || text.starts_with("[background commands ended]")
         || text.starts_with("[background subagent ")
+        || text.starts_with("[hook] ")
 }
 
 fn hash_text(text: &str) -> u64 {
@@ -559,3 +560,18 @@ fn hash_text(text: &str) -> u64 {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod internal_note_tests {
+    use super::*;
+
+    #[test]
+    fn hook_prefix_counts_as_internal_note() {
+        assert!(is_internal_note("[hook] The project's Stop hook failed"));
+        assert_eq!(
+            user_text(&Message::user_text("[hook] The project's Stop hook failed")),
+            None
+        );
+        assert!(!is_internal_note("please run the hook"));
+    }
+}

@@ -139,6 +139,8 @@ pub struct ToolCtx {
     pub vision: bool,
     /// The shell commands run through, as the session settled it.
     pub shell: Shell,
+    /// Whether OS-level process sandboxing is enabled for shell commands.
+    pub sandbox: bool,
     /// The session's language servers. `None` only where there is no session
     /// behind the call, which is unit tests.
     pub lsp: Option<Lsp>,
@@ -165,6 +167,19 @@ pub struct ToolCtx {
 }
 
 impl ToolCtx {
+    pub(crate) fn sandbox_policy(&self) -> crate::process::sandbox::Sandbox {
+        if !self.sandbox {
+            return crate::process::sandbox::Sandbox::disabled();
+        }
+        let roots = self
+            .ws
+            .roots()
+            .into_iter()
+            .map(|p| p.to_path_buf())
+            .collect();
+        crate::process::sandbox::Sandbox::enabled(roots)
+    }
+
     pub(crate) fn check_cancelled(&self) -> Result<(), ToolError> {
         if self.cancel.is_cancelled() {
             Err(ToolError::Cancelled)
@@ -659,6 +674,7 @@ pub(crate) mod tests_support {
             questions: None,
             vision: true,
             shell: crate::process::shell::Shell::default(),
+            sandbox: false,
             respect_robots: true,
             web_fetch_model: None,
             aside_ledger: None,

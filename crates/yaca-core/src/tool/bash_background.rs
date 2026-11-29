@@ -14,6 +14,7 @@ use super::bash::{head, MODEL_OUTPUT_MAX_BYTES};
 use super::ToolCtx;
 use super::ToolOutput;
 use crate::error::ToolError;
+use crate::process::job::JobGuard;
 use crate::process::output::{clamp, Lines, Ring, Utf8Stream};
 use crate::process::{display_cwd_in, shell, ProcessId, WeakProcesses};
 
@@ -38,11 +39,13 @@ pub(super) struct Waited<'a> {
 /// to the model now; what it prints from here goes to its buffer and to a
 /// file, and the model is told when it ends and where the file is
 /// (`Worker::process_note`).
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn to_background(
     ctx: &ToolCtx,
     waited: Waited<'_>,
     child: Child,
     output: mpsc::Receiver<Vec<u8>>,
+    job: Option<JobGuard>,
     ring: Ring,
     bytes: Utf8Stream,
     lines: Lines,
@@ -66,6 +69,7 @@ pub(super) async fn to_background(
         id,
         child,
         output,
+        job,
         bytes,
         lines,
         file,
@@ -172,14 +176,19 @@ pub(super) fn background(
     command: &str,
     cwd: &Path,
 ) -> Result<ToolOutput, ToolError> {
-    let spawned = shell::spawn(ctx.shell, command, cwd)
+    let spawned = shell::spawn_sandboxed(ctx.shell, command, cwd, &ctx.sandbox_policy())
         .map_err(|e| ToolError::failed(format!("failed to start «{}»: {e}", head(command))))?;
-    let shell::Spawned { child, pid, output } = spawned;
+    let shell::Spawned {
+        child,
+        pid,
+        output,
+        job,
+    } = spawned;
 
     let id = ctx
         .processes
         .register(command.to_string(), display_cwd_in(&ctx.ws, cwd), pid);
-    tokio::spawn(collect(ctx.processes.downgrade(), id, child, output));
+    tokio::spawn(collect(ctx.processes.downgrade(), id, child, output, job));
 
     Ok(ToolOutput::new(format!(
         "Running in background with id {id}. Read its output with BashOutput, \
@@ -201,12 +210,14 @@ pub(super) async fn collect(
     id: ProcessId,
     child: Child,
     output: mpsc::Receiver<Vec<u8>>,
+    job: Option<JobGuard>,
 ) {
     collect_from(
         processes,
         id,
         child,
         output,
+        job,
         Utf8Stream::default(),
         Lines::default(),
         None,
@@ -217,11 +228,13 @@ pub(super) async fn collect(
 /// [`collect`] for a command that already ran in the foreground: the half
 /// line it had printed when it moved is finished here rather than split, and
 /// `file` gets every line as well as the buffer.
+#[allow(clippy::too_many_arguments)]
 async fn collect_from(
     processes: WeakProcesses,
     id: ProcessId,
     mut child: Child,
     mut output: mpsc::Receiver<Vec<u8>>,
+    _job: Option<JobGuard>,
     mut bytes: Utf8Stream,
     mut lines: Lines,
     mut file: Option<OutputFile>,

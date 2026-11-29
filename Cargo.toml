@@ -70,7 +70,16 @@ uuid = { version = "1", features = ["v4"] }
 # Skill headers are YAML written for other clients: block scalars and nested
 # `metadata` are common, and a `key: value` reader loses both.
 yaml-rust2 = { version = "0.13", default-features = false }
-windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_System_SystemInformation"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
 
 [profile.dev]
 # The core rebuilds on every edit; dependencies almost never do.

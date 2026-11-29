@@ -161,7 +161,12 @@ impl Tool for BashRestart {
         }
 
         let head = summary.command.split_whitespace().next().unwrap_or("");
-        let shell::Spawned { child, pid, output } = shell::spawn(ctx.shell, &summary.command, &dir)
+        let shell::Spawned {
+            child,
+            pid,
+            output,
+            job,
+        } = shell::spawn_sandboxed(ctx.shell, &summary.command, &dir, &ctx.sandbox_policy())
             .map_err(|e| ToolError::failed(format!("failed to start \"{head}\": {e}")))?;
 
         if !ctx.processes.restart(id, pid) {
@@ -174,7 +179,7 @@ impl Tool for BashRestart {
                 "command {id} has already been restarted"
             )));
         }
-        tokio::spawn(collect(ctx.processes.downgrade(), id, child, output));
+        tokio::spawn(collect(ctx.processes.downgrade(), id, child, output, job));
 
         Ok(ToolOutput::new(format!(
             "Command {id} restarted. Read its output with BashOutput.\n"

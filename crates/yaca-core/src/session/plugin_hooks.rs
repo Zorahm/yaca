@@ -93,7 +93,7 @@ impl Shared {
         payload: serde_json::Value,
         cancel: &CancellationToken,
     ) -> Option<Vec<EventSaid>> {
-        let Some((name, list)) = project_list(self.settings.hooks(), event) else {
+        let Some((name, list)) = project_list(self.active_hooks(), event) else {
             return Some(Vec::new());
         };
         if list.is_empty() {
@@ -137,7 +137,7 @@ impl Shared {
     /// `Notification`: the session is waiting for the human. Runs beside
     /// whatever waits, never in its way.
     pub(super) fn notify(self: &Arc<Self>, kind: &'static str, message: String) {
-        let has_project = !self.settings.hooks().notification.is_empty();
+        let has_project = !self.active_hooks().notification.is_empty();
         if !has_project && !self.plugins.hooks.has(HookEvent::Notification) {
             return;
         }

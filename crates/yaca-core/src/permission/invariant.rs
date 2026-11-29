@@ -125,25 +125,60 @@ fn git_subcommand(args: &[Word]) -> Option<Invariant> {
 /// layout a person made, and the check then falls back to the spelling.
 const MAX_LINKS: u32 = 8;
 
-/// The invariant a write to `path` runs into, if it is git's own configuration
-/// (`Invariant::GitConfig`). `root` is the project root and `path` an absolute
-/// path inside it, as `Workspace::resolve_new` gives.
+/// The invariant a write to `path` runs into: git's own configuration
+/// (`Invariant::GitConfig`), project agent/MCP configuration
+/// (`Invariant::ProjectConfig`), or a secret/credential file
+/// (`Invariant::SecretFile`). `root` is the project root and `path` an
+/// absolute path inside it, as `Workspace::resolve_new` gives.
 ///
 /// Two spellings are checked, because the write follows links: the path as
 /// the model named it, and the place it really lands. A link inside the
-/// project that points into `.git` is a write to `.git` under another name.
+/// project that points into `.git` or `.yaca/settings.json` is caught under
+/// its alias.
 ///
-/// Case and trailing dots or spaces are folded the way NTFS folds them: on
-/// Windows `.GIT\config` and `.git.\config` are the repository's own
-/// configuration, and git reads them as such.
+/// Case and trailing dots or spaces are folded the way NTFS folds them.
 pub fn of_path(root: &Path, path: &Path) -> Option<Invariant> {
+    let real = real_path(path, MAX_LINKS);
     let lexical = components_below(root, path);
-    let real = components_below(root, &real_path(path, MAX_LINKS));
-    [lexical, real]
-        .into_iter()
-        .flatten()
-        .any(|parts| is_git_config(&parts))
-        .then_some(Invariant::GitConfig)
+    let resolved = components_below(root, &real);
+    let both = [&lexical, &resolved];
+
+    if both
+        .iter()
+        .filter_map(|p| p.as_deref())
+        .any(is_git_config)
+    {
+        return Some(Invariant::GitConfig);
+    }
+    if both
+        .iter()
+        .filter_map(|p| p.as_deref())
+        .any(is_project_config)
+    {
+        return Some(Invariant::ProjectConfig);
+    }
+    if super::secrets::check_path_components(path) || super::secrets::check_path_components(&real) {
+        return Some(Invariant::SecretFile);
+    }
+    None
+}
+
+/// Project configuration that can execute commands or elevate permissions:
+/// `.mcp.json`, `.yaca/settings.json`, or files under `.yaca/hooks/`,
+/// `.yaca/commands/`, `.yaca/agents/`, `.yaca/skills/`.
+fn is_project_config(parts: &[String]) -> bool {
+    let folded: Vec<String> = parts.iter().map(|p| fold_name(p)).collect();
+    if folded.last().is_some_and(|last| last == ".mcp.json") {
+        return true;
+    }
+    if let Some(pos) = folded.iter().position(|p| p == ".yaca") {
+        match folded.get(pos + 1).map(String::as_str) {
+            Some("settings.json") => return true,
+            Some("hooks" | "commands" | "agents" | "skills") => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// A `.git` anywhere on the way (a repository, a worktree's pointer file), or
@@ -455,6 +490,29 @@ mod git_config_tests {
         make_file_link(&dir.path().join("src/lib.rs"), &dir.path().join("alias.rs"))
             .expect("the test host can make a file link");
         assert_eq!(config_of(&dir, "alias.rs"), None);
+    }
+
+    #[test]
+    fn project_config_and_secret_paths_are_invariants() {
+        let dir = TempDir::new();
+        for rel in [
+            ".yaca/settings.json",
+            ".mcp.json",
+            ".yaca/hooks/pre.sh",
+            ".yaca/commands/deploy.md",
+            ".yaca/agents/reviewer.md",
+            ".yaca/skills/custom/SKILL.md",
+        ] {
+            assert_eq!(config_of(&dir, rel), Some(Invariant::ProjectConfig), "{rel}");
+        }
+
+        for rel in [".env", ".env.local", "certs/server.key", "id_rsa"] {
+            assert_eq!(config_of(&dir, rel), Some(Invariant::SecretFile), "{rel}");
+        }
+
+        // Templates and memory notes remain ordinary files.
+        assert_eq!(config_of(&dir, ".env.example"), None);
+        assert_eq!(config_of(&dir, ".yaca/memory/arch.md"), None);
     }
 
     #[test]

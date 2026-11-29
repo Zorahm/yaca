@@ -72,6 +72,10 @@ impl Drop for Inner {
     }
 }
 
+/// How many times a previously connected MCP server is reconnected
+/// automatically with exponential backoff after an unexpected disconnect.
+const MAX_AUTO_RECONNECTS: u32 = 3;
+
 struct Server {
     spec: ServerSpec,
     status: McpStatus,
@@ -86,6 +90,11 @@ struct Server {
     login_url: Option<String>,
     /// A bearer token from an OAuth login was sent on the last connection.
     logged_in: bool,
+    /// Whether this server reached `Ready` at least once since the last
+    /// explicit reconnect, enabling automatic reconnect on unexpected drop.
+    was_ready: bool,
+    /// Consecutive automatic reconnect attempts since the last `Ready`.
+    reconnect_attempts: u32,
     /// Which connection attempt the state belongs to. A task from an earlier
     /// attempt finds a different number and leaves the state alone.
     attempt: u64,
@@ -102,6 +111,7 @@ impl Mcp {
             Vec::new(),
             events,
             None,
+            true,
             TokenStore::default(),
         )
     }
@@ -112,7 +122,9 @@ impl Mcp {
     /// `project` is whose `.mcp.json` approvals are for, and `root` where
     /// stdio servers start; the two differ when the session works in a
     /// worktree. `config_dir` is where approvals are kept between sessions;
-    /// without it they last for this session.
+    /// without it they last for this session. `project_trusted` indicates
+    /// whether `.yaca/settings.json` has been approved for this project.
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         specs: Vec<ServerSpec>,
         project: &Path,
@@ -120,13 +132,16 @@ impl Mcp {
         roots: Vec<PathBuf>,
         events: EventSink,
         config_dir: Option<&Path>,
+        project_trusted: bool,
         tokens: TokenStore,
     ) -> Mcp {
         let approvals = Approvals::new(config_dir, project);
         let servers = specs
             .into_iter()
             .map(|spec| {
-                let approved = spec.source != McpSource::ProjectFile || approvals.covers(&spec);
+                let needs_approval = spec.source == McpSource::ProjectFile
+                    || (spec.source == McpSource::Project && !project_trusted);
+                let approved = !needs_approval || approvals.covers(&spec);
                 let server = Server {
                     spec,
                     status: McpStatus::Disabled,
@@ -138,6 +153,8 @@ impl Mcp {
                     challenge: None,
                     login_url: None,
                     logged_in: false,
+                    was_ready: false,
+                    reconnect_attempts: 0,
                     attempt: 0,
                 };
                 (server.spec.name.clone(), server)
@@ -177,6 +194,11 @@ impl Mcp {
         events: EventSink,
     ) -> Result<Mcp, CoreError> {
         let settings = Settings::load(root)?;
+        let project_trusted = match config_dir {
+            Some(dir) => crate::project_trust::ProjectApprovals::new(Some(dir), root)
+                .is_approved(&settings),
+            None => true,
+        };
         let project_file = config::load_project_file(root)?;
         let mut specs = config::merge(global, &project_file, &settings.mcp_servers);
         specs.extend(crate::plugin::mcp_specs(plugins));
@@ -187,6 +209,7 @@ impl Mcp {
             vec![root.to_path_buf()],
             events,
             config_dir,
+            project_trusted,
             TokenStore::default(),
         ))
     }
@@ -300,6 +323,13 @@ impl Mcp {
     /// Drops the connection, if any, and connects again. Also the way to pick
     /// up a server that failed to start.
     pub fn reconnect(&self, name: &str) {
+        {
+            let mut servers = self.0.servers.lock().unwrap();
+            if let Some(server) = servers.get_mut(name) {
+                server.reconnect_attempts = 0;
+                server.was_ready = false;
+            }
+        }
         begin(&self.0, name);
         self.0.announce();
     }
@@ -386,7 +416,8 @@ impl Mcp {
         self.reconnect(name);
     }
 
-    /// The human's "yes" to a server from the project's `.mcp.json`.
+    /// The human's "yes" to a server from the project's `.mcp.json` or
+    /// `.yaca/settings.json`.
     pub fn approve(&self, name: &str) {
         {
             let mut servers = self.0.servers.lock().unwrap();
@@ -400,6 +431,27 @@ impl Mcp {
             self.0.approvals.record(&server.spec);
         }
         self.reconnect(name);
+    }
+
+    /// Approves and starts every server declared in `.yaca/settings.json` that
+    /// was waiting for project settings trust.
+    pub fn approve_project_servers(&self) {
+        let names: Vec<String> = {
+            let mut servers = self.0.servers.lock().unwrap();
+            let mut to_start = Vec::new();
+            for server in servers.values_mut() {
+                if server.spec.source == McpSource::Project
+                    && server.status == McpStatus::NeedsApproval
+                {
+                    server.approved = true;
+                    to_start.push(server.spec.name.clone());
+                }
+            }
+            to_start
+        };
+        for name in names {
+            self.reconnect(&name);
+        }
     }
 
     /// The live connection to a server, and how long one of its tool calls
@@ -790,13 +842,13 @@ async fn connect(weak: Weak<Inner>, spec: ServerSpec, attempt: u64, shutdown: Ca
             server.tools = tools;
             server.prompts = prompts;
             server.logged_in = logged_in;
+            server.was_ready = true;
+            server.reconnect_attempts = 0;
+            server.reason = None;
             server.status = McpStatus::Ready;
         }),
         Err(reason) => {
-            inner.update(&name, attempt, |server| {
-                server.status = McpStatus::Failed;
-                server.reason = Some(reason);
-            });
+            schedule_or_fail(&inner, &name, attempt, reason);
             false
         }
     };
@@ -883,17 +935,73 @@ async fn connect(weak: Weak<Inner>, spec: ServerSpec, attempt: u64, shutdown: Ca
                 return;
             }
             Some(Notice::Closed(reason)) => {
-                inner.update(&name, attempt, |server| {
-                    server.client = None;
-                    server.tools.clear();
-                    server.prompts.clear();
-                    server.status = McpStatus::Failed;
-                    server.reason = Some(reason);
-                });
+                schedule_or_fail(&inner, &name, attempt, reason);
                 return;
             }
             None => return,
         }
+    }
+}
+
+/// Handles an unexpected disconnect or failed auto-reconnect.
+///
+/// If the server had previously reached `Ready` and has remaining automatic
+/// reconnect budget, schedules a bounded exponential-backoff retry (1 s, 2 s,
+/// 4 s) without blocking the caller. Otherwise settles on `McpStatus::Failed`.
+fn schedule_or_fail(inner: &Arc<Inner>, name: &str, attempt: u64, reason: String) {
+    let retry_delay = {
+        let mut servers = inner.servers.lock().unwrap();
+        let Some(server) = servers.get_mut(name).filter(|s| s.attempt == attempt) else {
+            return;
+        };
+        server.client = None;
+        server.tools.clear();
+        server.prompts.clear();
+        if !inner.shutdown.is_cancelled()
+            && server.was_ready
+            && server.approved
+            && !server.spec.settings.disabled
+            && server.reconnect_attempts < MAX_AUTO_RECONNECTS
+        {
+            server.reconnect_attempts += 1;
+            let count = server.reconnect_attempts;
+            let delay = Duration::from_secs(1u64 << (count - 1));
+            server.status = McpStatus::Connecting;
+            server.reason = Some(format!(
+                "{reason} (reconnecting {count}/{MAX_AUTO_RECONNECTS})"
+            ));
+            Some(delay)
+        } else {
+            server.status = McpStatus::Failed;
+            server.reason = Some(reason);
+            None
+        }
+    };
+    inner.announce();
+
+    if let Some(delay) = retry_delay {
+        let weak = Arc::downgrade(inner);
+        let name = name.to_string();
+        let shutdown = inner.shutdown.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = shutdown.cancelled() => return,
+                _ = tokio::time::sleep(delay) => {}
+            }
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            let should_retry = {
+                let servers = inner.servers.lock().unwrap();
+                servers
+                    .get(&name)
+                    .is_some_and(|s| s.attempt == attempt && s.status == McpStatus::Connecting)
+            };
+            if should_retry {
+                begin(&inner, &name);
+                inner.announce();
+            }
+        });
     }
 }
 

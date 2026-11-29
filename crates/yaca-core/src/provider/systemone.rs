@@ -57,8 +57,12 @@ pub enum Outcome {
 impl SystemOne {
     /// The key is optional, as for the chat providers: a local server needs none.
     pub fn new(spec: ProviderSpec, key: Option<String>) -> Self {
+        let http = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         SystemOne {
-            http: reqwest::Client::new(),
+            http,
             spec,
             key,
             absent: AtomicBool::new(false),

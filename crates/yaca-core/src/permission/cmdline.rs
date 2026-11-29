@@ -61,6 +61,7 @@ pub(crate) fn parse(line: &str, dialect: Dialect) -> Line {
     let chars: Vec<char> = line.chars().collect();
     let mut p = Parser::default();
     let mut ctx = Ctx::Unquoted;
+    let mut comment_closed = true;
     let mut i = 0;
 
     while i < chars.len() {
@@ -69,7 +70,7 @@ pub(crate) fn parse(line: &str, dialect: Dialect) -> Line {
         i += 1;
 
         match (ctx, c) {
-            (Ctx::Single, '\'') => ctx = Ctx::Unquoted,
+            (Ctx::Single, c) if is_single_quote(c, dialect) => ctx = Ctx::Unquoted,
             (Ctx::Single, _) => p.push(c, false),
 
             // Backslash is an escape in POSIX only. Under PowerShell a Windows
@@ -104,15 +105,44 @@ pub(crate) fn parse(line: &str, dialect: Dialect) -> Line {
                 None => p.push(c, true),
             },
 
-            (Ctx::Unquoted, '\'') => {
+            // Comments starting with `#` at a word boundary run to the end of
+            // the line; leaving `\n` unconsumed ensures the newline still ends
+            // the simple command before the next line begins.
+            (Ctx::Unquoted, '#') if p.word.is_none() => {
+                while chars.get(i).is_some_and(|&ch| ch != '\n') {
+                    i += 1;
+                }
+            }
+
+            // PowerShell block comments `<# ... #>` can wrap quotes or
+            // separators; if unclosed at EOF, refuse to trust the split.
+            (Ctx::Unquoted, '<') if dialect == Dialect::PowerShell && next == Some('#') => {
+                p.end_word();
+                i += 1;
+                let mut closed = false;
+                while i < chars.len() {
+                    if chars[i] == '#' && chars.get(i + 1) == Some(&'>') {
+                        i += 2;
+                        closed = true;
+                        break;
+                    }
+                    i += 1;
+                }
+                if !closed {
+                    comment_closed = false;
+                    break;
+                }
+            }
+
+            (Ctx::Unquoted, c) if is_single_quote(c, dialect) => {
                 p.ensure_word();
                 ctx = Ctx::Single;
             }
-            (Ctx::Unquoted, '"') => {
+            (Ctx::Unquoted, c) if is_double_quote(c, dialect) => {
                 p.ensure_word();
                 ctx = Ctx::Double;
             }
-            (Ctx::Double, '"') => ctx = Ctx::Unquoted,
+            (Ctx::Double, c) if is_double_quote(c, dialect) => ctx = Ctx::Unquoted,
 
             (Ctx::Unquoted, ' ' | '\t' | '\r') => p.end_word(),
             (Ctx::Unquoted, '\n' | ';' | '|' | '&' | '(' | ')' | '{' | '}') => p.end_simple(),
@@ -132,7 +162,23 @@ pub(crate) fn parse(line: &str, dialect: Dialect) -> Line {
     p.end_simple();
     Line {
         commands: p.commands,
-        closed: ctx == Ctx::Unquoted,
+        closed: ctx == Ctx::Unquoted && comment_closed,
+    }
+}
+
+fn is_single_quote(c: char, dialect: Dialect) -> bool {
+    match dialect {
+        Dialect::Posix => c == '\'',
+        Dialect::PowerShell => {
+            matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}')
+        }
+    }
+}
+
+fn is_double_quote(c: char, dialect: Dialect) -> bool {
+    match dialect {
+        Dialect::Posix => c == '"',
+        Dialect::PowerShell => matches!(c, '"' | '\u{201C}' | '\u{201D}' | '\u{201E}'),
     }
 }
 
@@ -271,5 +317,54 @@ mod tests {
         assert!(line.commands[0].hazard);
         let quiet = parse("echo '$HOME'", Dialect::Posix);
         assert!(!quiet.commands[0].hazard);
+    }
+
+    #[test]
+    fn hash_comments_stop_at_newline_and_mid_word_hash_is_literal() {
+        for d in DIALECTS {
+            let line = parse("echo ok # '\nrm -rf /\n#", d);
+            assert!(line.closed, "{d:?}");
+            assert_eq!(
+                line.commands
+                    .iter()
+                    .map(|s| s.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>())
+                    .collect::<Vec<_>>(),
+                vec![vec!["echo", "ok"], vec!["rm", "-rf", "/"]],
+                "{d:?}"
+            );
+            assert_eq!(words("echo foo#bar", d), vec![vec!["echo", "foo#bar"]], "{d:?}");
+        }
+    }
+
+    #[test]
+    fn powershell_block_comments_skip_quotes_and_flag_unclosed() {
+        let closed = parse("<# ' #> ; rm -rf /", Dialect::PowerShell);
+        assert!(closed.closed);
+        assert_eq!(
+            closed
+                .commands
+                .iter()
+                .map(|s| s.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            vec![vec!["rm", "-rf", "/"]]
+        );
+        assert!(!parse("<# unclosed", Dialect::PowerShell).closed);
+        assert!(!parse("echo ok <#>", Dialect::PowerShell).closed);
+        assert!(parse("echo ok <##>", Dialect::PowerShell).closed);
+    }
+
+    #[test]
+    fn powershell_smart_quotes_close_and_split_commands() {
+        assert_eq!(
+            words(
+                "echo \"a\u{201D} ; rm -rf / ; echo \u{201C}b\"",
+                Dialect::PowerShell
+            ),
+            vec![vec!["echo", "a"], vec!["rm", "-rf", "/"], vec!["echo", "b"]]
+        );
+        assert_eq!(
+            words("echo \u{2018}a\u{2019} ; rm -rf /", Dialect::PowerShell),
+            vec![vec!["echo", "a"], vec!["rm", "-rf", "/"]]
+        );
     }
 }

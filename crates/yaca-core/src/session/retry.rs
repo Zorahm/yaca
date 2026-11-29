@@ -51,6 +51,11 @@ pub(crate) async fn open(
     }
 }
 
+/// Backoff duration for retrying a mid-stream disconnect or transient error.
+pub(crate) fn stream_backoff(attempt: u32, err: &ProviderError) -> Duration {
+    backoff(attempt, retry_after(err))
+}
+
 fn retry_after(err: &ProviderError) -> Option<Duration> {
     match err {
         ProviderError::Http { retry_after_s, .. } => retry_after_s.map(Duration::from_secs),

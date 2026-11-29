@@ -41,6 +41,9 @@ impl Worker {
     /// the whole window — with a 64k answer in a 200k window, 90% of the whole
     /// is already past the point of refusal.
     pub(super) async fn compact_if_full(&mut self, turn: &TurnId, cancel: &CancellationToken) {
+        if !self.shared.state.lock().unwrap().auto_compact {
+            return;
+        }
         let Some(limit) = self.compact_limit() else {
             return;
         };

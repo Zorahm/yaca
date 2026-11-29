@@ -16,6 +16,9 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
 use crate::error::ToolError;
 use crate::project;
 use crate::workspace::Workspace;
@@ -155,6 +158,69 @@ pub fn delete(ws: &Workspace, name: &str) -> Result<(), ToolError> {
     fs::remove_file(&path)?;
     rebuild_index(&dir_of(ws))?;
     Ok(())
+}
+
+/// A parsed project memory note from `.yaca/memory/*.md` for settings and UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryNote {
+    pub name: String,
+    pub title: String,
+    pub hook: String,
+    pub body: String,
+}
+
+/// Lists all valid `.yaca/memory/*.md` notes in sorted file-name order.
+pub fn list(ws: &Workspace) -> Result<Vec<MemoryNote>, ToolError> {
+    let dir = dir_of(ws);
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_note_name(&name) || !entry.file_type()?.is_file() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&fs::read(entry.path())?).into_owned();
+        let (title, hook, body) = split_note(&text);
+        let stem = name.trim_end_matches(".md").to_string();
+        out.push(MemoryNote {
+            name,
+            title: title.unwrap_or(stem),
+            hook: hook.unwrap_or_default(),
+            body,
+        });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+fn split_note(text: &str) -> (Option<String>, Option<String>, String) {
+    let (title, hook) = front_matter(text);
+    let mut lines = text.lines();
+    if lines.next().map(str::trim_end) == Some("---") {
+        let mut rest = Vec::new();
+        let mut closed = false;
+        for line in lines {
+            if !closed {
+                if line.trim_end() == "---" {
+                    closed = true;
+                }
+            } else {
+                rest.push(line);
+            }
+        }
+        if closed {
+            let body = rest.join("\n").trim_start_matches('\n').to_string();
+            return (title, hook, body);
+        }
+    }
+    (title, hook, text.to_string())
 }
 
 struct Note {

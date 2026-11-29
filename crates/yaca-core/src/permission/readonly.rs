@@ -77,6 +77,15 @@ const RUNNABLE_EXTENSIONS: [&str; 6] = ["", ".exe", ".bat", ".cmd", ".com", ".ps
 /// directories a program name could be resolved in before `PATH`: the working
 /// directory and the project root.
 pub fn is_read_only_in(command: &str, dirs: &[&Path]) -> bool {
+    let touches_secret = if dirs.is_empty() {
+        super::secrets::command_touches_secret(command, Path::new("."))
+    } else {
+        dirs.iter()
+            .any(|dir| super::secrets::command_touches_secret(command, dir))
+    };
+    if touches_secret {
+        return false;
+    }
     DIALECTS.iter().all(|&dialect| {
         let line = parse(command, dialect);
         line.closed
@@ -147,12 +156,7 @@ fn git_is_read_only(args: &[Word]) -> bool {
     let rest = &args[1..];
     match verb.text.as_str() {
         verb if GIT_READERS.contains(&verb) => no_output_option(rest),
-        "grep" => {
-            no_output_option(rest)
-                && !rest.iter().any(|a| {
-                    a.text.starts_with("-O") || a.text.starts_with("--open-files-in-pager")
-                })
-        }
+        "grep" => grep_is_read_only(rest),
         "branch" => branch_only_lists(rest),
         "remote" => match rest {
             [] => true,
@@ -166,7 +170,20 @@ fn git_is_read_only(args: &[Word]) -> bool {
 /// `--output` writes the result to a file; on `log`, `show` and `diff` it is
 /// the only way they write at all.
 fn no_output_option(args: &[Word]) -> bool {
-    !args.iter().any(|a| a.text.starts_with("--output"))
+    !args
+        .iter()
+        .take_while(|a| a.text != "--")
+        .any(|a| a.text.starts_with("--output"))
+}
+
+/// `git grep -O` / `--open-files-in-pager` runs a pager command; bundled short
+/// options containing `O` (such as `-iOcalc`) pass the pager argument too.
+fn grep_is_read_only(args: &[Word]) -> bool {
+    no_output_option(args)
+        && !args.iter().take_while(|a| a.text != "--").any(|a| {
+            a.text.starts_with("--open-files-in-pager")
+                || (a.text.starts_with('-') && !a.text.starts_with("--") && a.text[1..].contains('O'))
+        })
 }
 
 /// `git branch` creates, renames and deletes unless it is told to list. Only
@@ -414,9 +431,19 @@ mod tests {
             "git show --output=x HEAD",
             "git diff --output-indicator-new=+ HEAD",
             "git grep -O TODO",
+            "git grep -iOcalc foo",
+            "git grep -nO/bin/sh foo",
             "git grep --open-files-in-pager=vim TODO",
+            "git diff --output=out.patch -- src",
         ] {
             assert!(!ro(command), "{command}");
+        }
+        for command in [
+            "git grep -i -- -O foo",
+            "git grep -- --open-files-in-pager foo",
+            "git diff -- --output=out.patch",
+        ] {
+            assert!(ro(command), "{command}");
         }
     }
 
@@ -528,6 +555,19 @@ mod tests {
         assert!(!ro("echo \"abc"));
         assert!(!ro("cat 'x"));
         assert!(!ro("git log --format=\"%h"));
+    }
+
+    #[test]
+    fn comments_and_smart_quotes_do_not_hide_commands() {
+        for command in [
+            "echo ok # '\nrm -rf /\n#",
+            "<# ' #> ; rm -rf /",
+            "echo ok <#",
+            "echo \"a\u{201D} ; rm -rf / ; echo \u{201C}b\"",
+            "echo \u{2018}a\u{2019} ; rm -rf /",
+        ] {
+            assert!(!ro(command), "{command}");
+        }
     }
 
     #[test]

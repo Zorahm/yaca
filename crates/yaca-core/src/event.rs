@@ -813,6 +813,18 @@ pub struct SessionState {
     #[serde(default)]
     #[ts(optional)]
     pub isolation: Option<crate::isolation::Isolation>,
+    /// Set when `.yaca/settings.json` declares hooks, `verify`, allow rules, or
+    /// project MCP servers whose fingerprint has not yet been approved.
+    #[serde(default)]
+    #[ts(optional)]
+    pub project_trust_pending: Option<crate::project_trust::ProjectTrustSummary>,
+    /// Whether automatic context compaction runs when the window nears full.
+    #[serde(default = "default_auto_compact")]
+    pub auto_compact: bool,
+}
+
+fn default_auto_compact() -> bool {
+    true
 }
 
 #[cfg(test)]

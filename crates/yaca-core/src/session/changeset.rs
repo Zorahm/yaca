@@ -77,6 +77,82 @@ pub(super) async fn read_view(shared: &Arc<Shared>, path: String) {
         .ok();
 }
 
+/// Reverts one diff hunk of a session-changed file on disk, refreshes the
+/// tracked `ChangeSet`, and emits the updated `FileViewLoaded` for the panel.
+pub(super) async fn revert_hunk(shared: &Arc<Shared>, path: String, hunk_index: u32) {
+    let shared = shared.clone();
+    tokio::task::spawn_blocking(move || {
+        // Resolve alternative spellings (e.g. `./src/a.rs`) to the canonical
+        // display path kept in `ChangeSet`.
+        let key = shared
+            .ws
+            .resolve_new(&path)
+            .map(|abs| shared.ws.display(&abs))
+            .unwrap_or_else(|_| path.clone());
+        let plan = match shared.changes.plan_revert_hunk(&key, hunk_index as usize) {
+            Ok(plan) => plan,
+            Err(why) => {
+                failed(&shared, "revert_hunk_failed", why);
+                emit_view(&shared, &path);
+                return;
+            }
+        };
+
+        // Guard against clobbering external edits made outside Yaca.
+        match read_text(&plan.abs) {
+            Ok(disk) if disk != plan.expected_after => {
+                failed(
+                    &shared,
+                    "revert_hunk_conflict",
+                    format!(
+                        "{} changed on disk since the agent edited it; revert cancelled to avoid losing edits",
+                        plan.path
+                    ),
+                );
+                return;
+            }
+            Err(err) => {
+                failed(
+                    &shared,
+                    "revert_hunk_failed",
+                    format!("failed to read {}: {err}", plan.path),
+                );
+                return;
+            }
+            Ok(_) => {}
+        }
+
+        let write_res = match &plan.new_after {
+            Some(content) => {
+                if let Some(parent) = plan.abs.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                std::fs::write(&plan.abs, content)
+            }
+            None => match std::fs::remove_file(&plan.abs) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            },
+        };
+        if let Err(err) = write_res {
+            failed(
+                &shared,
+                "revert_hunk_failed",
+                format!("failed to revert hunk in {}: {err}", plan.path),
+            );
+            return;
+        }
+        if plan.new_after.is_some() {
+            shared.ws.mark_read(&plan.abs);
+        }
+        shared.changes.apply_reverted(&plan.abs, plan.new_after);
+        emit_view(&shared, &path);
+    })
+    .await
+    .ok();
+}
+
 fn emit_view(shared: &Shared, path: &str) {
     shared.emit(AgentEvent::FileViewLoaded {
         path: path.to_owned(),

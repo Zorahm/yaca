@@ -154,6 +154,28 @@ struct Args {
     /// resume must repeat the same `--add-dir` flags.
     #[arg(long = "add-dir", value_name = "PATH")]
     add_dir: Vec<PathBuf>,
+
+    /// Approve executable sections (`hooks`, `verify`, `permissions.rules`,
+    /// `mcpServers`) in `.yaca/settings.json` for this project.
+    #[arg(long)]
+    trust_project: bool,
+
+    /// Run shell commands inside an OS sandbox (`bwrap` on Linux,
+    /// `sandbox-exec` on macOS, strict Job Object UI limits on Windows).
+    #[arg(long)]
+    sandbox: bool,
+
+    /// Disable automatic context compaction when the context window fills up.
+    #[arg(long)]
+    no_auto_compact: bool,
+
+    /// Hard USD spending cap for this session/run.
+    #[arg(long, value_name = "USD")]
+    max_cost: Option<f64>,
+
+    /// Hard total token cap for this session/run.
+    #[arg(long, value_name = "TOKENS")]
+    max_tokens: Option<u64>,
 }
 
 #[tokio::main]
@@ -200,6 +222,18 @@ async fn main() -> Result<()> {
     // Flags over the project's settings and the resumed session. The one-shot
     // run always takes its mode and effort from the flags (the defaults included),
     // which is why both are given here rather than left to the project.
+    let budget = (args.max_cost.is_some() || args.max_tokens.is_some()).then(|| {
+        yaca_core::settings::BudgetSettings {
+            max_turn_usd: None,
+            max_session_usd: args.max_cost,
+            max_turn_tokens: None,
+            max_session_tokens: args.max_tokens,
+        }
+    });
+    if let Some(b) = &budget {
+        b.validate().map_err(|why| anyhow::anyhow!("{why}"))?;
+    }
+
     let journal = args.journal || args.resume.is_some();
     let (config, provider) = session_config(
         &args.project,
@@ -214,10 +248,23 @@ async fn main() -> Result<()> {
             isolate: args.isolate,
             additional_roots: args.add_dir,
             lsp_registry: None,
+            auto_compact: !args.no_auto_compact,
+            sandbox: args.sandbox,
+            budget,
         },
     )?;
 
     let handle = yaca_core::spawn(config, provider)?;
+    if handle.state().project_trust_pending.is_some() {
+        if args.trust_project {
+            handle.send(Command::ApproveProjectSettings).await?;
+        } else {
+            eprintln!(
+                "warning: .yaca/settings.json has unapproved hooks, verify, allow rules, or MCP servers; \
+                 they are disabled for this run (pass --trust-project to approve)"
+            );
+        }
+    }
     let mut events = handle.subscribe();
 
     handle

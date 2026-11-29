@@ -72,7 +72,7 @@ impl Broker {
         if let Some(refusal) = inner
             .refusals
             .iter()
-            .find(|r| need.covered_by(&r.scope, &self.root))
+            .find(|r| need.denied_by(&r.scope, &self.root))
         {
             return Some(Standing::Refused(refusal.clone()));
         }

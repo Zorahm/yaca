@@ -91,6 +91,35 @@ pub fn hunks(before: &str, after: &str) -> Vec<Hunk> {
         .collect()
 }
 
+/// Reverts a single hunk (`hunk_index`, 0-based) from `after` back to its
+/// original lines in `before`, leaving all other hunks intact.
+///
+/// Preserves exact line endings (`\r\n`, `\n`, `\r`) from both inputs. Returns
+/// `None` if `hunk_index` is out of bounds.
+pub fn revert_hunk(before: &str, after: &str, hunk_index: usize) -> Option<String> {
+    let before_lines = split_lines(before);
+    let after_lines = split_lines(after);
+    let all = hunks(before, after);
+    let hunk = all.get(hunk_index)?;
+
+    let old_start = (hunk.old_start as usize).saturating_sub(1);
+    let old_end = (old_start + hunk.old_lines as usize).min(before_lines.len());
+    let new_start = (hunk.new_start as usize).saturating_sub(1);
+    let new_end = (new_start + hunk.new_lines as usize).min(after_lines.len());
+
+    let mut out = String::with_capacity(after.len());
+    for line in &after_lines[..new_start.min(after_lines.len())] {
+        out.push_str(line);
+    }
+    for line in &before_lines[old_start..old_end] {
+        out.push_str(line);
+    }
+    for line in &after_lines[new_end..] {
+        out.push_str(line);
+    }
+    Some(out)
+}
+
 /// The full view of one file: hunks interleaved with the unchanged text between
 /// them. `after` is what is on disk now, so unchanged lines come from it.
 pub fn view(before: &str, after: &str, fact: Option<FileFact>) -> FileView {
@@ -282,5 +311,28 @@ mod tests {
         let after = "a\rb\rc\nD\n";
         let v = view(before, after, Some(fact()));
         assert!(!v.segments.is_empty());
+    }
+
+    #[test]
+    fn revert_hunk_restores_only_the_selected_hunk() {
+        let before = "line 1\nline 2\nline 3\nline 4\nline 5\n";
+        let after = "line 1\nEDIT 2\nline 3\nline 4\nEDIT 5\n";
+        let reverted_first = revert_hunk(before, after, 0).unwrap();
+        assert_eq!(reverted_first, "line 1\nline 2\nline 3\nline 4\nEDIT 5\n");
+
+        let reverted_second = revert_hunk(before, after, 1).unwrap();
+        assert_eq!(reverted_second, "line 1\nEDIT 2\nline 3\nline 4\nline 5\n");
+
+        assert!(revert_hunk(before, after, 2).is_none());
+    }
+
+    #[test]
+    fn revert_hunk_handles_pure_insertions_and_deletions() {
+        let before = "a\nb\nc\n";
+        let inserted = "a\nx\ny\nb\nc\n";
+        assert_eq!(revert_hunk(before, inserted, 0).unwrap(), before);
+
+        let deleted = "a\nc\n";
+        assert_eq!(revert_hunk(before, deleted, 0).unwrap(), before);
     }
 }

@@ -153,6 +153,9 @@ impl Tool for Bash {
             .detail(command)
             .note(cwd.to_string_lossy())
             .command(command);
+        if crate::permission::secrets::command_touches_secret(command, &cwd) {
+            need = need.invariant(crate::permission::Invariant::SecretFile);
+        }
         // What a rollback would not bring back: the command may write into any
         // additional root, and no line of it says which (`unsaved::command_reach`).
         if let Some(reach) = unsaved::command_reach(ws) {
@@ -239,12 +242,13 @@ async fn foreground(
     cwd: &Path,
     limit: Duration,
 ) -> Result<ToolOutput, ToolError> {
-    let spawned = shell::spawn(ctx.shell, command, cwd)
+    let spawned = shell::spawn_sandboxed(ctx.shell, command, cwd, &ctx.sandbox_policy())
         .map_err(|e| ToolError::failed(format!("failed to start \"{}\": {e}", head(command))))?;
     let shell::Spawned {
         mut child,
         pid,
         mut output,
+        job,
     } = spawned;
 
     let mut ring = Ring::new(RING_LINES);
@@ -296,7 +300,7 @@ async fn foreground(
             limit,
             pid,
         };
-        return Ok(to_background(ctx, waited, child, output, ring, bytes, lines).await);
+        return Ok(to_background(ctx, waited, child, output, job, ring, bytes, lines).await);
     }
 
     let tail = bytes.flush();

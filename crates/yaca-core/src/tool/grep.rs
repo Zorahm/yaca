@@ -14,6 +14,8 @@ use serde_json::{json, Value};
 use super::{Narration, Tool, ToolCtx, ToolOutput};
 use crate::error::ToolError;
 use crate::intent::Intent;
+use crate::permission::{secrets, Invariant, PermissionKind, PermissionNeed};
+use crate::workspace::Workspace;
 use excerpts::{Excerpts, Hit, DEFAULT_LIMIT, MAX_LIMIT, MAX_OUTPUT_BYTES};
 
 /// Files larger than this are almost certainly data, not code.
@@ -151,6 +153,20 @@ impl Tool for Grep {
         input["pattern"].as_str().map(str::to_owned)
     }
 
+    fn permission(&self, ws: &Workspace, input: &Value) -> Option<PermissionNeed> {
+        let raw = input["path"].as_str()?;
+        let abs = ws.resolve_new(raw).ok()?;
+        if !secrets::is_secret_path(&abs) {
+            return None;
+        }
+        Some(
+            PermissionNeed::new(PermissionKind::ReadFile, self.name(), raw)
+                .detail(ws.display(&abs))
+                .path(abs)
+                .invariant(Invariant::SecretFile),
+        )
+    }
+
     async fn run(&self, ctx: &ToolCtx, input: Value) -> Result<ToolOutput, ToolError> {
         let pattern = input["pattern"]
             .as_str()
@@ -215,6 +231,7 @@ impl Tool for Grep {
             let mut targets: Vec<(String, std::path::PathBuf)> = Vec::new();
 
             for start in &starts {
+                let explicit_secret = start.is_file() && secrets::is_secret_path(start);
                 for entry in super::files::walk(start) {
                     if cancel.is_cancelled() {
                         return Err(ToolError::Cancelled);
@@ -224,6 +241,9 @@ impl Tool for Grep {
                     }
                     let Ok(entry) = entry else { continue };
                     if !entry.file_type().is_some_and(|t| t.is_file()) {
+                        continue;
+                    }
+                    if !explicit_secret && secrets::is_secret_path(entry.path()) {
                         continue;
                     }
                     if entry.metadata().map(|m| m.len()).unwrap_or(0) > MAX_FILE_BYTES {

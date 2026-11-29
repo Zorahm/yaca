@@ -92,6 +92,9 @@ impl Tool for Glob {
                     if !entry.file_type().is_some_and(|t| t.is_file()) {
                         continue;
                     }
+                    if crate::permission::secrets::is_secret_path(entry.path()) {
+                        continue;
+                    }
                     // Matched inside the root that holds the file, shown as
                     // the root form (absolute for an additional root).
                     if !matcher.is_match(ws.within_root(entry.path())) {

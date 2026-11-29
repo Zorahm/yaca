@@ -40,6 +40,12 @@ pub struct Choice {
     /// Shared LSP registry across chats in long-lived hosts (`yaca serve`);
     /// `None` creates a fresh one for a one-shot run.
     pub lsp_registry: Option<Arc<yaca_core::lsp::runtime::Registry>>,
+    /// Disable automatic context compaction when `false`.
+    pub auto_compact: bool,
+    /// Enable OS-level process sandboxing for shell commands.
+    pub sandbox: bool,
+    /// Optional CLI budget override (`--max-cost`, `--max-tokens`).
+    pub budget: Option<yaca_core::settings::BudgetSettings>,
 }
 
 /// The config and the provider a chat in `project` starts with. The error is
@@ -75,6 +81,10 @@ pub fn session_config(
         .load()
         .enabled();
     config.mcp_approvals = Some(config_dir.clone());
+    config.project_approvals = Some(config_dir.clone());
+    config.auto_compact = choose.auto_compact;
+    config.sandbox = choose.sandbox;
+    config.budget = choose.budget;
     // The window's chats folder, so that a session recorded here is listed
     // there, and one held there can be resumed here.
     if choose.journal || choose.resume.is_some() {

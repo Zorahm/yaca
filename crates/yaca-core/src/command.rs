@@ -190,4 +190,19 @@ pub enum Command {
     /// Install a known server after the human chooses the displayed command.
     #[serde(rename_all = "camelCase")]
     InstallLspServer { server: String },
+
+    /// Approve the executable and privilege-elevating sections (`hooks`,
+    /// `verify`, `permissions.rules`, `mcpServers`) of `.yaca/settings.json`
+    /// for this project and persist the approval by fingerprint.
+    ApproveProjectSettings,
+
+    /// Toggle automatic context compaction when the context window nears full.
+    /// Manual `Command::Compact` remains available either way.
+    #[serde(rename_all = "camelCase")]
+    SetAutoCompact { on: bool },
+
+    /// Revert a single diff hunk of a session-modified file back to its
+    /// baseline content and write the result to disk.
+    #[serde(rename_all = "camelCase")]
+    RevertHunk { path: String, hunk_index: u32 },
 }

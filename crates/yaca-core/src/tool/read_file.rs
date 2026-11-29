@@ -13,7 +13,9 @@ use super::{Narration, Tool, ToolCtx, ToolOutput};
 use crate::error::ToolError;
 use crate::intent::Intent;
 use crate::office::{self, Kind};
+use crate::permission::{secrets, Invariant, PermissionKind, PermissionNeed};
 use crate::picture;
+use crate::workspace::Workspace;
 
 /// Cap for a single call. More only with explicit `offset`/`limit`:
 /// otherwise a single `read_file` consumes the context window.
@@ -93,6 +95,20 @@ impl Tool for ReadFile {
 
     fn target(&self, input: &Value) -> Option<String> {
         input["path"].as_str().map(str::to_owned)
+    }
+
+    fn permission(&self, ws: &Workspace, input: &Value) -> Option<PermissionNeed> {
+        let raw = input["path"].as_str()?;
+        let abs = ws.resolve_new(raw).ok()?;
+        if !secrets::is_secret_path(&abs) {
+            return None;
+        }
+        Some(
+            PermissionNeed::new(PermissionKind::ReadFile, self.name(), raw)
+                .detail(ws.display(&abs))
+                .path(abs)
+                .invariant(Invariant::SecretFile),
+        )
     }
 
     async fn run(&self, ctx: &ToolCtx, input: Value) -> Result<ToolOutput, ToolError> {

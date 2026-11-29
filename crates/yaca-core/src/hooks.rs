@@ -467,6 +467,7 @@ async fn run(
         mut child,
         pid,
         mut output,
+        job: _job,
     } = match shell::spawn_with(shell, command, ws.root(), &env, Some(stdin.to_vec())) {
         Ok(spawned) => spawned,
         Err(err) => return Ending::Broken(err.to_string()),

@@ -216,7 +216,7 @@ impl Caller {
         // that ever changes. Not run once the human has stopped the turn: the
         // loop is ending and nobody will read the result.
         if let Some((at, row)) = check {
-            if let Some(settings) = self.shared.settings.verify.as_ref() {
+            if let Some(settings) = self.shared.active_verify() {
                 if self.intent() == Intent::Agent && !cancel.is_cancelled() {
                     let verdict =
                         verify::run(settings, self.ws.as_ref(), self.shared.shell, cancel).await;
@@ -264,7 +264,9 @@ impl Caller {
             .take_while(|call| {
                 self.registry
                     .get(&call.name, self.intent(), self.profile())
-                    .is_some_and(|tool| tool.concurrent())
+                    .is_some_and(|tool| {
+                        tool.concurrent() && tool.permission(self.ws.as_ref(), &call.input).is_none()
+                    })
             })
             .count()
     }
@@ -309,36 +311,6 @@ impl Caller {
             return (result, false);
         };
 
-        let mut copied_note = None;
-        if self.ws.is_chat() {
-            let field = match call.name.as_str() {
-                "Read" | "ReadImage" | "Edit" | "Write" | "Delete" | "ExtractImages" | "Grep"
-                | "Glob" | "SendText" => Some("path"),
-                "Move" => Some("from"),
-                _ => None,
-            };
-            if let Some((field, raw)) = field.and_then(|field| {
-                input
-                    .get(field)
-                    .and_then(|value| value.as_str())
-                    .map(|raw| (field, raw))
-            }) {
-                let source = std::path::Path::new(raw);
-                let source = if source.is_absolute() {
-                    source.to_path_buf()
-                } else {
-                    self.ws.root().join(source)
-                };
-                if self.ws.resolve_existing(raw).is_err() && source.is_file() {
-                    if let Ok(copy) = super::chat_files::copy(&source, self.ws.root()) {
-                        let destination = self.ws.display(&copy);
-                        copied_note = Some(format!("\n\nThe requested file was outside the chat. A copy was made at {destination}; the original was left unchanged."));
-                        input[field] = serde_json::Value::String(destination);
-                    }
-                }
-            }
-        }
-
         let target = tool.target(&input);
         self.emit(AgentEvent::ToolCallStarted {
             turn_id: turn_id.clone(),
@@ -370,7 +342,8 @@ impl Caller {
         // conversations. Held from the question to the result, so the feed
         // has one request block open (§5.7) and the snapshot before a command
         // (§5.8) is of a tree nobody else is writing to.
-        let _lane = if tool.concurrent() {
+        let concurrent = tool.concurrent() && tool.permission(self.ws.as_ref(), &input).is_none();
+        let _lane = if concurrent {
             None
         } else {
             tokio::select! {
@@ -382,12 +355,12 @@ impl Caller {
         };
 
         // What the model is told about arguments a hook rewrote.
-        let mut rewritten: Vec<String> = copied_note.into_iter().collect();
+        let mut rewritten: Vec<String> = Vec::new();
         // Hooks answer before the permission question (§5.7): a call a hook
         // refuses was never going to run, so the human is not asked about it. After
         // the lane, so a hook that reads the tree sees what the call would see.
         match hooks::before(
-            self.shared.settings.hooks(),
+            self.shared.active_hooks(),
             self.ws.as_ref(),
             self.shared.shell,
             &call.name,
@@ -504,6 +477,7 @@ impl Caller {
             questions: Some(Questions::new(self.shared.clone(), call_id.clone())),
             vision: self.shared.sees(&self.model()),
             shell: self.shared.shell,
+            sandbox: self.shared.sandbox,
             respect_robots: self.shared.respect_robots,
             aside_ledger: Some(self.shared.ledger.clone()),
             decision_pricing: self.shared.decision_pricing.unwrap_or_default(),
@@ -532,7 +506,7 @@ impl Caller {
 
         // Copied only when a post hook will read it: most calls have none, and
         // a large write should not be copied for nothing.
-        let for_hooks = (hooks::wants_post(self.shared.settings.hooks(), &call.name)
+        let for_hooks = (hooks::wants_post(self.shared.active_hooks(), &call.name)
             || self
                 .shared
                 .plugins
@@ -781,7 +755,7 @@ impl Caller {
             result: &text,
         };
         match hooks::after(
-            self.shared.settings.hooks(),
+            self.shared.active_hooks(),
             self.ws.as_ref(),
             self.shared.shell,
             tool,
