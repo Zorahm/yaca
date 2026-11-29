@@ -24,6 +24,7 @@ import com.yaca.core.protocol.DeviceId
 import com.yaca.core.protocol.ErrorCode
 import com.yaca.core.protocol.PROTOCOL_VERSION
 import com.yaca.core.protocol.Refusal
+import com.yaca.core.protocol.RefusalTooManyAttempts
 import com.yaca.core.protocol.Reply
 import com.yaca.core.protocol.ReplyAttached
 import com.yaca.core.protocol.ReplyDone
@@ -48,6 +49,8 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -69,21 +72,32 @@ import okhttp3.OkHttpClient
  */
 class RemoteHostClient(
     override val record: HostRecord,
-    private val scope: CoroutineScope,
-    private val http: OkHttpClient = pinnedHttpClient(record.fingerprint),
+    parentScope: CoroutineScope,
+    http: OkHttpClient? = null,
     /** A call the host has not answered by then fails with [RemoteCallException] (code HOST). */
     private val callTimeout: Duration = 30.seconds,
     /** How long a feed stays attached after its last collector leaves. */
     private val detachDelay: Duration = 5.seconds,
     private val initialBackoff: Duration = 1.seconds,
     private val maxBackoff: Duration = 30.seconds,
+    private val rateLimitInitialBackoff: Duration = 30.seconds,
+    private val rateLimitMaxBackoff: Duration = 60.seconds,
     private val random: Random = Random.Default,
 ) : HostClient {
+    private val ownsHttp = http == null
+    private val http: OkHttpClient = http ?: pinnedHttpClient(record.fingerprint)
+    // Child scope so close() tears down SessionFeed collectors and reconnect loops without cancelling appScope.
+    private val clientScope = CoroutineScope(
+        parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]),
+    )
     private val lock = Any()
     private val nextId = AtomicLong(0)
     private val feeds = HashMap<SessionId, SessionFeed>() // guarded by lock
     private var loop: Job? = null // guarded by lock
     private var current: Connection? = null // guarded by lock
+    private var closed = false // guarded by lock
+
+    internal val httpClient: OkHttpClient get() = this.http
 
     private val connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     override val state: StateFlow<ConnectionState> = connectionState.asStateFlow()
@@ -96,8 +110,8 @@ class RemoteHostClient(
 
     override fun connect() {
         synchronized(lock) {
-            if (loop?.isActive == true) return
-            loop = scope.launch { keepConnected() }
+            if (closed || loop?.isActive == true) return
+            loop = clientScope.launch { keepConnected() }
         }
     }
 
@@ -105,6 +119,23 @@ class RemoteHostClient(
         val job = synchronized(lock) { loop.also { loop = null } }
         job?.cancel()
         connectionState.value = ConnectionState.Idle
+    }
+
+    /** Stops the client permanently and releases its coroutines, feeds, and owned OkHttp resources. */
+    fun close() {
+        val job = synchronized(lock) {
+            if (closed) return
+            closed = true
+            feeds.clear()
+            loop.also { loop = null }
+        }
+        job?.cancel()
+        connectionState.value = ConnectionState.Idle
+        clientScope.cancel()
+        if (ownsHttp) {
+            http.connectionPool.evictAll()
+            http.dispatcher.executorService.shutdown()
+        }
     }
 
     override suspend fun projects(): List<String> = typed<ReplyProjects>(CallListProjects).projects
@@ -129,8 +160,9 @@ class RemoteHostClient(
     }
 
     override fun feed(session: SessionId): StateFlow<Feed> = synchronized(lock) {
+        if (closed) return MutableStateFlow(Feed.EMPTY)
         feeds.getOrPut(session) {
-            SessionFeed(session, scope, detachDelay) { sessionFeed, wanted -> onWanted(sessionFeed, wanted) }
+            SessionFeed(session, clientScope, detachDelay) { sessionFeed, wanted -> onWanted(sessionFeed, wanted) }
         }.view
     }
 
@@ -138,10 +170,15 @@ class RemoteHostClient(
     private suspend fun keepConnected() {
         val owner = currentCoroutineContext().job
         val backoff = Backoff(initialBackoff.inWholeMilliseconds, maxBackoff.inWholeMilliseconds, random)
+        val rateLimitBackoff = Backoff(
+            rateLimitInitialBackoff.inWholeMilliseconds,
+            rateLimitMaxBackoff.inWholeMilliseconds,
+            random,
+        )
         while (true) {
             publish(owner, ConnectionState.Connecting(backoff.attempt))
             val end = try {
-                connectOnce(owner, backoff)
+                connectOnce(owner, backoff, rateLimitBackoff)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -153,6 +190,12 @@ class RemoteHostClient(
                     publish(owner, ConnectionState.Refused(end.reason))
                     return
                 }
+                is SessionEnd.RateLimited -> {
+                    // TooManyAttempts clears once the host's lockout window expires; back off longer than normal drops.
+                    val wait = maxOf(backoff.nextWaitMillis(), rateLimitBackoff.nextWaitMillis())
+                    publish(owner, ConnectionState.Lost("too many connection attempts", wait))
+                    delay(wait)
+                }
                 is SessionEnd.Lost -> {
                     val wait = backoff.nextWaitMillis()
                     publish(owner, ConnectionState.Lost(end.message, wait))
@@ -162,7 +205,7 @@ class RemoteHostClient(
         }
     }
 
-    private suspend fun connectOnce(owner: Job, backoff: Backoff): SessionEnd {
+    private suspend fun connectOnce(owner: Job, backoff: Backoff, rateLimitBackoff: Backoff): SessionEnd {
         if (record.addresses.isEmpty()) return SessionEnd.Lost("the host has no address to reach it at")
         val (address, socket) = firstSuccess(
             attempts = record.addresses.map { candidate ->
@@ -181,7 +224,11 @@ class RemoteHostClient(
             is ServerMessageWelcome -> answer
             is ServerMessageRefused -> {
                 socket.cancel()
-                return SessionEnd.Refused(answer.reason)
+                return if (answer.reason is RefusalTooManyAttempts) {
+                    SessionEnd.RateLimited
+                } else {
+                    SessionEnd.Refused(answer.reason)
+                }
             }
             else -> {
                 socket.cancel()
@@ -190,6 +237,7 @@ class RemoteHostClient(
         }
 
         backoff.reset()
+        rateLimitBackoff.reset()
         val connection = Connection(socket, callTimeout)
         val wanted = synchronized(lock) {
             current = connection
@@ -197,7 +245,7 @@ class RemoteHostClient(
         }
         publish(owner, ConnectionState.Connected(welcome.host, address))
         for (feed in wanted) {
-            scope.launch { attachTo(connection, feed) }
+            clientScope.launch { attachTo(connection, feed) }
         }
         val reason = try {
             connection.readUntilClosed { message -> dispatch(connection, message) }
@@ -273,7 +321,7 @@ class RemoteHostClient(
                 it.attachId = null
             }
         } ?: return
-        scope.launch { attachTo(connection, feed) }
+        clientScope.launch { attachTo(connection, feed) }
     }
 
     private fun onWanted(feed: SessionFeed, wanted: Boolean) {
@@ -285,7 +333,7 @@ class RemoteHostClient(
             }
             current
         } ?: return
-        scope.launch {
+        clientScope.launch {
             if (wanted) attachTo(connection, feed) else detachFrom(connection, feed)
         }
     }
@@ -341,9 +389,11 @@ class RemoteHostClient(
         request(call) as? T
             ?: throw RemoteCallException(ErrorCode.HOST, "the host answered with a reply this call does not expect")
 
-    /** How one connection ended: the host refused it (stop), or it was lost (retry). */
+    /** How one connection ended: permanent refusal (stop), temporary rate limit (long retry), or lost (retry). */
     private sealed interface SessionEnd {
         class Refused(val reason: Refusal) : SessionEnd
+
+        data object RateLimited : SessionEnd
 
         class Lost(val message: String) : SessionEnd
     }

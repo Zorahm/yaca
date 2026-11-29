@@ -21,22 +21,30 @@ object Pairer {
      * Neither message contains the code.
      */
     suspend fun pair(link: PairingLink, deviceName: String, http: OkHttpClient? = null): HostRecord {
+        val ownsHttp = http == null
         val client = http ?: pinnedHttpClient(link.fingerprint)
-        val (_, socket) = firstSuccess(
-            attempts = link.hosts.map { host ->
-                suspend { host to HostSocket.open(client, hostUrl(host, link.port)) }
-            },
-            discard = { (_, loser) -> loser.cancel() },
-        )
-        val record = try {
-            pairOn(socket, link, deviceName)
-        } catch (e: Throwable) {
-            socket.cancel()
-            throw e
+        try {
+            val (_, socket) = firstSuccess(
+                attempts = link.hosts.map { host ->
+                    suspend { host to HostSocket.open(client, hostUrl(host, link.port)) }
+                },
+                discard = { (_, loser) -> loser.cancel() },
+            )
+            val record = try {
+                pairOn(socket, link, deviceName)
+            } catch (e: Throwable) {
+                socket.cancel()
+                throw e
+            }
+            // The pairing is over; the connection that follows is a hello on a new socket.
+            socket.close()
+            return record
+        } finally {
+            if (ownsHttp) {
+                client.connectionPool.evictAll()
+                client.dispatcher.executorService.shutdown()
+            }
         }
-        // The pairing is over; the connection that follows is a hello on a new socket.
-        socket.close()
-        return record
     }
 
     private suspend fun pairOn(socket: HostSocket, link: PairingLink, deviceName: String): HostRecord {

@@ -59,9 +59,16 @@ import com.yaca.core.model.AgentEventUserMessage
  */
 fun reduceAll(feed: Feed, events: List<AgentEvent>): Feed {
     if (events.isEmpty()) return feed
+    var title = feed.title
     val draft = FeedDraft(feed)
-    for (event in events) draft.applyEvent(event)
-    return draft.freeze()
+    for (event in events) {
+        if (event is AgentEventTitleSet) {
+            title = event.title
+        } else {
+            draft.applyEvent(event)
+        }
+    }
+    return draft.freeze().copy(title = title)
 }
 
 private fun FeedDraft.applyEvent(event: AgentEvent) {
@@ -76,7 +83,7 @@ private fun FeedDraft.applyEvent(event: AgentEvent) {
         is AgentEventRetryScheduled -> onRetryScheduled(event)
         is AgentEventStateChanged -> onStateChanged(event)
         is AgentEventPlanProposed -> onPlanProposed(event)
-        // The chat list reads the title (`src/ui/chats.ts`); the feed does not draw it.
+        // Handled in reduceAll so Feed.title stays live without touching FeedDraft.
         is AgentEventTitleSet -> Unit
 
         is AgentEventCheckpointCreating -> onCheckpointCreating(event)

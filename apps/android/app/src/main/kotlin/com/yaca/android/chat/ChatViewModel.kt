@@ -100,7 +100,7 @@ class ChatViewModel(
         ChatUi(
             feed = f,
             items = fold(visible(f)),
-            title = summary?.meta?.title,
+            title = f.title ?: summary?.meta?.title,
             project = summary?.let { projectShortName(it.project) }.orEmpty(),
             connection = state,
             // SetModel changes the model on this session's existing provider.

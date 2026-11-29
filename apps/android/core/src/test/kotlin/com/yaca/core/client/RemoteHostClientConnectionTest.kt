@@ -6,12 +6,15 @@ import com.yaca.core.protocol.RefusalUnauthorized
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 class RemoteHostClientConnectionTest {
     @Test
@@ -115,5 +118,68 @@ class RemoteHostClientConnectionTest {
         val connected = assertIs<ConnectionState.Connected>(client.state.first { it is ConnectionState.Connected })
         assertEquals("localhost", connected.address)
         client.disconnect()
+    }
+
+    @Test
+    fun tooManyAttemptsRefusalRetriesWithRateLimitBackoffAndReconnects() = clientTest { host, scope ->
+        val first = host.allowConnection()
+        val client = RemoteHostClient(
+            host.record(),
+            scope,
+            initialBackoff = 10.milliseconds,
+            rateLimitInitialBackoff = 80.milliseconds,
+            rateLimitMaxBackoff = 160.milliseconds,
+        )
+        client.connect()
+        first.receive()
+        val second = host.allowConnection()
+        first.send(Msg.refused("tooManyAttempts"))
+
+        val lost = assertIs<ConnectionState.Lost>(client.state.first { it is ConnectionState.Lost })
+        assertTrue(lost.retryInMillis in 40L..80L, "rate-limit retry in ${lost.retryInMillis} ms")
+
+        second.receive()
+        second.send(Msg.welcome())
+        assertIs<ConnectionState.Connected>(client.state.first { it is ConnectionState.Connected })
+        client.close()
+    }
+
+    @Test
+    fun closeCancelsClientResourcesWithoutCancellingParentScope() = clientTest { host, scope ->
+        val server = host.allowConnection()
+        val client = RemoteHostClient(host.record(), scope, initialBackoff = 10.milliseconds)
+        client.connect()
+        server.receive()
+        server.send(Msg.welcome())
+        client.state.first { it is ConnectionState.Connected }
+
+        val collecting = launch { client.feed(SessionId("s1")).collect { } }
+        val attach = server.receiveRequest("attach")
+        server.send(Msg.attached(attach, "s1", 1, listOf(Msg.turnStarted)))
+
+        client.close()
+        collecting.cancel()
+
+        assertEquals(ConnectionState.Idle, client.state.value)
+        assertTrue(scope.isActive)
+        assertTrue(client.httpClient.dispatcher.executorService.isShutdown)
+
+        val requestsBefore = host.requestCount
+        client.connect()
+        delay(50.milliseconds)
+        assertEquals(requestsBefore, host.requestCount)
+    }
+
+    @Test
+    fun closeDoesNotShutDownCallerOwnedHttpClient() = clientTest { host, scope ->
+        val externalHttp = pinnedHttpClient(host.fingerprint)
+        try {
+            val client = RemoteHostClient(host.record(), scope, http = externalHttp)
+            client.close()
+            assertFalse(externalHttp.dispatcher.executorService.isShutdown)
+        } finally {
+            externalHttp.connectionPool.evictAll()
+            externalHttp.dispatcher.executorService.shutdown()
+        }
     }
 }

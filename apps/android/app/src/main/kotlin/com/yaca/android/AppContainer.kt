@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -57,9 +58,7 @@ class AppContainer(context: Context, val scope: CoroutineScope) {
         visibleChat = visibleChat,
         settings = settings,
         attention = attention,
-        clientFor = { fingerprint ->
-            hosts.value?.firstOrNull { it.fingerprint == fingerprint }?.let { clientFor(it) }
-        },
+        clientFor = ::awaitClientFor,
     )
 
     private val pendingLink = MutableStateFlow<String?>(null)
@@ -93,7 +92,7 @@ class AppContainer(context: Context, val scope: CoroutineScope) {
         if (existing != null && existing.record == record) {
             existing
         } else {
-            existing?.disconnect()
+            existing?.let { closeClient(it) }
             RemoteHostClient(record, scope).also { client ->
                 clients[record.fingerprint] = client
                 attention.watch(client)
@@ -101,6 +100,13 @@ class AppContainer(context: Context, val scope: CoroutineScope) {
             }
         }
     }
+
+    /**
+     * Waits until the host store has loaded once, then returns the client for [fingerprint], or null
+     * if no paired host matches it. Needed when a broadcast wakes the app from a cold start.
+     */
+    suspend fun awaitClientFor(fingerprint: String): HostClient? =
+        hosts.filterNotNull().first().firstOrNull { it.fingerprint == fingerprint }?.let { clientFor(it) }
 
     /** Connects every client. A client that is already connected is left alone. */
     fun connectAll() {
@@ -149,6 +155,10 @@ class AppContainer(context: Context, val scope: CoroutineScope) {
                 clients.remove(fingerprint)?.also { attention.forget(fingerprint) }
             }
         }
-        gone.forEach { it.disconnect() }
+        gone.forEach { closeClient(it) }
+    }
+
+    private fun closeClient(client: HostClient) {
+        if (client is RemoteHostClient) client.close() else client.disconnect()
     }
 }

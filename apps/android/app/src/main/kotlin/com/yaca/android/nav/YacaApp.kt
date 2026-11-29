@@ -95,7 +95,22 @@ private fun NavGraphBuilder.yacaGraph(container: AppContainer, navController: Na
         val context = LocalContext.current
         PairingRoute(
             onPaired = { fingerprint ->
-                navController.navigate(Host(fingerprint)) { popUpTo<Pairing> { inclusive = true } }
+                val hasHosts = try {
+                    navController.getBackStackEntry<Hosts>()
+                    true
+                } catch (_: IllegalArgumentException) {
+                    false
+                }
+                if (hasHosts) {
+                    navController.navigate(Host(fingerprint)) {
+                        popUpTo<Pairing> { inclusive = true }
+                        launchSingleTop = true
+                    }
+                } else {
+                    // First pairing starts directly at Pairing; place Hosts underneath Host so Back is never a dead end.
+                    navController.navigate(Hosts) { popUpTo<Pairing> { inclusive = true } }
+                    navController.navigate(Host(fingerprint))
+                }
             },
             // Pairing can be the start of the stack (no computers yet): back then leaves the app.
             onBack = {

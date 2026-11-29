@@ -9,6 +9,7 @@ import com.yaca.android.attention.ChatKey
 import com.yaca.android.attention.HostAttention
 import com.yaca.android.attention.VisibleChat
 import com.yaca.android.settings.AppSettings
+import com.yaca.core.client.ConnectionState
 import com.yaca.core.client.HostClient
 import com.yaca.core.model.CommandAnswerPermission
 import com.yaca.core.model.PermissionAnswer
@@ -20,6 +21,7 @@ import com.yaca.core.protocol.AttentionTurnFinished
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 
 /**
@@ -32,7 +34,7 @@ class AttentionNotifier(
     private val visibleChat: VisibleChat,
     private val settings: StateFlow<AppSettings>,
     private val attention: AttentionTracker,
-    private val clientFor: (fingerprint: String) -> HostClient?,
+    private val clientFor: suspend (fingerprint: String) -> HostClient?,
 ) {
     fun onPush(push: HostAttention) {
         val event = push.event
@@ -62,8 +64,7 @@ class AttentionNotifier(
      * that offers to open the chat: the request still waits for the human.
      */
     suspend fun answerPermission(key: ChatKey, requestId: RequestId, answer: PermissionAnswer): Boolean {
-        val client = clientFor(key.fingerprint)
-        val sent = client != null && sendAnswer(client, key, requestId, answer)
+        val sent = sendAnswer(key, requestId, answer)
         if (sent) {
             attention.markSeen(key.fingerprint, key.session)
             cancel(key)
@@ -74,16 +75,17 @@ class AttentionNotifier(
     }
 
     private suspend fun sendAnswer(
-        client: HostClient,
         key: ChatKey,
         requestId: RequestId,
         answer: PermissionAnswer,
     ): Boolean =
         try {
             withTimeout(ANSWER_TIMEOUT_MS) {
+                val client = clientFor(key.fingerprint) ?: return@withTimeout false
+                if (!ensureConnected(client)) return@withTimeout false
                 client.send(key.session, CommandAnswerPermission(requestId, answer))
+                true
             }
-            true
         } catch (timeout: TimeoutCancellationException) {
             Log.w(TAG, "The answer to a permission request timed out")
             false
@@ -94,6 +96,17 @@ class AttentionNotifier(
             Log.w(TAG, "The answer to a permission request was not sent (${failure.javaClass.simpleName})")
             false
         }
+
+    private suspend fun ensureConnected(client: HostClient): Boolean {
+        val initial = client.state.value
+        if (initial is ConnectionState.Connected) return true
+        if (initial is ConnectionState.Refused) return false
+        // Interrupt a sleeping backoff (e.g. after Doze) so the tap triggers an immediate reconnect.
+        if (initial is ConnectionState.Lost) client.disconnect()
+        client.connect()
+        val settled = client.state.first { it is ConnectionState.Connected || it is ConnectionState.Refused }
+        return settled is ConnectionState.Connected
+    }
 
     private fun post(key: ChatKey, notification: Notification) {
         postNotification(context, key.tag, NOTIFICATION_ID, notification)
@@ -106,6 +119,6 @@ class AttentionNotifier(
         const val NOTIFICATION_ID = 1
 
         /** A notification action has about ten seconds in a broadcast receiver; the answer must end inside that. */
-        const val ANSWER_TIMEOUT_MS = 8_000L
+        const val ANSWER_TIMEOUT_MS = 9_000L
     }
 }

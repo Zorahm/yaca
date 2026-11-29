@@ -21,6 +21,9 @@
 {"type":"restartLspServer","server":"rust-analyzer"}
 {"type":"setLspServerEnabled","server":"rust-analyzer","enabled":false}
 {"type":"installLspServer","server":"pyright"}
+{"type":"approveProjectSettings"}
+{"type":"setAutoCompact","on":false}
+{"type":"revertHunk","path":"src/greet.rs","hunkIndex":0}
 {"type":"setMode","mode":"plan"}
 {"type":"setMode","mode":"manual"}
 {"type":"setMode","mode":"auto"}

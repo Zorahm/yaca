@@ -106,6 +106,8 @@ data class Feed(
      * counts from it; `null` between turns.
      */
     val turn: RunningTurn? = null,
+    /** The live chat title, updated when `titleSet` arrives in the event stream. */
+    val title: String? = null,
 ) {
     companion object {
         /** The feed before the first event. */

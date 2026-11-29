@@ -6,6 +6,7 @@ import com.yaca.core.model.AgentEventElicitationResolved
 import com.yaca.core.model.AgentEventPermissionRequested
 import com.yaca.core.model.AgentEventPermissionResolved
 import com.yaca.core.model.AgentEventSummaryEdited
+import com.yaca.core.model.AgentEventTitleSet
 import com.yaca.core.model.AgentEventTodosUpdated
 import com.yaca.core.model.AgentEventToolCallFailed
 import com.yaca.core.model.AgentEventToolCallProgress
@@ -231,5 +232,17 @@ class FeedReducerTest {
         // Redraw per frame, not per event.
         val feed = runFeed(wrote("b1", "one"))
         assertSame(feed, reduceAll(feed, emptyList()))
+    }
+
+    @Test
+    fun `titleSet updates feed title and keeps it across subsequent batches`() {
+        val titled = runFeed(AgentEventTitleSet("Fix parser bug"))
+        assertEquals("Fix parser bug", titled.title)
+
+        val next = reduceAll(titled, listOf(wrote("b1", "Working on it")))
+        assertEquals("Fix parser bug", next.title)
+
+        val renamed = reduceAll(next, listOf(AgentEventTitleSet("Parser bug fixed")))
+        assertEquals("Parser bug fixed", renamed.title)
     }
 }
