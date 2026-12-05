@@ -185,7 +185,7 @@ The globe beside the panel button opens the browser column: one page per chat, s
 
 ## Computer Use
 
-Computer Use is off by default; enable it under Settings → Environment & web (applies to new chats) or pass `--computer-use` to `yaca-cli`. It exposes three native tools implemented in `yaca-core`:
+Computer Use is on by default for new chats in the desktop app; turn it off under Settings → Environment & web. In `yaca-cli` it is off unless `--computer-use` is passed. It exposes three native tools implemented in `yaca-core`:
 
 - **`ComputerObserve`** — read-only inspection (`monitors`, `windows`, `snapshot`, `wait`). Captures screenshots with automatic DPI/scaling coordinate mapping and accessibility trees with numbered `e1..eN` element refs (excluding the taskbar by default).
 - **`ComputerAct`** — mouse and keyboard input (`click`, `double_click`, `right_click`, `middle_click`, `move`, `mouse_down`, `mouse_up`, `drag`, `scroll`, `type`, `set_value`, `key`, `key_down`, `key_up`, `wait`, and `batch` up to 10 steps). Targets accessibility refs/names or screenshot pixel coordinates tied to an `observation_id`.
