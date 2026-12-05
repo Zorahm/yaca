@@ -27,13 +27,14 @@ The current release is `1.0.9`. Installers (Windows NSIS, macOS dmg, Linux deb a
 - **Work in the project.** Read, search, edit and delete files — including PDFs, Word, Excel, PowerPoint and Jupyter notebooks — run shell commands and background processes, and wait for their output instead of polling.
 - **Permissions.** Plan, Manual, Auto and Edits modes, from read-only to editing without confirmation. Git commands follow the same rules as other shell commands. In Auto, the Decision model or the session model reviews commands that require approval.
 - **Checkpoints.** Snapshots before edits and commands, with rollback; the list survives reloads and restarts.
-- **Two profiles.** *Code* for repositories, *Documents* for Word, Excel, PowerPoint and PDF work. Both profiles have access to the bundled document skills.
+- **Two profiles.** *Code* for repositories, *Chat* for Word, Excel, PowerPoint, PDF and general files. Both profiles have access to the bundled document skills.
 - **Sessions.** Search, Markdown export and resumption of past conversations.
 - **Providers.** OpenAI, Anthropic, Google AI Studio, OpenRouter, DeepSeek, z.ai, a small **Decision** model, and any OpenAI- or Anthropic-compatible server, local ones included. Keys live in the system keyring.
 - **Model router.** A small model answers typed questions about each message, and rules pick the model that answers it.
 - **Isolation.** A chat can run in its own git worktree without touching your working tree.
 - **Extensible.** Skills, Claude Code and Agent Plugins plugins, named subagents, hooks, MCP servers, language servers, project memory and slash commands.
 - **Browser column** (Windows only). A real page per chat that the model can open, read, click, type in and screenshot, with the human watching and clicking in the same page.
+- **Computer Use.** Native OS desktop inspection, input emulation and window control (`ComputerObserve`, `ComputerAct`, `ComputerWindow`), guarded by permissions and a physical `Esc` / `Ctrl+Alt+F12` emergency stop, with a Windows desktop glow and control bar overlay. See [Computer Use](#computer-use).
 - **Nine languages** (ru, en, de, es, fr, ja, ko, pt, zh), light and dark themes.
 - **Signed updates** from GitHub releases, installed only when you press the button.
 
@@ -71,12 +72,19 @@ cargo run -p yaca-cli -- --project . "what does the build_body function do?"
 |---|---|
 | `--mode plan\|manual\|auto\|edits` | permission mode |
 | `--permissions allow\|deny` | how to answer permission prompts (defaults to deny) |
+| `--effort low\|medium\|high\|extra\|max` | reasoning effort |
+| `--profile code\|chat` | session profile (`code` or `chat`) |
+| `--provider <id>`, `--model <id>` | provider and model override |
 | `--add-dir <path>` | one more directory allowed for operations |
 | `--isolate` | run in an isolated git worktree |
-| `--resume <id>` | resume a recorded session |
+| `--sandbox` | run shell commands inside an OS sandbox |
+| `--computer-use` | enable native OS Computer Use tools (screenshots, mouse/keyboard input, windows) |
+| `--trust-project` | approve executable sections in `.yaca/settings.json` |
+| `--journal`, `--resume <id>` | record a session journal, or resume an existing session |
+| `--no-auto-compact`, `--no-checkpoints` | disable automatic compaction or shadow checkpoints |
 | `--jsonl` | output the raw event stream |
 
-Sessions: `yaca sessions`, `yaca search "query"`, `yaca export <id>`. Servers and extensions: `yaca mcp`, `yaca skills`, `yaca plugins`, `yaca lsp`.
+Sessions & keys: `yaca sessions`, `yaca search "query"`, `yaca export <id>`, `yaca rename <id> <title>`, `yaca delete <id>`, `yaca duplicate <id>`, `yaca key <status|set|clear> --provider <id>`. Servers and extensions: `yaca mcp`, `yaca skills`, `yaca plugins`, `yaca lsp`.
 
 **`yaca serve`** lets a phone reach this machine's projects with no window open: `yaca serve [PROJECT...] [--port <PORT>] [--bind <ADDR>] [--pair]`. Each project is a folder the phone may open chats in; without any, the one given with `-p` is served. The port defaults to the remote setting (47820) and the bind address to `0.0.0.0`. A pairing QR code is shown at start when no phone is paired yet, or always with `--pair`; a code works once and expires after five minutes. The terminal also takes `pair`, `devices`, `revoke <id>`, `help` and `quit`. Chats started there are recorded in the same chats folder as the window's.
 
@@ -86,12 +94,13 @@ Settings and chats live in one directory: `%LOCALAPPDATA%\Yaca` on Windows, `~/L
 
 ```text
 %LOCALAPPDATA%\Yaca\
-├─ settings.json, providers.json, routing.json, mcp.json, lsp.json, plugins.json
+├─ settings.json, providers.json, model-defaults.json, routing.json, mcp.json, lsp.json, plugins.json
 ├─ skills\, plugins\, plugin-cache\, plugin-data\, marketplaces\   extensions
 ├─ browser\                                                         browser profile
 └─ chats\<project>-<path-hash>\
    ├─ project.json
-   ├─ workspaces\<hash>\    files a document chat made, and its attachments
+   ├─ logs\<hash>\          full output of commands clipped for the model
+   ├─ workspaces\<hash>\    files a chat made, and its attachments
    └─ <id>.jsonl, <id>.messages.jsonl, <id>.meta.json, <id>.checkpoints.json
 ```
 
@@ -110,7 +119,7 @@ Uninstalling with "Delete the application data" removes the whole folder, chats 
 | Named subagents | `.yaca/agents/`, `.claude/agents/`, `<config>/agents/`, `~/.claude/agents/` |
 | Project MCP servers | `.mcp.json` |
 | User MCP servers | `mcp.json` in the app settings directory |
-| Providers, router, language servers, plugins | `providers.json`, `routing.json`, `lsp.json`, `plugins.json` in the app settings directory |
+| Providers, defaults, router, language servers, plugins | `providers.json`, `model-defaults.json`, `routing.json`, `lsp.json`, `plugins.json` in the app settings directory |
 
 Project settings override user-wide ones. Yaca only reads the `.claude` and `.agents` folders, so skills, subagents and plugins already installed for Claude Code work without copying.
 
@@ -138,7 +147,7 @@ Installed plugins are enabled by default, and their components are namespaced (`
 
 ## Model Router
 
-The router is a virtual provider (`router`) that picks a real model per message. A small decision model answers the questions (*signals*) you wrote in plain language, and the highest-priority matching rule (*decision*) chooses the model; otherwise the message goes to `default`. In the window it appears under "Router" once `routing.json` is valid, and is set up at the bottom of Settings → Providers; from the command line pick `--provider router`.
+The router is a virtual provider (`router`) that picks a real model per message. A small decision model answers the questions (*signals*) you wrote in plain language, and the highest-priority matching rule (*decision*) chooses the model; otherwise the message goes to `default`. In the window it appears under "Router" once `routing.json` is valid, and is set up in Settings → Models; from the command line pick `--provider router`.
 
 `routing.json`, next to `providers.json`:
 
@@ -174,6 +183,18 @@ Questions are `noul` (yes/no, answered with P(yes)) or `choice`; rules combine s
 
 The globe beside the panel button opens the browser column: one page per chat, shared with you, driven by the model through a built-in `browser` MCP server. Navigate, read, screenshot, click, type, run JavaScript, read the console and network log, or change the viewport. Pages cannot reach the app's commands, and downloads and uploads are blocked. Windows only for now.
 
+## Computer Use
+
+Computer Use is off by default; enable it under Settings → Environment & web (applies to new chats) or pass `--computer-use` to `yaca-cli`. It exposes three native tools implemented in `yaca-core`:
+
+- **`ComputerObserve`** — read-only inspection (`monitors`, `windows`, `snapshot`, `wait`). Captures screenshots with automatic DPI/scaling coordinate mapping and accessibility trees with numbered `e1..eN` element refs (excluding the taskbar by default).
+- **`ComputerAct`** — mouse and keyboard input (`click`, `double_click`, `right_click`, `middle_click`, `move`, `mouse_down`, `mouse_up`, `drag`, `scroll`, `type`, `set_value`, `key`, `key_down`, `key_up`, `wait`, and `batch` up to 10 steps). Targets accessibility refs/names or screenshot pixel coordinates tied to an `observation_id`.
+- **`ComputerWindow`** — `launch` applications and `focus`, `minimize`, `maximize`, `restore`, `move_resize`, or `close` top-level windows.
+
+**Safety and permissions.** `ComputerObserve` is read-only and works in Plan mode, while `ComputerAct` and `ComputerWindow` go through the `ComputerUse` permission gate (checked by the Decision or session model in Auto mode, or prompting before running). Pressing physical `Esc` (or `Ctrl+Alt+F12`) immediately aborts the active step and releases any held buttons or modifier keys.
+
+**Windows overlay.** On Windows desktop, active Computer Use renders a click-through animated edge glow around the target window (`aurora` or `teal`, configurable brightness), an optional click ripple, and a draggable floating status bar with a Stop button, quick-settings menu, and automatic HUD avoidance (sliding out of the way before a click lands under it). Overlays are excluded from screen captures by default (`WDA_EXCLUDEFROMCAPTURE`, toggleable with live preview in Settings → Environment & web). macOS (`osascript`/`screencapture`) and Linux (`xdotool`/`wmctrl`/`xrandr`/`scrot`/`grim`) backends are in `yaca-core` without the overlay and remain untested on real hosts.
+
 ## Phone Client
 
 An Android phone can attach to the desktop app's live chats: list projects and chats, open or attach to one, send messages and answer permission requests. The agent still runs on the desktop, and a turn started at the desk can be approved from the phone.
@@ -196,7 +217,7 @@ The Rust tests write an example of every message and event to `apps/android/core
 
 ## Known Gaps
 
-- **macOS and Linux bundles have never been built or run**, and updates there are untested. The browser column is Windows only: the engine interface is implemented for WebView2.
+- **macOS and Linux bundles have never been built or run**, and updates there are untested. The browser column is Windows only: the engine interface is implemented for WebView2. The macOS (`osascript`/`screencapture`) and Linux (`xdotool`/`wmctrl`/`xrandr`/`scrot`/`grim`) Computer Use backends have not been tested on real macOS or Linux hosts (Linux also lacks AT-SPI accessibility tree extraction), and the native desktop glow/HUD overlay currently renders on Windows only.
 - **No settings screen for the phone server:** enabling it, choosing a port, showing the QR code and revoking devices work only through the commands above.
 - **Phone-opened chats do not appear in the desktop sidebar**, and resuming one from the sidebar opens a second session on its journal.
 - **The phone has no profile switch.** Sent file downloads and rich previews are available on the desktop.
@@ -206,14 +227,16 @@ The Rust tests write an example of every message and event to `apps/android/core
 ## Architecture
 
 ```
-apps/desktop/src/       React and TypeScript UI
-apps/desktop/src-tauri/  Tauri desktop shell and installer
-apps/android/           Android app and Kotlin core
-crates/yaca-core/       agent loop, tools, permissions, checkpoints, model router
-crates/yaca-cli/        headless CLI over the core
-crates/yaca-evals/      evaluation runner
-crates/yaca-remote/     phone client's server (TLS + WebSocket)
-evals/                  evaluation tasks and Harbor integration
+apps/desktop/src/        React and TypeScript UI (`core/`, `ui/`, `i18n/`)
+apps/desktop/src-tauri/  Tauri desktop shell, browser column, Windows overlay, and installer
+apps/android/            Android app and Kotlin core
+crates/yaca-core/        agent loop, tools, permissions, checkpoints, model router, computer/
+crates/yaca-core/prompts/ system, subagent, and compaction prompt templates
+crates/yaca-cli/         headless CLI and `yaca serve`
+crates/yaca-evals/       evaluation runner
+crates/yaca-remote/      phone client's server (TLS + WebSocket)
+evals/                   evaluation tasks and Harbor integration
+docs/                    design system (`DESIGN.md`) and product intent (`PRODUCT.md`)
 ```
 
 The core knows nothing about windows or webviews: it consumes commands and emits an event stream, and the UI is a reactive projection of that stream.
@@ -230,8 +253,8 @@ npx tauri build --bundles nsis   # Windows installer in target/release/bundle/ns
 
 Pushing a `v*` tag matching the version in `apps/desktop/src-tauri/tauri.conf.json` runs `.github/workflows/release.yml`, which builds the installers and creates a draft release. Tags with a suffix are marked as pre-releases.
 
-Coding guidelines are in [CLAUDE.md](CLAUDE.md); open questions are in [TODO.md](TODO.md).
+Coding guidelines are in [AGENTS.md](AGENTS.md) ([CLAUDE.md](CLAUDE.md) is a symlink to it).
 
 ## License
 
-MIT
+[MIT](LICENSE)
