@@ -96,6 +96,9 @@ fn conversation() -> Vec<AgentEvent> {
             call_id: ids::call(1),
             chunk: GREET_TEXT.to_owned(),
         },
+        AgentEvent::ToolCallReviewed {
+            call_id: ids::call(1),
+        },
         AgentEvent::ToolCallFinished {
             call_id: ids::call(1),
             meta: tool_meta(4, None, false, vec![]),
@@ -162,6 +165,26 @@ fn conversation() -> Vec<AgentEvent> {
         AgentEvent::SubagentUsage {
             call_id: ids::call(1),
             tokens: nested_session::token_counts(2),
+        },
+        AgentEvent::SubagentMessage {
+            subagent_id: yaca_core::id::SubagentId::from("sub-1"),
+            call_id: ids::call(1),
+            agent: Some("reviewer".to_owned()),
+            title: Some("Review greet.rs".to_owned()),
+            text: "Check src/greet.rs for edge cases.".to_owned(),
+            at: ids::at(1_000),
+        },
+        AgentEvent::SubagentThinkingDelta {
+            subagent_id: yaca_core::id::SubagentId::from("sub-1"),
+            call_id: ids::call(1),
+            block_id: ids::block(3),
+            text: "Inspecting greet.rs first.".to_owned(),
+        },
+        AgentEvent::SubagentTextDelta {
+            subagent_id: yaca_core::id::SubagentId::from("sub-1"),
+            call_id: ids::call(1),
+            block_id: ids::block(4),
+            text: "No issues found in src/greet.rs.".to_owned(),
         },
         AgentEvent::RouteDecided {
             route: Some("long-context".to_owned()),

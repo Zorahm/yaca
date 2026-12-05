@@ -37,6 +37,7 @@ pub(crate) fn permission_kind_name(kind: &PermissionKind) -> &'static str {
         PermissionKind::ReadFile => "readFile",
         PermissionKind::FetchUrl => "fetchUrl",
         PermissionKind::McpWrite => "mcpWrite",
+        PermissionKind::ComputerUse => "computerUse",
     }
 }
 

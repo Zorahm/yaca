@@ -9,6 +9,7 @@ pub const AGENT_EVENTS: &[&str] = &[
     "thinkingDelta",
     "toolCallStarted",
     "toolCallProgress",
+    "toolCallReviewed",
     "toolCallFinished",
     "toolCallFailed",
     "toolCallRejected",
@@ -40,6 +41,9 @@ pub const AGENT_EVENTS: &[&str] = &[
     "contextCompacted",
     "summaryEdited",
     "subagentUsage",
+    "subagentMessage",
+    "subagentTextDelta",
+    "subagentThinkingDelta",
     "routeDecided",
     "usageUpdated",
     "turnFinished",
@@ -80,6 +84,7 @@ pub const COMMANDS: &[&str] = &[
     "approveProjectSettings",
     "setAutoCompact",
     "revertHunk",
+    "updateTodos",
 ];
 
 pub const CLIENT_MESSAGES: &[&str] = &["pair", "hello", "request"];
@@ -145,6 +150,7 @@ pub const PERMISSION_KINDS: &[&str] = &[
     "readFile",
     "fetchUrl",
     "mcpWrite",
+    "computerUse",
 ];
 
 pub const SCOPE_KEYS: &[&str] = &["tool", "directory", "commandPrefix", "domain", "mcpServer"];

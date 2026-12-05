@@ -42,6 +42,7 @@ pub fn permission_kinds() -> Vec<PermissionKind> {
         PermissionKind::ReadFile,
         PermissionKind::FetchUrl,
         PermissionKind::McpWrite,
+        PermissionKind::ComputerUse,
     ]
 }
 

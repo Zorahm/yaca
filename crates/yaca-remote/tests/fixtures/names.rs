@@ -18,6 +18,7 @@ pub fn agent_event_name(event: &AgentEvent) -> &'static str {
         AgentEvent::ToolCallPreparing { .. } => "toolCallPreparing",
         AgentEvent::ToolCallStarted { .. } => "toolCallStarted",
         AgentEvent::ToolCallProgress { .. } => "toolCallProgress",
+        AgentEvent::ToolCallReviewed { .. } => "toolCallReviewed",
         AgentEvent::ToolCallFinished { .. } => "toolCallFinished",
         AgentEvent::ToolCallFailed { .. } => "toolCallFailed",
         AgentEvent::ToolCallRejected { .. } => "toolCallRejected",
@@ -51,6 +52,9 @@ pub fn agent_event_name(event: &AgentEvent) -> &'static str {
         AgentEvent::ContextCompacted { .. } => "contextCompacted",
         AgentEvent::SummaryEdited { .. } => "summaryEdited",
         AgentEvent::SubagentUsage { .. } => "subagentUsage",
+        AgentEvent::SubagentMessage { .. } => "subagentMessage",
+        AgentEvent::SubagentTextDelta { .. } => "subagentTextDelta",
+        AgentEvent::SubagentThinkingDelta { .. } => "subagentThinkingDelta",
         AgentEvent::RouteDecided { .. } => "routeDecided",
         AgentEvent::UsageUpdated { .. } => "usageUpdated",
         AgentEvent::TurnFinished { .. } => "turnFinished",
@@ -93,6 +97,7 @@ pub fn command_name(command: &Command) -> &'static str {
         Command::ApproveProjectSettings => "approveProjectSettings",
         Command::SetAutoCompact { .. } => "setAutoCompact",
         Command::RevertHunk { .. } => "revertHunk",
+        Command::UpdateTodos { .. } => "updateTodos",
     }
 }
 

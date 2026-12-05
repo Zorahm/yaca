@@ -116,6 +116,7 @@ mod tests {
                 options: Vec::new(),
                 allow_other: true,
                 multi_select: false,
+                other_placeholder: None,
             },
         };
         assert_eq!(

@@ -4,7 +4,9 @@
 
 use yaca_core::event::SessionState;
 use yaca_core::isolation::Isolation;
-use yaca_core::usage::{ContextBreakdown, ModelInfo, Pricing, TokenCounts, UsageSnapshot};
+use yaca_core::usage::{
+    ContextBreakdown, ModelInfo, Pricing, SpendBreakdown, SpendPart, TokenCounts, UsageSnapshot,
+};
 use yaca_core::SessionMeta;
 use yaca_remote::protocol::ChatSummary;
 
@@ -36,10 +38,32 @@ pub fn usage_snapshot() -> UsageSnapshot {
             tools: 6_800,
             mcp_tools: 0,
             mcp_notes: 0,
+            subagents: 0,
+            decision: 0,
             messages: 37_000,
             reserved: 32_000,
         },
         cost_usd: 0.0427,
+        spend: SpendBreakdown {
+            main: SpendPart {
+                tokens: token_counts(3),
+                cost_usd: 0.0327,
+            },
+            subagents: SpendPart {
+                tokens: token_counts(1),
+                cost_usd: 0.008,
+            },
+            decision: SpendPart {
+                tokens: TokenCounts {
+                    input: 400,
+                    output: 60,
+                    cache_write: 0,
+                    cache_read: 0,
+                },
+                cost_usd: 0.002,
+            },
+            other: SpendPart::default(),
+        },
     }
 }
 

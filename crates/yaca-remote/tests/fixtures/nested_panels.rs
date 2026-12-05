@@ -29,6 +29,7 @@ fn sample(kind: &PermissionKind) -> (&'static str, &'static str) {
         PermissionKind::ReadFile => (".env", ".env"),
         PermissionKind::FetchUrl => ("docs.rs", "https://docs.rs/serde/latest/serde/"),
         PermissionKind::McpWrite => ("create_task", "{\"name\":\"Release notes\"}"),
+        PermissionKind::ComputerUse => ("click e3", "ComputerAct: click e3"),
     }
 }
 
@@ -156,14 +157,17 @@ pub fn question_requests() -> Vec<QuestionRequest> {
                 QuestionOption {
                     label: "cargo test".to_owned(),
                     description: Some("Runs the workspace tests.".to_owned()),
+                    recommended: true,
                 },
                 QuestionOption {
                     label: "nextest".to_owned(),
                     description: None,
+                    recommended: false,
                 },
             ],
             allow_other: true,
             multi_select: false,
+            other_placeholder: Some("e.g., cargo test -p yaca-core".to_owned()),
         },
         QuestionRequest {
             id: ids::request(21),
@@ -173,14 +177,17 @@ pub fn question_requests() -> Vec<QuestionRequest> {
                 QuestionOption {
                     label: "yaca-core".to_owned(),
                     description: None,
+                    recommended: false,
                 },
                 QuestionOption {
                     label: "yaca-remote".to_owned(),
                     description: None,
+                    recommended: false,
                 },
             ],
             allow_other: false,
             multi_select: true,
+            other_placeholder: None,
         },
     ]
 }

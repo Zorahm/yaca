@@ -74,6 +74,9 @@ pub fn all() -> Vec<Command> {
             path: "src/greet.rs".to_owned(),
             hunk_index: 0,
         },
+        Command::UpdateTodos {
+            items: crate::nested_panels::todo_items(),
+        },
     ];
 
     commands.extend(
