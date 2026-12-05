@@ -8,7 +8,12 @@
 use futures_util::StreamExt;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use std::error::Error;
+use std::time::Duration;
 use tokio_stream::wrappers::ReceiverStream;
+
+/// Maximum time to wait for the next SSE chunk before treating a stalled
+/// stream as a retryable network error.
+pub(super) const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
 
 use super::registry::ProviderSpec;
 use super::sse::SseDecoder;
@@ -165,11 +170,21 @@ pub(super) fn pump(resp: reqwest::Response, mut decode: impl StreamDecoder) -> P
         let mut decoder = SseDecoder::new();
         let mut bytes = resp.bytes_stream();
 
-        while let Some(chunk) = bytes.next().await {
-            let chunk = match chunk {
-                Ok(c) => c,
-                Err(e) => {
+        loop {
+            let chunk = match tokio::time::timeout(STREAM_IDLE_TIMEOUT, bytes.next()).await {
+                Ok(Some(Ok(c))) => c,
+                Ok(Some(Err(e))) => {
                     let _ = tx.send(Err(network_error(e))).await;
+                    return;
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    let _ = tx
+                        .send(Err(ProviderError::Network(format!(
+                            "stream stalled: no data received for {}s",
+                            STREAM_IDLE_TIMEOUT.as_secs()
+                        ))))
+                        .await;
                     return;
                 }
             };

@@ -193,8 +193,8 @@ async fn a_refused_command_never_runs() {
 async fn a_prefix_rule_covers_the_next_command_with_the_same_first_word() {
     let dir = TempProject::new();
     let provider = Arc::new(MockProvider::new(vec![
-        Turn::Events(runs("c1", "echo first > a.txt")),
-        Turn::Events(runs("c2", "echo second > b.txt")),
+        Turn::Events(runs("c1", "mkdir first")),
+        Turn::Events(runs("c2", "mkdir second")),
         Turn::Events(script_text("done")),
     ]));
     let handle = session(&dir, provider, Mode::Manual);
@@ -206,7 +206,7 @@ async fn a_prefix_rule_covers_the_next_command_with_the_same_first_word() {
         &mut rx,
         PermissionAnswer::AllowAlways {
             scope: ScopeKey::CommandPrefix {
-                prefix: "echo".into(),
+                prefix: "mkdir".into(),
             },
         },
     )
@@ -216,9 +216,66 @@ async fn a_prefix_rule_covers_the_next_command_with_the_same_first_word() {
         .iter()
         .filter(|e| matches!(e, AgentEvent::PermissionRequested { .. }))
         .count();
-    assert_eq!(asked, 1, "second `echo` should not ask again");
+    assert_eq!(asked, 1, "second `mkdir` should not ask again");
     // The second command ran under the rule, not just got past the question.
-    assert!(dir.path().join("b.txt").exists());
+    assert!(dir.path().join("second").is_dir());
+}
+
+#[tokio::test]
+async fn a_prefix_rule_does_not_cover_chained_or_redirected_commands() {
+    let dir = TempProject::new();
+    let provider = Arc::new(MockProvider::new(vec![
+        Turn::Events(runs("c1", "mkdir first")),
+        Turn::Events(runs("c2", "mkdir second; echo chained > chained.txt")),
+        Turn::Events(script_text("done")),
+    ]));
+    let handle = session(&dir, provider, Mode::Manual);
+    let mut rx = handle.subscribe();
+
+    ask(&handle, "run both").await;
+    // Approve `mkdir` by prefix on the first call.
+    let first = until(&mut rx, |e| {
+        matches!(e, AgentEvent::PermissionRequested { .. })
+    })
+    .await;
+    let AgentEvent::PermissionRequested { request } = first.last().unwrap() else {
+        unreachable!();
+    };
+    handle
+        .send(Command::AnswerPermission {
+            request_id: request.id.clone(),
+            answer: PermissionAnswer::AllowAlways {
+                scope: ScopeKey::CommandPrefix {
+                    prefix: "mkdir".into(),
+                },
+            },
+        })
+        .await
+        .unwrap();
+
+    // The second command chains a non-matching command and redirects output, so
+    // the `mkdir` prefix rule must NOT silently allow it — a second prompt fires.
+    let second = until(&mut rx, |e| {
+        matches!(e, AgentEvent::PermissionRequested { .. })
+    })
+    .await;
+    let AgentEvent::PermissionRequested { request: req2 } = second.last().unwrap() else {
+        unreachable!();
+    };
+    handle
+        .send(Command::AnswerPermission {
+            request_id: req2.id.clone(),
+            answer: PermissionAnswer::Deny {
+                reason: Some("chained command refused".into()),
+            },
+        })
+        .await
+        .unwrap();
+
+    let rest = until_within(&mut rx, Duration::from_secs(30), is_turn_over).await;
+    let names: Vec<_> = rest.iter().map(AgentEvent::kind).collect();
+    assert!(names.contains(&"toolCallDenied"), "{names:?}");
+    assert!(!dir.path().join("chained.txt").exists());
 }
 
 #[tokio::test]

@@ -18,20 +18,27 @@ use super::Unsaved;
 /// How many skipped directories the question names. The rest are counted.
 pub const LISTED_DIRS: usize = 5;
 
-/// What an action in additional roots loses for good, whatever it is.
+/// What an action outside the primary checkpointed root loses for good.
 ///
 /// The checkpoints snapshot the primary root and nothing else, so a write,
-/// delete or move that lands in an additional root is not covered by any
-/// rollback. Every such action is reported this way. `None` when none of the
-/// paths is in an additional root.
+/// delete or move that lands in an additional root or an external path outside
+/// the project is not covered by any rollback. `None` when every path lies
+/// inside the primary root.
 pub fn outside_checkpoint<'a>(
     ws: &Workspace,
     paths: impl IntoIterator<Item = &'a Path>,
 ) -> Option<Unsaved> {
     let mut roots: Vec<String> = Vec::new();
     for path in paths {
-        if ws.in_additional(path) {
-            let text = crate::workspace::roots::plain(ws.root_for(path));
+        let label = if ws.in_additional(path) {
+            Some(crate::workspace::roots::plain(ws.root_for(path)))
+        } else if ws.is_outside(path) {
+            let dir = path.parent().unwrap_or(path);
+            Some(crate::workspace::roots::plain(dir))
+        } else {
+            None
+        };
+        if let Some(text) = label {
             if !roots.contains(&text) {
                 roots.push(text);
             }

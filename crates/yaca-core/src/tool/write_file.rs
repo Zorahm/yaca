@@ -28,7 +28,7 @@ impl Tool for WriteFile {
 
     fn properties(&self) -> Value {
         json!({
-            "path": { "type": "string", "description": "Path relative to the project root." },
+            "path": { "type": "string", "description": "File path (relative to the project root, or an absolute path)." },
             "content": { "type": "string", "description": "Full content of the file." },
         })
     }
@@ -43,6 +43,10 @@ impl Tool for WriteFile {
 
     fn intents(&self) -> &'static [Intent] {
         &[Intent::Agent]
+    }
+
+    fn deferred(&self) -> bool {
+        false
     }
 
     fn target(&self, input: &Value) -> Option<String> {
@@ -177,14 +181,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn writing_outside_project_is_rejected() {
+    async fn writing_outside_chat_is_rejected_and_code_external_marks_unsaved() {
         let dir = TempDir::new();
-        let (ctx, _ws) = ctx_for(&dir);
+        let chat_ws = Workspace::open(dir.path()).unwrap().for_chat();
+        let (chat_ctx, _) = crate::tool::tests_support::ctx_on(chat_ws);
 
         let err = WriteFile
-            .run(&ctx, json!({ "path": "../outside.rs", "content": "x" }))
+            .run(&chat_ctx, json!({ "path": "../outside.rs", "content": "x" }))
             .await
             .unwrap_err();
         assert!(matches!(err, ToolError::Rejected(_)), "got {err:?}");
+
+        let outside = TempDir::new();
+        let target = outside.path().join("ext.rs");
+        let target_str = target.to_string_lossy().to_string();
+        let (code_ctx, code_ws) = ctx_for(&dir);
+        let need = WriteFile
+            .permission(&code_ws, &json!({ "path": target_str, "content": "x" }))
+            .expect("external write requires permission");
+        assert!(need.unsaved.is_some(), "external write is outside checkpoints");
+
+        WriteFile
+            .run(&code_ctx, json!({ "path": target_str, "content": "x\n" }))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "x\n");
     }
 }

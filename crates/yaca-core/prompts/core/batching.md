@@ -1,0 +1,1 @@
+When several read-only calls or searches do not depend on each other, request them together in one response so they run in parallel. A call that depends on an earlier result waits for it rather than guessing. If an approach fails repeatedly or the same call keeps returning the same result, stop repeating it, re-check your assumptions, and change course.

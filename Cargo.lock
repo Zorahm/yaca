@@ -6539,6 +6539,7 @@ dependencies = [
  "tracing",
  "ts-rs",
  "uuid",
+ "windows",
  "windows-sys 0.61.2",
  "yaml-rust2",
  "zip 2.6.1",
@@ -6566,6 +6567,8 @@ dependencies = [
  "ts-rs",
  "webview2-com",
  "windows",
+ "windows-numerics",
+ "windows-sys 0.61.2",
  "yaca-core",
  "yaca-remote",
 ]

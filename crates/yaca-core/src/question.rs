@@ -17,6 +17,10 @@ pub const MIN_OPTIONS: usize = 2;
 /// next to the keys that pick them (1–6, §5.7-style) and stop being read.
 pub const MAX_OPTIONS: usize = 6;
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// One ready answer the human can pick.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -26,6 +30,10 @@ pub struct QuestionOption {
     pub label: String,
     /// One line under the label, saying what picking it means.
     pub description: Option<String>,
+    /// Marks the option as the recommended default without auto-selecting it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(optional, as = "Option<bool>")]
+    pub recommended: bool,
 }
 
 /// A question on screen, as the feed draws it.
@@ -43,6 +51,10 @@ pub struct QuestionRequest {
     pub allow_other: bool,
     /// Several options may be picked at once.
     pub multi_select: bool,
+    /// Optional domain-specific placeholder for the custom answer field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub other_placeholder: Option<String>,
 }
 
 /// What the human did with a question.
@@ -68,6 +80,7 @@ pub struct Question {
     pub options: Vec<QuestionOption>,
     pub allow_other: bool,
     pub multi_select: bool,
+    pub other_placeholder: Option<String>,
 }
 
 impl Question {
@@ -79,6 +92,7 @@ impl Question {
             options: self.options,
             allow_other: self.allow_other,
             multi_select: self.multi_select,
+            other_placeholder: self.other_placeholder,
         }
     }
 }
@@ -146,10 +160,12 @@ mod tests {
                 .map(|i| QuestionOption {
                     label: format!("option {i}"),
                     description: None,
+                    recommended: false,
                 })
                 .collect(),
             allow_other,
             multi_select,
+            other_placeholder: None,
         }
         .into_request(RequestId::from("req_1"), CallId::from("call_1"))
     }

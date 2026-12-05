@@ -6,8 +6,9 @@ use serde_json::{json, Value};
 
 use super::{Narration, Tool, ToolCtx, ToolOutput};
 use crate::error::ToolError;
-use crate::event::{AgentEvent, TodoItem, TodoStatus};
+use crate::event::{TodoItem, TodoStatus};
 use crate::intent::Intent;
+use crate::session::todos::TodoPatch;
 
 pub struct TodoWrite;
 
@@ -18,19 +19,21 @@ impl Tool for TodoWrite {
     }
 
     fn description(&self) -> &'static str {
-        "Write or update the task list. The list is shown to the human \
-         and replaced as a whole: send it completely each time. \
-         Exactly one task may be in status inProgress."
+        "Write or update the task list shown to the human. Pass `todos` to replace the \
+         list as a whole, or pass `updates` to patch/add/remove individual tasks without \
+         resending the entire list. Allowed statuses: pending, inProgress, completed. \
+         At most one task may be in status inProgress."
     }
 
     fn properties(&self) -> Value {
         json!({
             "todos": {
                 "type": "array",
+                "description": "Full replacement task list (replaces all current tasks).",
                 "items": {
                     "type": "object",
                     "properties": {
-                        "content": { "type": "string" },
+                        "content": { "type": "string", "minLength": 1 },
                         "status": {
                             "type": "string",
                             "enum": ["pending", "inProgress", "completed"],
@@ -40,11 +43,43 @@ impl Tool for TodoWrite {
                     "additionalProperties": false,
                 },
             },
+            "updates": {
+                "type": "array",
+                "description": "Incremental updates to existing tasks (matched by 0-based `index` or `match`) or new tasks (provide `content` without `index`/`match`).",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "index": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "0-based index of the task to update or remove.",
+                        },
+                        "match": {
+                            "type": "string",
+                            "description": "Text to match an existing task when `index` is omitted.",
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": "New text for the matched task, or text of a new task.",
+                        },
+                        "status": {
+                            "type": "string",
+                            "enum": ["pending", "inProgress", "completed"],
+                        },
+                        "remove": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Remove the matched task when true.",
+                        },
+                    },
+                    "additionalProperties": false,
+                },
+            },
         })
     }
 
     fn required(&self) -> &'static [&'static str] {
-        &["todos"]
+        &[]
     }
 
     fn narration(&self) -> Narration {
@@ -56,38 +91,61 @@ impl Tool for TodoWrite {
     }
 
     async fn run(&self, ctx: &ToolCtx, input: Value) -> Result<ToolOutput, ToolError> {
-        let items: Vec<TodoItem> = serde_json::from_value(input["todos"].clone())
-            .map_err(|e| ToolError::failed(format!("failed to parse todos: {e}")))?;
-
-        let in_progress = items
-            .iter()
-            .filter(|i| i.status == TodoStatus::InProgress)
-            .count();
-        if in_progress > 1 {
-            return Err(ToolError::failed(
-                "at most one task may be in status inProgress",
+        let has_todos = !input["todos"].is_null();
+        let has_updates = !input["updates"].is_null();
+        if has_todos && has_updates {
+            return Err(ToolError::failed_with(
+                "pass either `todos` or `updates`, not both",
+                "Call TodoWrite with either `todos` (full replace) or `updates` (incremental patch).",
             ));
         }
 
-        ctx.events.emit(AgentEvent::TodosUpdated {
-            items: items.clone(),
-        });
+        let items = if has_todos {
+            let parsed: Vec<TodoItem> = serde_json::from_value(input["todos"].clone())
+                .map_err(|e| ToolError::failed(format!("failed to parse todos: {e}")))?;
+            ctx.todos.apply_tool_replace(parsed)?
+        } else if has_updates {
+            let patches: Vec<TodoPatch> = serde_json::from_value(input["updates"].clone())
+                .map_err(|e| ToolError::failed(format!("failed to parse updates: {e}")))?;
+            ctx.todos.apply_tool_updates(patches)?
+        } else {
+            return Err(ToolError::failed_with(
+                "todos or updates is required",
+                "Pass `todos` to set the full task list or `updates` to update specific tasks.",
+            ));
+        };
 
         let done = items
             .iter()
             .filter(|i| i.status == TodoStatus::Completed)
             .count();
-        Ok(ToolOutput::new(format!(
+        let active = items
+            .iter()
+            .find(|i| i.status == TodoStatus::InProgress)
+            .map(|i| i.content.as_str());
+        let pending = items
+            .iter()
+            .filter(|i| i.status == TodoStatus::Pending)
+            .count();
+
+        let mut summary = format!(
             "Task list updated: {done} of {} completed\n",
             items.len()
-        ))
-        .items(items.len() as u32))
+        );
+        if let Some(current) = active {
+            summary.push_str(&format!("Current inProgress: \"{current}\"\n"));
+        } else if pending > 0 {
+            summary.push_str("No task is currently inProgress.\n");
+        }
+
+        Ok(ToolOutput::new(summary).items(items.len() as u32))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::event::AgentEvent;
     use crate::testutil::TempDir;
     use crate::tool::tests_support::ctx_with_events;
 
@@ -112,6 +170,50 @@ mod tests {
             AgentEvent::TodosUpdated { items } => {
                 assert_eq!(items.len(), 3);
                 assert_eq!(items[1].status, TodoStatus::InProgress);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn incremental_updates_modify_existing_list() {
+        let dir = TempDir::new();
+        let (ctx, mut rx) = ctx_with_events(&dir);
+
+        TodoWrite
+            .run(
+                &ctx,
+                json!({ "todos": [
+                    { "content": "read spec", "status": "inProgress" },
+                    { "content": "write core", "status": "pending" },
+                ]}),
+            )
+            .await
+            .unwrap();
+        let _ = rx.try_recv().unwrap();
+
+        let out = TodoWrite
+            .run(
+                &ctx,
+                json!({ "updates": [
+                    { "index": 0, "status": "completed" },
+                    { "match": "write core", "status": "inProgress" },
+                    { "content": "verify UI" },
+                ]}),
+            )
+            .await
+            .unwrap();
+
+        assert!(out.text.contains("1 of 3 completed"));
+        assert!(out.text.contains("Current inProgress: \"write core\""));
+
+        match rx.try_recv().unwrap() {
+            AgentEvent::TodosUpdated { items } => {
+                assert_eq!(items.len(), 3);
+                assert_eq!(items[0].status, TodoStatus::Completed);
+                assert_eq!(items[1].status, TodoStatus::InProgress);
+                assert_eq!(items[2].content, "verify UI");
+                assert_eq!(items[2].status, TodoStatus::Pending);
             }
             other => panic!("unexpected event: {other:?}"),
         }

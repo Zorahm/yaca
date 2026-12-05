@@ -42,6 +42,9 @@ const PREVIEW_EDGE: u32 = 320;
 /// Where pasted images are kept, under the project's `.yaca`.
 const PASTED_DIR: &str = "pasted";
 
+/// Where Computer Use screenshots are kept, under the project's `.yaca`.
+const CU_DIR: &str = "cu";
+
 /// An image ready to be sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picture {
@@ -243,8 +246,19 @@ pub fn original(path: &Path) -> Result<String, PictureError> {
 /// attachment chip, the journal, the card of a reopened session. Named by its
 /// content, so pasting the same screenshot twice keeps one copy.
 pub fn stash(project_root: &Path, bytes: &[u8]) -> Result<PathBuf, PictureError> {
+    stash_in(project_root, PASTED_DIR, bytes)
+}
+
+/// Saves a Computer Use screenshot under `<project>/.yaca/cu/` so the UI feed
+/// can preview it and the model can reference or embed it later (e.g. via
+/// `ReadImage` or in reports).
+pub fn stash_cu(project_root: &Path, bytes: &[u8]) -> Result<PathBuf, PictureError> {
+    stash_in(project_root, CU_DIR, bytes)
+}
+
+fn stash_in(project_root: &Path, subdir: &str, bytes: &[u8]) -> Result<PathBuf, PictureError> {
     let format = format_of(bytes).ok_or(PictureError::NotAPicture)?;
-    let dir = crate::project::dir(project_root).join(PASTED_DIR);
+    let dir = crate::project::dir(project_root).join(subdir);
     std::fs::create_dir_all(&dir)?;
 
     let name = blake3::hash(bytes).to_hex();

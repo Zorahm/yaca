@@ -87,7 +87,19 @@ async fn the_agent_asks_the_small_model_and_reads_its_answer() {
 
     let mut rx = handle.subscribe();
     ask(&handle, "look at this diff").await;
-    until(&mut rx, is_turn_over).await;
+    let events = until(&mut rx, is_turn_over).await;
+
+    let usage = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            yaca_core::event::AgentEvent::UsageUpdated { usage } => Some(*usage),
+            _ => None,
+        })
+        .expect("no usage reported");
+    assert_eq!(usage.spend.main.tokens.input, 100);
+    assert_eq!(usage.spend.decision.tokens.input, 100);
+    assert_eq!(usage.total.input, 200);
 
     // The small model got the question as the agent wrote it, under its own id.
     let seen = small.seen.lock().unwrap();
@@ -113,7 +125,11 @@ async fn the_tool_is_in_the_request_only_when_there_is_a_small_model() {
         until(&mut rx, is_turn_over).await;
 
         let first = agent.seen.lock().unwrap()[0].clone();
-        first.tools.iter().any(|t| t.name == "Decision")
+        first
+            .tools
+            .iter()
+            .find(|t| t.name == "ToolSearch")
+            .is_some_and(|t| t.description.contains("- Decision:"))
     };
 
     let small = Arc::new(MockProvider::text("unused"));

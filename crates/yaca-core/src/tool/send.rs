@@ -27,7 +27,7 @@ impl Tool for Send {
         "Send"
     }
     fn description(&self) -> &'static str {
-        "Send a file from your workspace to the user in chat. Use this when you create a final file, image, chart, screenshot or document (.docx, .pdf, .png, .csv, etc.) to show or deliver. The application chooses the preview from the file type. You receive only a receipt; do not repeat the file contents."
+        "Send a final file from your workspace to the user in chat. Call this once per deliverable only after all edits and checks (such as ReadImage or document inspection) are complete—never send intermediate drafts or re-send an unchanged file. The application chooses the preview from the file type. You receive only a receipt; do not repeat the file contents."
     }
     fn properties(&self) -> Value {
         json!({
@@ -65,7 +65,7 @@ impl Tool for Send {
         .await
         .map_err(|e| ToolError::failed(e.to_string()))??;
         let text = format!(
-            "Success: File '{}' ({} bytes) was sent to the user ({}).",
+            "Success: File '{}' ({} bytes) is now delivered and visible to the user ({}). Do not call Send for this file again unless you modify it.",
             file.name,
             file.size,
             match file.render_type {

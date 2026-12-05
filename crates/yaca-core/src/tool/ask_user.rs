@@ -25,14 +25,17 @@ impl Tool for AskUser {
         "Ask the human a question with ready options and wait for the answer. Use it when \
          the next step depends on a choice only the human can make (which approach, which \
          file, which of several readings of the request) and the choices are known. Give \
-         2 to 6 options with short labels. Unless allow_other is false, the human may \
-         also type an answer of their own. Choose the kind of choice with multi_select: \
-         false (default) is radio, one option; if the human also types text, only the \
-         text comes back. true is checkboxes, any number of options; ticked options \
-         and typed text all come back together. The answer comes back as this call's \
-         result and the turn goes on from there. Do not use it to ask permission for an action: \
-         actions that need permission are asked for by the system when you make them, \
-         and do not use it for questions you can settle by reading the code."
+         2 to 6 distinct options with short, scannable labels and optional descriptions \
+         explaining the trade-off. Mark at most one option with `recommended: true` when \
+         there is a clear default. Unless allow_other is false, the human may also type \
+         an answer of their own (customize its hint with `other_placeholder` when helpful). \
+         Choose the kind of choice with multi_select: false (default) is radio, one option; \
+         if the human types a custom answer, only the text comes back. true is checkboxes, \
+         any number of options; ticked options and typed text all come back together. The \
+         answer comes back as this call's result and the turn goes on from there. Do not \
+         use it to ask permission for an action: actions that need permission are asked for \
+         by the system when you make them, and do not use it for questions you can settle \
+         by reading the code."
     }
 
     fn properties(&self) -> Value {
@@ -54,12 +57,18 @@ impl Tool for AskUser {
                         "label": {
                             "type": "string",
                             "minLength": 1,
-                            "description": "Short name of the option, shown on its button.",
+                            "description": "Short name of the option (1-5 words), shown on its button.",
                         },
                         "description": {
                             "type": "string",
                             "description": "Optional line under the label saying what \
                                             picking it means.",
+                        },
+                        "recommended": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Optional badge highlighting this choice as the \
+                                            recommended default.",
                         },
                     },
                     "required": ["label"],
@@ -72,6 +81,11 @@ impl Tool for AskUser {
                 "description": "Whether the human may type an answer of their own. \
                                 Default true; set false only when the options are \
                                 exhaustive.",
+            },
+            "other_placeholder": {
+                "type": "string",
+                "description": "Optional example or hint shown inside the custom answer \
+                                input when allow_other is true.",
             },
             "multi_select": {
                 "type": "boolean",
@@ -159,6 +173,7 @@ fn parse(input: &Value) -> Result<Question, ToolError> {
         ));
     }
 
+    let mut seen_labels = std::collections::HashSet::new();
     let options = raw
         .iter()
         .map(|option| {
@@ -172,23 +187,38 @@ fn parse(input: &Value) -> Result<Question, ToolError> {
                         "Every option of AskUser needs a non-empty `label`.",
                     )
                 })?;
+            if !seen_labels.insert(label.to_lowercase()) {
+                return Err(ToolError::failed_with(
+                    format!("duplicate option label: {label}"),
+                    "Every option of AskUser needs a distinct `label`.",
+                ));
+            }
             let description = option["description"]
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
+            let recommended = option["recommended"].as_bool().unwrap_or(false);
             Ok(QuestionOption {
                 label: label.to_string(),
                 description,
+                recommended,
             })
         })
         .collect::<Result<Vec<_>, ToolError>>()?;
+
+    let other_placeholder = input["other_placeholder"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     Ok(Question {
         question: question.to_string(),
         options,
         allow_other: input["allow_other"].as_bool().unwrap_or(true),
         multi_select: input["multi_select"].as_bool().unwrap_or(false),
+        other_placeholder,
     })
 }
 
@@ -359,5 +389,21 @@ mod tests {
             AskUser.target(&call(options(2))).as_deref(),
             Some("Which way?")
         );
+    }
+
+    #[test]
+    fn duplicate_option_labels_are_rejected_and_new_fields_parse() {
+        let dup = call(json!([{ "label": "Fast" }, { "label": "fast" }]));
+        assert!(parse(&dup).is_err());
+
+        let mut rich = call(json!([
+            { "label": "PostgreSQL", "description": "Best for relational data", "recommended": true },
+            { "label": "SQLite" },
+        ]));
+        rich["other_placeholder"] = json!("  e.g., DuckDB  ");
+        let parsed = parse(&rich).unwrap();
+        assert!(parsed.options[0].recommended);
+        assert!(!parsed.options[1].recommended);
+        assert_eq!(parsed.other_placeholder.as_deref(), Some("e.g., DuckDB"));
     }
 }

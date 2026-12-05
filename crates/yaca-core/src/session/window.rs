@@ -9,15 +9,18 @@
 //! Requests and usage snapshots share the same prepared prompt and schemas.
 //! The conversation's weight is still measured on every snapshot.
 
+use std::collections::HashSet;
+
 use crate::intent::Intent;
 use crate::mcp::TOOL_PREFIX;
+use crate::message::{ContentBlock, Message};
 use crate::profile::Profile;
 use crate::provider::ToolSchema;
 use crate::usage::{ContextBreakdown, UsageSnapshot};
 
 use super::binding::{self, Fingerprint};
 use super::turn::Worker;
-use super::{compact, prompt};
+use super::prompt;
 
 /// The size of each part of a request, in characters.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -29,12 +32,15 @@ struct Weights {
     tools: usize,
     mcp_tools: usize,
     mcp_notes: usize,
+    subagents: usize,
+    decision: usize,
     messages: usize,
 }
 
 pub(super) struct RequestHead {
     intent: Intent,
     profile: Profile,
+    loaded_len: usize,
     pub(super) system: String,
     pub(super) tools: Vec<ToolSchema>,
     pub(super) fingerprint: Fingerprint,
@@ -43,13 +49,13 @@ pub(super) struct RequestHead {
 
 impl Worker {
     /// The session context is fixed after startup. A refreshed registry and
-    /// its MCP notes invalidate this slot together in `take_mcp`.
+    /// its MCP notes invalidate this slot together in `take_mcp`, and activating
+    /// deferred tools via `ToolSearch` grows `loaded_len`.
     pub(super) fn head(&mut self, intent: Intent, profile: Profile) -> &RequestHead {
-        if self
-            .request_head
-            .as_ref()
-            .is_none_or(|head| (head.intent, head.profile) != (intent, profile))
-        {
+        let loaded_len = self.loaded_tools.lock().unwrap().len();
+        if self.request_head.as_ref().is_none_or(|head| {
+            (head.intent, head.profile, head.loaded_len) != (intent, profile, loaded_len)
+        }) {
             self.request_head = Some(self.build_head(intent, profile));
         }
         // The slot was either current or filled above.
@@ -57,27 +63,38 @@ impl Worker {
     }
 
     fn build_head(&self, intent: Intent, profile: Profile) -> RequestHead {
-        let system = prompt::build_with_memory(
-            self.ws.root(),
+        let loaded = self.loaded_tools.lock().unwrap().clone();
+        let mut caps = prompt::PromptCapabilities::from_registry_with_defer(
+            &self.registry,
             intent,
             profile,
-            self.instructions.as_deref(),
-            self.shared.shell,
-            self.memory.as_deref(),
-            self.skills.as_deref(),
+            self.shared.sandbox,
+            self.shared.defer_tools,
         );
-        let system = prompt::with_commit_attribution(system, self.shared.co_author_commits);
-        let system = prompt::with_mcp(system, self.agents_section.as_deref());
-        // After the project's own sections, ahead of the MCP servers': it is
-        // the human's setup speaking, not an external program.
-        let system = prompt::with_mcp(system, self.plugin_context.as_deref());
-        let system = prompt::with_mcp(system, self.mcp_notes.as_deref());
-        let tools = self.registry.schemas(intent, profile);
+        caps.headless = self.shared.headless;
+        let system = prompt::build_lead(&prompt::LeadPrompt {
+            project_root: self.ws.root(),
+            intent,
+            profile,
+            shell: self.shared.shell,
+            caps,
+            co_author_commits: self.shared.co_author_commits,
+            instructions: self.instructions.as_deref(),
+            skills: self.skills.as_deref(),
+            agents: self.agents_section.as_deref(),
+            plugin_context: self.plugin_context.as_deref(),
+            memory: self.memory.as_deref(),
+            mcp_notes: self.mcp_notes.as_deref(),
+        });
+        let tools =
+            self.registry
+                .schemas_for(intent, profile, &loaded, self.shared.defer_tools);
         let fingerprint = binding::fingerprint(&system, &tools);
         let weights = self.head_weights(&system, &tools);
         RequestHead {
             intent,
             profile,
+            loaded_len: loaded.len(),
             system,
             tools,
             fingerprint,
@@ -94,7 +111,10 @@ impl Worker {
             (state.mode.intent(), state.profile)
         };
         let mut weights = self.head(intent, profile).weights;
-        weights.messages = compact::weight(&self.history);
+        let (messages, hist_subagents, hist_decision) = history_weights(&self.history);
+        weights.messages = messages;
+        weights.subagents += hist_subagents;
+        weights.decision += hist_decision;
         usage.breakdown = ContextBreakdown {
             reserved: self
                 .compact_limit()
@@ -106,23 +126,25 @@ impl Worker {
 
     fn head_weights(&self, system: &str, tools: &[ToolSchema]) -> Weights {
         // Each section goes into the prompt after a newline of its own
-        // (`prompt::build_with_memory`), and that newline is the section's.
+        // (`prompt::build_lead`), and that newline is the section's.
         let section = |text: Option<String>| text.map_or(0, |s| s.chars().count() + 1);
         // The plugins' start-up context is standing instructions too.
         let instructions = section(self.instructions.as_deref().map(prompt::project_section))
             + section(self.plugin_context.as_deref().map(str::to_string));
         let memory = section(self.memory.as_deref().map(prompt::memory_section));
         let skills = section(self.skills.as_deref().map(prompt::skills_section));
+        let agents_section = section(self.agents_section.as_deref().map(str::to_string));
         let mcp_notes = section(self.mcp_notes.as_deref().map(str::to_string));
 
         let mut weights = Weights {
             system_prompt: system
                 .chars()
                 .count()
-                .saturating_sub(instructions + memory + skills + mcp_notes),
+                .saturating_sub(instructions + memory + skills + agents_section + mcp_notes),
             instructions,
             memory,
             skills,
+            subagents: agents_section,
             mcp_notes,
             ..Weights::default()
         };
@@ -130,7 +152,11 @@ impl Worker {
             let size = tool.name.chars().count()
                 + tool.description.chars().count()
                 + tool.input_schema.to_string().chars().count();
-            if tool.name.starts_with(TOOL_PREFIX) {
+            if tool.name == "Task" {
+                weights.subagents += size;
+            } else if tool.name == "Decision" {
+                weights.decision += size;
+            } else if tool.name.starts_with(TOOL_PREFIX) {
                 weights.mcp_tools += size;
             } else {
                 weights.tools += size;
@@ -138,6 +164,57 @@ impl Worker {
         }
         weights
     }
+}
+
+/// Splits conversation history weight into ordinary messages, `Task` (subagent)
+/// calls/reports, and `Decision` calls/answers.
+fn history_weights(messages: &[Message]) -> (usize, usize, usize) {
+    let mut task_ids: HashSet<&str> = HashSet::new();
+    let mut decision_ids: HashSet<&str> = HashSet::new();
+    let mut msg_weight = 0usize;
+    let mut subagent_weight = 0usize;
+    let mut decision_weight = 0usize;
+
+    for message in messages {
+        for block in &message.content {
+            match block {
+                ContentBlock::ToolUse { id, name, input } => {
+                    let size = input.to_string().chars().count();
+                    if name == "Task" {
+                        task_ids.insert(id.as_str());
+                        subagent_weight += size;
+                    } else if name == "Decision" {
+                        decision_ids.insert(id.as_str());
+                        decision_weight += size;
+                    } else {
+                        msg_weight += size;
+                    }
+                }
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    ..
+                } => {
+                    let size = content.chars().count();
+                    if task_ids.contains(tool_use_id.as_str()) {
+                        subagent_weight += size;
+                    } else if decision_ids.contains(tool_use_id.as_str()) {
+                        decision_weight += size;
+                    } else {
+                        msg_weight += size;
+                    }
+                }
+                ContentBlock::Text { text } => msg_weight += text.chars().count(),
+                ContentBlock::Thinking { thinking, .. } => msg_weight += thinking.chars().count(),
+                ContentBlock::RedactedThinking { data } => msg_weight += data.chars().count(),
+                ContentBlock::Image { width, height, .. } => {
+                    // Same pixel-to-char ratio as `compact::weight`.
+                    msg_weight += crate::picture::tokens(*width, *height) as usize * 4;
+                }
+            }
+        }
+    }
+    (msg_weight, subagent_weight, decision_weight)
 }
 
 /// Shares `used` tokens out by weight.
@@ -152,6 +229,8 @@ fn split(used: u32, w: Weights) -> ContextBreakdown {
         + w.tools
         + w.mcp_tools
         + w.mcp_notes
+        + w.subagents
+        + w.decision
         + w.messages;
     if used == 0 || total == 0 {
         return ContextBreakdown::default();
@@ -167,6 +246,8 @@ fn split(used: u32, w: Weights) -> ContextBreakdown {
         tools: share(w.tools),
         mcp_tools: share(w.mcp_tools),
         mcp_notes: share(w.mcp_notes),
+        subagents: share(w.subagents),
+        decision: share(w.decision),
         ..Default::default()
     };
     let head = out.system_prompt
@@ -175,7 +256,9 @@ fn split(used: u32, w: Weights) -> ContextBreakdown {
         + out.skills
         + out.tools
         + out.mcp_tools
-        + out.mcp_notes;
+        + out.mcp_notes
+        + out.subagents
+        + out.decision;
     out.messages = used - head;
     out
 }
@@ -192,6 +275,8 @@ mod tests {
             + b.tools
             + b.mcp_tools
             + b.mcp_notes
+            + b.subagents
+            + b.decision
             + b.messages
     }
 
@@ -205,11 +290,48 @@ mod tests {
             tools: 19_013,
             mcp_tools: 12_007,
             mcp_notes: 3_301,
+            subagents: 4_200,
+            decision: 1_150,
             messages: 335_917,
         };
         for used in [1, 999, 24_800, 388_901] {
             assert_eq!(occupied(&split(used, weights)), used);
         }
+    }
+
+    #[test]
+    fn task_and_decision_history_blocks_are_split_from_plain_messages() {
+        let history = vec![
+            Message::user_text("inspect"),
+            Message::assistant(vec![
+                ContentBlock::ToolUse {
+                    id: "t1".into(),
+                    name: "Task".into(),
+                    input: serde_json::json!({"prompt": "find parsers"}),
+                },
+                ContentBlock::ToolUse {
+                    id: "d1".into(),
+                    name: "Decision".into(),
+                    input: serde_json::json!({"question": "safe?"}),
+                },
+            ]),
+            Message::tool_results(vec![
+                ContentBlock::ToolResult {
+                    tool_use_id: "t1".into(),
+                    content: "Found in dates.rs".into(),
+                    is_error: false,
+                },
+                ContentBlock::ToolResult {
+                    tool_use_id: "d1".into(),
+                    content: "yes".into(),
+                    is_error: false,
+                },
+            ]),
+        ];
+        let (msg, sub, dec) = history_weights(&history);
+        assert_eq!(msg, "inspect".len());
+        assert!(sub > "Found in dates.rs".len());
+        assert!(dec > "yes".len());
     }
 
     #[test]

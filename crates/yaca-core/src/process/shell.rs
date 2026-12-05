@@ -73,6 +73,44 @@ fn pwsh_installed() -> bool {
     })
 }
 
+/// Which Unix shell commands run through.
+///
+/// Prefers `bash` when installed (matching what models and Linux tasks expect:
+/// `[[`, `pipefail`, `source`, arrays, process substitution) and falls back to
+/// POSIX `/bin/sh` on minimal images without bash.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnixShell {
+    BinBash,
+    UsrBinBash,
+    Sh,
+}
+
+#[cfg(unix)]
+impl UnixShell {
+    pub fn path(self) -> &'static str {
+        match self {
+            UnixShell::BinBash => "/bin/bash",
+            UnixShell::UsrBinBash => "/usr/bin/bash",
+            UnixShell::Sh => "/bin/sh",
+        }
+    }
+}
+
+#[cfg(unix)]
+fn detect_unix_shell() -> UnixShell {
+    static FOUND: std::sync::OnceLock<UnixShell> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| {
+        if Path::new("/bin/bash").is_file() {
+            UnixShell::BinBash
+        } else if Path::new("/usr/bin/bash").is_file() {
+            UnixShell::UsrBinBash
+        } else {
+            UnixShell::Sh
+        }
+    })
+}
+
 /// The shell a session's commands run through.
 ///
 /// Settled when the session opens and the same until it closes: the system
@@ -84,6 +122,8 @@ fn pwsh_installed() -> bool {
 pub struct Shell {
     #[cfg(windows)]
     powershell: PowerShell,
+    #[cfg(unix)]
+    unix: UnixShell,
 }
 
 impl Shell {
@@ -102,7 +142,9 @@ impl Shell {
 
     #[cfg(unix)]
     pub fn resolve(_choice: ShellChoice) -> Shell {
-        Shell {}
+        Shell {
+            unix: detect_unix_shell(),
+        }
     }
 
     /// How the shell is named where a human reads it (§5.7 detail, system
@@ -111,12 +153,17 @@ impl Shell {
         #[cfg(windows)]
         return self.powershell.exe();
         #[cfg(unix)]
-        return "/bin/sh";
+        return self.unix.path();
     }
 
     #[cfg(windows)]
     pub fn powershell(self) -> PowerShell {
         self.powershell
+    }
+
+    #[cfg(unix)]
+    pub fn unix(self) -> UnixShell {
+        self.unix
     }
 }
 
@@ -263,12 +310,21 @@ fn build_command(
 ) -> std::io::Result<std::process::Command> {
     #[cfg(target_os = "linux")]
     if sandbox.enabled {
-        return super::sandbox::linux_bwrap_command(command, cwd, &sandbox.writable_roots);
+        return super::sandbox::linux_bwrap_command(
+            shell.name(),
+            command,
+            cwd,
+            &sandbox.writable_roots,
+        );
     }
     #[cfg(target_os = "macos")]
     if sandbox.enabled {
         let _ = cwd;
-        return super::sandbox::macos_seatbelt_command(command, &sandbox.writable_roots);
+        return super::sandbox::macos_seatbelt_command(
+            shell.name(),
+            command,
+            &sandbox.writable_roots,
+        );
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let _ = (cwd, sandbox);
@@ -356,10 +412,10 @@ fn shell_command(shell: Shell, command: &str) -> std::io::Result<std::process::C
 }
 
 #[cfg(unix)]
-fn shell_command(_shell: Shell, command: &str) -> std::io::Result<std::process::Command> {
+fn shell_command(shell: Shell, command: &str) -> std::io::Result<std::process::Command> {
     use std::os::unix::process::CommandExt;
 
-    let mut cmd = std::process::Command::new("/bin/sh");
+    let mut cmd = std::process::Command::new(shell.unix.path());
     cmd.arg("-c").arg(command);
     // Its own process group, so stopping it reaches what it started (kill.rs).
     cmd.process_group(0);

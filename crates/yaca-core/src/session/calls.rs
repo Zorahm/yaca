@@ -62,6 +62,8 @@ const STOPPED_BY_HUMAN: &str = "The user doesn't want to proceed with this tool 
 pub(super) struct Caller {
     pub(super) shared: Arc<Shared>,
     pub(super) registry: Arc<ToolRegistry>,
+    /// Deferred tool names activated in this caller (lead agent or subagent).
+    pub(super) loaded_tools: Arc<std::sync::Mutex<Vec<String>>>,
     /// Whose registry of read files the calls check (§8). A subagent has its
     /// own: what it read, the agent has not.
     pub(super) ws: Arc<Workspace>,
@@ -71,6 +73,9 @@ pub(super) struct Caller {
     /// subagent gets the same two, so it knows what the project keeps.
     pub(super) memory: Option<Arc<MemoryIndex>>,
     pub(super) skills: Option<Arc<Listing>>,
+    /// Standing context emitted by `SessionStart` plugin hooks. A subagent
+    /// works in the same project and follows the same session-level notes.
+    pub(super) plugin_context: Option<Arc<str>>,
     /// What the agent's prompt says about the MCP servers. A subagent has the
     /// same tools, so it is told the same.
     pub(super) mcp_notes: Option<Arc<str>>,
@@ -316,7 +321,7 @@ impl Caller {
             turn_id: turn_id.clone(),
             call_id: call_id.clone(),
             tool: call.name.clone(),
-            description,
+            description: description.clone(),
             target,
             input: input.clone(),
             parent: self.under.clone(),
@@ -427,12 +432,19 @@ impl Caller {
             };
             // Auto: a model reads the call before the human is bothered. Its
             // "safe" removes the question; anything else leaves it.
-            if matches!(gate, Gate::Ask)
-                && !force_ask
-                && self.reviewable(&need)
-                && self.review_approves(&need, cancel).await
-            {
-                gate = Gate::Pass;
+            if matches!(gate, Gate::Ask) && !force_ask && self.reviewable(&need) {
+                match self.review_call(&need, cancel).await {
+                    crate::permission::review::ReviewVerdict::ApprovedByDecision => {
+                        gate = Gate::Pass;
+                        self.emit(AgentEvent::ToolCallReviewed {
+                            call_id: call_id.clone(),
+                        });
+                    }
+                    crate::permission::review::ReviewVerdict::ApprovedByChat => {
+                        gate = Gate::Pass;
+                    }
+                    crate::permission::review::ReviewVerdict::AskHuman => {}
+                }
             }
             match gate {
                 Gate::Pass => {}
@@ -461,6 +473,18 @@ impl Caller {
             checkpoints::create(&self.shared, reason).await;
         }
 
+        let (intent, profile, bypass) = {
+            let state = self.shared.state.lock().unwrap();
+            (state.mode.intent(), state.profile, state.bypass)
+        };
+        let tool_search = self.shared.defer_tools.then(|| {
+            crate::tool::tool_search::ToolSearchCatalog::new(
+                self.registry.clone(),
+                intent,
+                profile,
+                self.loaded_tools.clone(),
+            )
+        });
         let ctx = ToolCtx {
             ws: self.ws.clone(),
             processes: self.shared.processes.clone(),
@@ -469,15 +493,21 @@ impl Caller {
             cancel: cancel.clone(),
             // A subagent does not send another: the agent is the one who sees
             // the whole task and decides how to split it.
-            agents: self
-                .under
-                .is_none()
-                .then(|| Subagents::new(self.clone(), turn_id.clone(), call_id.clone())),
+            agents: self.under.is_none().then(|| {
+                Subagents::new(
+                    self.clone(),
+                    turn_id.clone(),
+                    call_id.clone(),
+                    description.clone(),
+                )
+            }),
             // A question belongs to the call that asks it, a subagent's too.
             questions: Some(Questions::new(self.shared.clone(), call_id.clone())),
             vision: self.shared.sees(&self.model()),
             shell: self.shared.shell,
             sandbox: self.shared.sandbox,
+            bypass,
+            tool_search,
             respect_robots: self.shared.respect_robots,
             aside_ledger: Some(self.shared.ledger.clone()),
             decision_pricing: self.shared.decision_pricing.unwrap_or_default(),
@@ -502,6 +532,7 @@ impl Caller {
             transcript: self.shared.recorder.as_ref().map(|r| r.transcript()),
             lsp: Some(self.shared.lsp.clone()),
             skills: self.shared.skills.clone(),
+            todos: self.shared.todos.clone(),
         };
 
         // Copied only when a post hook will read it: most calls have none, and

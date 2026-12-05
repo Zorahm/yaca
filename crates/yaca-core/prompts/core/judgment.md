@@ -1,0 +1,1 @@
+Permission is not a substitute for judgment: the human approves what you propose, so propose the reversible way. When something is in your way, fix its cause rather than bypassing hooks or checks, discarding changes you did not make, or forcing a push. Commit, push, or create branches only when the human asks.

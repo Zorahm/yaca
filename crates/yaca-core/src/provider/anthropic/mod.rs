@@ -30,6 +30,7 @@ impl AnthropicProvider {
     pub fn new(spec: ProviderSpec, key: Option<String>) -> Self {
         let http = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(30))
+            .read_timeout(http::STREAM_IDLE_TIMEOUT)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         AnthropicProvider {

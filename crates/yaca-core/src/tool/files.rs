@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::change::{ChangeKind, FileDiff, FileFact};
 use crate::error::ToolError;
-use crate::permission::{invariant, unsaved, PermissionKind, PermissionNeed};
+use crate::permission::{invariant, secrets, unsaved, Invariant, PermissionKind, PermissionNeed};
 use crate::workspace::{ReadRecord, Workspace};
 
 use super::ToolCtx;
@@ -20,6 +20,28 @@ pub(crate) fn starts(ws: &Workspace, given: Option<PathBuf>) -> Vec<PathBuf> {
         Some(path) => vec![path],
         None => ws.roots().into_iter().map(Path::to_path_buf).collect(),
     }
+}
+
+/// The question about reading `abs` when it is either a protected secret path
+/// (asked in every mode via [`Invariant::SecretFile`]) or a path outside all
+/// workspace roots (asked in interactive modes, allowed under bypass).
+pub(crate) fn read_need(
+    ws: &Workspace,
+    tool: &str,
+    raw: &str,
+    abs: PathBuf,
+) -> Option<PermissionNeed> {
+    let is_secret = secrets::is_secret_path(&abs);
+    if !is_secret && !ws.is_outside(&abs) {
+        return None;
+    }
+    let mut need = PermissionNeed::new(PermissionKind::ReadFile, tool, raw)
+        .detail(ws.display(&abs))
+        .path(abs);
+    if is_secret {
+        need = need.invariant(Invariant::SecretFile);
+    }
+    Some(need)
 }
 
 /// The question about editing file `abs` (§5.7). One for `Write` and `Edit`.

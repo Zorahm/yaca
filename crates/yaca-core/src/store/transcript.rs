@@ -60,7 +60,10 @@ pub fn entries(records: &[Record]) -> Vec<Entry> {
                 }
             }
             // The human's side of the log is tool results and the summary.
-            Record::Message { .. } | Record::Prefix { .. } | Record::Renamed { .. } => {}
+            Record::Message { .. }
+            | Record::Prefix { .. }
+            | Record::Renamed { .. }
+            | Record::Subagent { .. } => {}
         }
     }
     out

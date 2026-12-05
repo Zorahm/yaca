@@ -129,11 +129,12 @@ impl Tool for Skill {
                 } else {
                     format!("{text}\n\nFollow the skill above for: {args}")
                 };
-                let report = agents
-                    .run(task, skill.agent.clone(), None, &ctx.cancel)
+                let reply = agents
+                    .run(task, skill.agent.clone(), None, None, &ctx.cancel)
                     .await?;
                 return Ok(ToolOutput::new(format!(
-                    "The skill `{name}` ran in a subagent of its own. Its report:\n{report}"
+                    "The skill `{name}` ran in a subagent of its own (subagent_id: {}). Its report:\n{}",
+                    reply.subagent_id, reply.report
                 )));
             }
             return Ok(ToolOutput::new(text).truncated(cut));

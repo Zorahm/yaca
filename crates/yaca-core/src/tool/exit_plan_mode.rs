@@ -46,6 +46,10 @@ impl Tool for ExitPlanMode {
         &[Intent::Plan]
     }
 
+    fn deferred(&self) -> bool {
+        false
+    }
+
     async fn run(&self, ctx: &ToolCtx, input: Value) -> Result<ToolOutput, ToolError> {
         let plan = input["plan"]
             .as_str()

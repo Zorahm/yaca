@@ -26,6 +26,9 @@ use super::questions::Questions;
 /// Identical calls in a row after which the human is asked.
 pub(super) const REPEAT_LIMIT: u32 = 3;
 
+/// Consecutive repeat warnings allowed in headless mode before stopping the turn.
+const MAX_HEADLESS_WARNINGS: u32 = 3;
+
 /// What the model reads when the human lets a repeating turn go on.
 ///
 /// The question went to the human; the model does not know it was asked, and
@@ -58,6 +61,7 @@ pub(super) struct Repeat {
 pub(super) struct RepeatGuard {
     last: Option<Signature>,
     run: u32,
+    warnings: u32,
 }
 
 impl RepeatGuard {
@@ -96,6 +100,9 @@ impl RepeatGuard {
             if self.last.as_ref() == Some(&signature) {
                 self.run += 1;
             } else {
+                if self.last.is_some() {
+                    self.warnings = 0;
+                }
                 self.run = 1;
                 self.last = Some(signature);
             }
@@ -110,6 +117,28 @@ impl RepeatGuard {
             }
         }
         found
+    }
+
+    /// Headless handling for a detected repeat: warns the model to change
+    /// course rather than aborting immediately on an auto-dismissed prompt,
+    /// stopping only if it keeps repeating after multiple consecutive warnings.
+    pub(super) fn headless_check(&mut self) -> (Flow, ContentBlock) {
+        self.warnings += 1;
+        if self.warnings < MAX_HEADLESS_WARNINGS {
+            (
+                Flow::Go,
+                ContentBlock::Text {
+                    text: CHANGE_COURSE.to_string(),
+                },
+            )
+        } else {
+            (
+                Flow::Stop,
+                ContentBlock::Text {
+                    text: STOPPED_ON_REPEAT.to_string(),
+                },
+            )
+        }
     }
 }
 
@@ -140,14 +169,17 @@ pub(super) async fn put_to_human(
             QuestionOption {
                 label: "Continue".to_string(),
                 description: Some("The model will receive a warning and try a different approach".to_string()),
+                recommended: false,
             },
             QuestionOption {
                 label: "Stop".to_string(),
                 description: Some("End the turn; you will then decide what to do next".to_string()),
+                recommended: false,
             },
         ],
         allow_other: true,
         multi_select: false,
+        other_placeholder: None,
     };
 
     let note = |text: String| ContentBlock::Text { text };
@@ -258,5 +290,27 @@ mod tests {
         assert!(batch(&mut guard, &["4"], "same").is_none());
         assert!(batch(&mut guard, &["5"], "same").is_none());
         assert!(batch(&mut guard, &["6"], "same").is_some());
+    }
+
+    #[test]
+    fn headless_mode_warns_before_stopping_and_resets_when_model_changes_course() {
+        let mut guard = RepeatGuard::default();
+        assert!(batch(&mut guard, &["1", "2", "3"], "same").is_some());
+        let (flow, note) = guard.headless_check();
+        assert!(matches!(flow, Flow::Go));
+        assert!(matches!(note, ContentBlock::Text { text } if text.contains("[loop check]")));
+
+        assert!(batch(&mut guard, &["4", "5", "6"], "same").is_some());
+        assert!(matches!(guard.headless_check().0, Flow::Go));
+
+        // Third consecutive repeat without changing course stops the turn.
+        assert!(batch(&mut guard, &["7", "8", "9"], "same").is_some());
+        assert!(matches!(guard.headless_check().0, Flow::Stop));
+
+        // Changing calls resets the warning streak.
+        let other = call("x", "Grep", json!({ "pattern": "fn" }));
+        guard.observe(&[other], &[result("x", "hit")]);
+        assert!(batch(&mut guard, &["10", "11", "12"], "same").is_some());
+        assert!(matches!(guard.headless_check().0, Flow::Go));
     }
 }

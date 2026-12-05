@@ -7,6 +7,8 @@ use serde_json::{json, Value};
 use super::{Narration, Tool, ToolCtx, ToolOutput};
 use crate::error::ToolError;
 use crate::intent::Intent;
+use crate::permission::PermissionNeed;
+use crate::workspace::Workspace;
 
 const MAX_RESULTS: usize = 200;
 
@@ -56,8 +58,18 @@ impl Tool for Glob {
         &[Intent::Plan, Intent::Agent]
     }
 
+    fn deferred(&self) -> bool {
+        false
+    }
+
     fn target(&self, input: &Value) -> Option<String> {
         input["pattern"].as_str().map(str::to_owned)
+    }
+
+    fn permission(&self, ws: &Workspace, input: &Value) -> Option<PermissionNeed> {
+        let raw = input["path"].as_str()?;
+        let abs = ws.resolve_new(raw).ok()?;
+        super::files::read_need(ws, self.name(), raw, abs)
     }
 
     async fn run(&self, ctx: &ToolCtx, input: Value) -> Result<ToolOutput, ToolError> {
@@ -79,6 +91,7 @@ impl Tool for Glob {
 
         let ws = ctx.ws.clone();
         let cancel = ctx.cancel.clone();
+        let bypass = ctx.bypass;
 
         // The walk is synchronous and may be long — move it off the reactor.
         let found = tokio::task::spawn_blocking(move || {
@@ -92,12 +105,12 @@ impl Tool for Glob {
                     if !entry.file_type().is_some_and(|t| t.is_file()) {
                         continue;
                     }
-                    if crate::permission::secrets::is_secret_path(entry.path()) {
+                    if !bypass && crate::permission::secrets::is_secret_path(entry.path()) {
                         continue;
                     }
-                    // Matched inside the root that holds the file, shown as
-                    // the root form (absolute for an additional root).
-                    if !matcher.is_match(ws.within_root(entry.path())) {
+                    // Matched inside the root (or explicit external directory)
+                    // that holds the file, shown as the workspace display form.
+                    if !matcher.is_match(ws.within_base(start, entry.path())) {
                         continue;
                     }
                     let mtime = entry

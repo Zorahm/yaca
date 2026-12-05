@@ -167,6 +167,11 @@ impl Tool for DeleteDir {
 fn refusal(ws: &Workspace, abs: &Path) -> Option<ToolError> {
     // Every root, not only the project's: a root is the boundary the session
     // works inside, and deleting it would delete the boundary with its contents.
+    if abs.parent().is_none() {
+        return Some(ToolError::rejected(
+            "this is a filesystem root; it cannot be deleted",
+        ));
+    }
     if abs == ws.root() {
         return Some(ToolError::rejected(
             "this is the project root; it cannot be deleted entirely",

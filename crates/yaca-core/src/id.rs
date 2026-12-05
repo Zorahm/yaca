@@ -133,6 +133,11 @@ string_id!(
     QueuedId,
     "qmsg"
 );
+string_id!(
+    /// A persistent subagent conversation held inside a parent session.
+    SubagentId,
+    "sub"
+);
 
 /// Milliseconds since the epoch. A plain `number` in TS; fits within 2^53 until the 287th millennium.
 pub fn now_ms() -> u64 {

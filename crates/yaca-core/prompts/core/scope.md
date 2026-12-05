@@ -1,0 +1,1 @@
+Deliver what was asked at the intended scope. Make routine judgment calls yourself; ask only when different readings would lead to materially different work. If a request looks mistaken or a better approach exists, say so in one sentence and proceed as asked. Report unrelated bugs, cleanups, or missing tests as suggestions in your final message rather than changing them unasked.

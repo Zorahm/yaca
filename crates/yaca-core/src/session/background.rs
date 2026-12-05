@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::ToolError;
 use crate::event::{AgentEvent, ToolMeta};
-use crate::id::{CallId, TurnId};
+use crate::id::{CallId, SubagentId, TurnId};
 use crate::message::{ContentBlock, Message, Role};
 use crate::tool::ToolOutput;
 
@@ -34,7 +34,9 @@ use super::turn::Worker;
 
 /// What a background subagent came back with, for the agent to read.
 pub(super) struct Report {
-    /// The `Task` call that sent it: the name the agent knows it by.
+    /// The persistent subagent conversation id, used for follow-up messages.
+    subagent_id: SubagentId,
+    /// The `Task` call that sent it.
     row: CallId,
     /// The report, or why there is none.
     outcome: Result<String, String>,
@@ -43,11 +45,14 @@ pub(super) struct Report {
 impl Report {
     fn for_model(self) -> ContentBlock {
         let text = match self.outcome {
-            Ok(report) => format!("[background subagent {} has reported]\n{report}", self.row),
+            Ok(report) => format!(
+                "[background subagent {} (call {}) has reported]\n{report}",
+                self.subagent_id, self.row
+            ),
             Err(why) => format!(
-                "[background subagent {} failed and wrote no report]\n{why}\nWhat it \
+                "[background subagent {} (call {}) failed and wrote no report]\n{why}\nWhat it \
                  changed before failing is in the working tree: look before going on.",
-                self.row
+                self.subagent_id, self.row
             ),
         };
         ContentBlock::Text { text }
@@ -129,43 +134,51 @@ impl Background {
 }
 
 impl Subagents {
-    /// Sends a subagent on `task` and returns without waiting for it.
+    /// Sends a message to a new or existing subagent and returns without waiting for it.
     pub(crate) fn send(
         &self,
         task: String,
         agent: Option<String>,
         model: Option<String>,
+        subagent_id: Option<SubagentId>,
         cancel: &CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
-        // An agent or a model nobody has fails the call now, not in the
+        // An unknown subagent, agent, or model fails the call now, not in the
         // background.
-        self.agent(agent.as_deref())?;
-        self.model(model.as_deref())?;
+        let prepared = self.prepare(agent, model, subagent_id)?;
+        let id = prepared.id.clone();
         let agents = self.clone();
         let cancel = cancel.clone();
         let shared = self.sender.shared.clone();
         shared.background.sent();
         tokio::spawn(async move {
             let started = Instant::now();
-            let outcome = agents.run(task, agent, model, &cancel).await;
-            let report = agents.close_row(outcome, started.elapsed().as_millis() as u32);
+            let subagent_id = prepared.id.clone();
+            let outcome = agents.execute(prepared, task, &cancel).await;
+            let report =
+                agents.close_row(subagent_id, outcome, started.elapsed().as_millis() as u32);
             shared.background.finish(report);
         });
 
         Ok(ToolOutput::new(format!(
-            "Subagent {} is working in the background. Its report will be given to you \
-             when it is ready, with no call from you: go on with your own work \
-             meanwhile, and leave what you handed over to it. If nothing is left for \
-             you to do until it reports, end your message and you will be woken with \
-             the report.",
-            self.row
+            "Subagent {} (call {}) is working in the background. Its reply will be given to you \
+             when it is ready, with no call from you: go on with your own work meanwhile, and \
+             leave what you handed over to it. If nothing is left for you to do until it reports, \
+             end your message and you will be woken with the reply. Pass `subagent_id: \"{id}\"` \
+             to Task later if you need to continue interacting with this subagent.",
+            id, self.row
         ))
         .detached())
     }
 
     /// The end of the `Task` row, which `calls` left open for a detached
     /// call: the same events it sends for one that returns in place.
-    fn close_row(&self, outcome: Result<String, ToolError>, duration_ms: u32) -> Report {
+    fn close_row(
+        &self,
+        subagent_id: SubagentId,
+        outcome: Result<String, ToolError>,
+        duration_ms: u32,
+    ) -> Report {
         let call_id = self.row.clone();
         let emit = |event| self.sender.emit(event);
         let outcome = match outcome {
@@ -199,6 +212,7 @@ impl Subagents {
             }
         };
         Report {
+            subagent_id,
             row: self.row.clone(),
             outcome,
         }

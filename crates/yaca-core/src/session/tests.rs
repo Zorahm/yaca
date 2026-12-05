@@ -404,18 +404,22 @@ async fn routing_usage_adds_to_cost_without_inflating_context() {
 }
 
 #[tokio::test]
-async fn escaping_project_boundary_is_rejection_not_failure() {
+async fn escaping_chat_boundary_is_rejection_not_failure() {
     let dir = TempDir::new();
 
-    let provider = MockProvider::new(vec![
+    let provider = Arc::new(MockProvider::new(vec![
         Turn::Events(script_tool_call(
             "toolu_1",
             "Read",
             json!({ "path": "../../secrets.env", "description": "Peeking outside" }),
         )),
         Turn::Events(script_text("Did not work.")),
-    ]);
-    let handle = session(&dir, provider, Mode::Plan);
+    ]));
+    let mut cfg = SessionConfig::new(dir.path());
+    cfg.mode = Mode::Plan;
+    cfg.profile = Profile::Chat;
+    cfg.journal = None;
+    let handle = spawn(cfg, provider).unwrap();
     let mut rx = handle.subscribe();
 
     ask(&handle, "read neighboring project").await;
@@ -582,31 +586,48 @@ async fn plan_mode_does_not_give_writing_tools_to_model() {
 
     let seen = provider.seen.lock().unwrap();
     let tools: Vec<_> = seen[0].tools.iter().map(|t| t.name.as_str()).collect();
+    // Core tools + ToolSearch are sent up front; deferred read-only tools are
+    // cataloged in ToolSearch without any writing tools leaking into Plan.
     assert_eq!(
         tools,
         vec![
-            // Asked in Plan too: a question is a read of the human, not a write.
-            "AskUser",
             "Bash",
             "ExitPlanMode",
             "Glob",
             "Grep",
             "Read",
-            "ReadImage",
-            "Send",
-            // Shows a file to the human and writes nothing.
-            "SendText",
-            // Read-only, so offered in plan as well as in agent.
-            // Allowed in plan: naming the conversation changes nothing on disk.
-            "SetTitle",
-            "Skill",
-            // The mode binds a subagent as it binds the agent.
-            "Task",
-            "TodoWrite",
-            "WebFetch",
-            "WebSearch"
+            "ToolSearch",
         ]
     );
+    let search = seen[0]
+        .tools
+        .iter()
+        .find(|t| t.name == "ToolSearch")
+        .unwrap();
+    for allowed in [
+        "AskUser",
+        "ReadImage",
+        "Send",
+        "SendText",
+        "SetTitle",
+        "Skill",
+        "Task",
+        "TodoWrite",
+        "WebFetch",
+        "WebSearch",
+    ] {
+        assert!(
+            search.description.contains(&format!("- {allowed}:")),
+            "{allowed} missing from ToolSearch catalog: {}",
+            search.description
+        );
+    }
+    for writing in ["Write", "Edit", "Delete", "DeleteDir", "Move", "BashOutput"] {
+        assert!(
+            !search.description.contains(&format!("- {writing}:")),
+            "{writing} leaked into Plan ToolSearch catalog"
+        );
+    }
     assert!(seen[0].system.contains("Mode: plan"));
 }
 
@@ -640,9 +661,15 @@ async fn mode_change_is_observable_and_propagates_to_next_request() {
 
     let seen = provider.seen.lock().unwrap();
     let tools: Vec<_> = seen[0].tools.iter().map(|t| t.name.as_str()).collect();
-    assert!(tools.contains(&"TodoWrite"));
     assert!(tools.contains(&"ExitPlanMode"));
+    assert!(tools.contains(&"ToolSearch"));
     assert!(!tools.contains(&"Edit"));
+    let search = seen[0]
+        .tools
+        .iter()
+        .find(|t| t.name == "ToolSearch")
+        .unwrap();
+    assert!(search.description.contains("- TodoWrite:"));
 }
 
 #[tokio::test]

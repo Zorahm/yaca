@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::event::AgentEvent;
-use crate::id::TurnId;
+use crate::id::{SubagentId, TurnId};
 use crate::message::Message;
 use crate::session::binding::Fingerprint;
 use crate::session::log::EventLog;
@@ -160,6 +160,27 @@ impl Recorder {
         self.messages.append(&Record::Prefix {
             turn: turn.clone(),
             fingerprint: fingerprint.clone(),
+        });
+    }
+
+    /// Saves a persistent subagent's conversation state so follow-up messages
+    /// from the lead agent still work after reopening the session.
+    pub fn subagent(
+        &self,
+        turn: &TurnId,
+        subagent_id: &SubagentId,
+        agent: Option<String>,
+        model: Option<String>,
+        loaded_tools: Vec<String>,
+        history: Vec<Message>,
+    ) {
+        self.messages.append(&Record::Subagent {
+            turn: turn.clone(),
+            subagent_id: subagent_id.clone(),
+            agent,
+            model,
+            loaded_tools,
+            history,
         });
     }
 

@@ -9,6 +9,7 @@
 //! <chats>/<project>-<hash>/<id>.jsonl           the feed, event per line
 //! <chats>/<project>-<hash>/<id>.messages.jsonl  the model's history, as it was sent
 //! <chats>/<project>-<hash>/<id>.meta.json       the index the panel reads
+//! <chats>/<project>-<hash>/logs/<hash of id>/   whole output of commands the model saw clipped
 //! ```
 //!
 //! Only the third one is derived, and it is derived on purpose: an index that
@@ -66,6 +67,10 @@ pub(crate) fn copy_workspace(source: &Path, destination: &Path) -> std::io::Resu
     Ok(())
 }
 
+/// The folder under a project's chats folder that holds the sessions' command
+/// logs, one folder per session ([`SessionStore::logs_dir`]).
+const LOGS_DIR: &str = "logs";
+
 pub struct SessionStore {
     /// The project's own folder under the chats folder, where its journals
     /// are — not the project.
@@ -83,6 +88,16 @@ impl SessionStore {
             .join("workspaces")
             .join(blake3::hash(id.to_string().as_bytes()).to_hex().as_str())
     }
+    /// Where the whole output of the session's commands is kept when the
+    /// model was shown only part of it (`tool::bash`). Next to the journals
+    /// rather than in the project: a log is the conversation's, and it goes
+    /// when the conversation is deleted. Hashed like [`Self::chat_workspace`].
+    pub fn logs_dir(&self, id: &SessionId) -> PathBuf {
+        self.root
+            .join(LOGS_DIR)
+            .join(blake3::hash(id.to_string().as_bytes()).to_hex().as_str())
+    }
+
     /// The sessions `project` has under the chats folder `chats`
     /// ([`chats_dir`] in the applications, a temporary folder in tests).
     pub fn open(chats: &Path, project: &Path) -> Self {
@@ -197,6 +212,12 @@ impl SessionStore {
         // The `workspaces` folder is shared by the project's chats; an empty
         // one is nobody's, and the next chat makes it again.
         let _ = std::fs::remove_dir(self.root.join("workspaces"));
+        match std::fs::remove_dir_all(self.logs_dir(id)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(CoreError::Io(e)),
+        }
+        let _ = std::fs::remove_dir(self.root.join(LOGS_DIR));
         // An isolated chat's checkout is a folder in the project, and git's
         // record of it has to go too or a later `git worktree add` sees a
         // worktree that is no longer there. The branch stays: the commits on it

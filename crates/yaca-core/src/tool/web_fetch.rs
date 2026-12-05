@@ -162,7 +162,7 @@ impl Tool for $kind {
             };
             let result = tokio::select! {
                 _ = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
-                result = tokio::time::timeout(std::time::Duration::from_secs(60), super::decision::collect_text(setup.provider.as_ref(), request, ctx, ctx.web_fetch_pricing)) => result,
+                result = tokio::time::timeout(std::time::Duration::from_secs(60), super::decision::collect_text(setup.provider.as_ref(), request, ctx, ctx.web_fetch_pricing, crate::usage::SpendKind::Other)) => result,
             };
             match result {
                 Ok(Ok(text)) if !text.trim().is_empty() => text,
@@ -367,9 +367,10 @@ mod tests {
             .unwrap();
         let recorded = ledger.take();
         assert_eq!(recorded.len(), 1);
-        assert_eq!(recorded[0].0.input, 100);
-        assert_eq!(recorded[0].0.output, 20);
-        assert!(recorded[0].1.cost(recorded[0].0) > 0.0);
+        assert_eq!(recorded[0].0, crate::usage::SpendKind::Other);
+        assert_eq!(recorded[0].1.input, 100);
+        assert_eq!(recorded[0].1.output, 20);
+        assert!(recorded[0].2.cost(recorded[0].1) > 0.0);
         assert!(out.text.contains("A short summary."));
         assert!(!out.text.contains("Original page facts."));
         let seen = mock.seen.lock().unwrap();

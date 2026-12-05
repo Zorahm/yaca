@@ -126,7 +126,7 @@ pub fn write(
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| stem.to_string());
 
-    let path = ws.resolve_new(&rel(name))?;
+    let path = ws.resolve_new_inside(&rel(name))?;
     let existed = path.is_file();
     let dir = dir_of(ws);
     fs::create_dir_all(&dir)?;
@@ -142,7 +142,7 @@ pub fn write(
 /// The note's full text, front matter included.
 pub fn read(ws: &Workspace, name: &str) -> Result<String, ToolError> {
     check_name(name)?;
-    let path = ws.resolve_new(&rel(name))?;
+    let path = ws.resolve_new_inside(&rel(name))?;
     if !path.is_file() {
         return Err(ToolError::failed(format!("note {name} does not exist")));
     }
@@ -151,7 +151,7 @@ pub fn read(ws: &Workspace, name: &str) -> Result<String, ToolError> {
 
 pub fn delete(ws: &Workspace, name: &str) -> Result<(), ToolError> {
     check_name(name)?;
-    let path = ws.resolve_new(&rel(name))?;
+    let path = ws.resolve_new_inside(&rel(name))?;
     if !path.is_file() {
         return Err(ToolError::failed(format!("note {name} does not exist")));
     }

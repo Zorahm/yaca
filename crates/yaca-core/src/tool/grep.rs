@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use super::{Narration, Tool, ToolCtx, ToolOutput};
 use crate::error::ToolError;
 use crate::intent::Intent;
-use crate::permission::{secrets, Invariant, PermissionKind, PermissionNeed};
+use crate::permission::{secrets, PermissionNeed};
 use crate::workspace::Workspace;
 use excerpts::{Excerpts, Hit, DEFAULT_LIMIT, MAX_LIMIT, MAX_OUTPUT_BYTES};
 
@@ -149,6 +149,10 @@ impl Tool for Grep {
         &[Intent::Plan, Intent::Agent]
     }
 
+    fn deferred(&self) -> bool {
+        false
+    }
+
     fn target(&self, input: &Value) -> Option<String> {
         input["pattern"].as_str().map(str::to_owned)
     }
@@ -156,15 +160,7 @@ impl Tool for Grep {
     fn permission(&self, ws: &Workspace, input: &Value) -> Option<PermissionNeed> {
         let raw = input["path"].as_str()?;
         let abs = ws.resolve_new(raw).ok()?;
-        if !secrets::is_secret_path(&abs) {
-            return None;
-        }
-        Some(
-            PermissionNeed::new(PermissionKind::ReadFile, self.name(), raw)
-                .detail(ws.display(&abs))
-                .path(abs)
-                .invariant(Invariant::SecretFile),
-        )
+        super::files::read_need(ws, self.name(), raw, abs)
     }
 
     async fn run(&self, ctx: &ToolCtx, input: Value) -> Result<ToolOutput, ToolError> {
@@ -219,6 +215,7 @@ impl Tool for Grep {
         );
         let ws = ctx.ws.clone();
         let cancel = ctx.cancel.clone();
+        let bypass = ctx.bypass;
         let limit = self.deadline;
         let deadline = Instant::now() + limit;
 
@@ -243,7 +240,7 @@ impl Tool for Grep {
                     if !entry.file_type().is_some_and(|t| t.is_file()) {
                         continue;
                     }
-                    if !explicit_secret && secrets::is_secret_path(entry.path()) {
+                    if !bypass && !explicit_secret && secrets::is_secret_path(entry.path()) {
                         continue;
                     }
                     if entry.metadata().map(|m| m.len()).unwrap_or(0) > MAX_FILE_BYTES {
@@ -251,7 +248,7 @@ impl Tool for Grep {
                     }
                     if path_filter
                         .as_ref()
-                        .is_some_and(|m| !m.is_match(ws.within_root(entry.path())))
+                        .is_some_and(|m| !m.is_match(ws.within_base(start, entry.path())))
                     {
                         continue;
                     }

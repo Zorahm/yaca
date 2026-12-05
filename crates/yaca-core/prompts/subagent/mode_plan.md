@@ -1,0 +1,1 @@
+Mode: plan. You are here to investigate: tools that modify files or run mutating commands are not available. Read-only inspection tools (and read-only Bash commands when available) are available. If the task asks for a change, work out what it would take and report that instead of making the change.

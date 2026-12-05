@@ -186,7 +186,12 @@ impl Decision {
                 .await?
             {
                 if let Some(ledger) = &ctx.aside_ledger {
-                    ledger.add(SystemOne::usage(&reply), ctx.decision_pricing, None);
+                    ledger.add_as(
+                        crate::usage::SpendKind::Decision,
+                        SystemOne::usage(&reply),
+                        ctx.decision_pricing,
+                        None,
+                    );
                 }
                 return question.read_answer(&reply);
             }
@@ -210,6 +215,7 @@ impl Decision {
             request,
             ctx,
             ctx.decision_pricing,
+            crate::usage::SpendKind::Decision,
         )
         .await
     }
@@ -221,6 +227,7 @@ pub(crate) async fn collect_text(
     request: ProviderRequest,
     ctx: &ToolCtx,
     pricing: crate::usage::Pricing,
+    kind: crate::usage::SpendKind,
 ) -> Result<String, ProviderError> {
     let mut stream = provider.stream(request).await?;
     let mut text = String::new();
@@ -238,14 +245,14 @@ pub(crate) async fn collect_text(
                 cost,
             } => {
                 if let Some(ledger) = &ctx.aside_ledger {
-                    ledger.add(usage, pricing, cost);
+                    ledger.add_as(crate::usage::SpendKind::Decision, usage, pricing, cost);
                 }
             }
             _ => {}
         }
     }
     if let Some(ledger) = &ctx.aside_ledger {
-        ledger.add(usage, pricing, cost);
+        ledger.add_as(kind, usage, pricing, cost);
     }
     Ok(text)
 }

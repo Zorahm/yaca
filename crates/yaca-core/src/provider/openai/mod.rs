@@ -46,6 +46,7 @@ impl OpenAiProvider {
             .is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some("api.deepseek.com"));
         let http = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(30))
+            .read_timeout(http::STREAM_IDLE_TIMEOUT)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         OpenAiProvider {

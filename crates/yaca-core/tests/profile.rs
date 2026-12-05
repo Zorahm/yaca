@@ -44,14 +44,31 @@ async fn a_chat_about_documents_is_not_offered_the_code_only_tools() {
     let seen = seen_requests(&dir, Profile::Chat).await;
     let request = seen.last().expect("the model was asked");
     let names = tool_names(request);
+    let search = request
+        .tools
+        .iter()
+        .find(|t| t.name == "ToolSearch")
+        .expect("ToolSearch missing");
 
-    // The tools a document is made with are there.
-    for tool in ["Read", "Write", "Edit", "Bash", "Skill", "ExtractImages"] {
+    // The core tools a document is made with are eager; secondary document tools
+    // are discoverable via ToolSearch.
+    for tool in ["Read", "Write", "Edit", "Bash", "ToolSearch"] {
         assert!(names.contains(&tool), "{tool} missing: {names:?}");
     }
-    // The ones that only mean something in a repository are not.
+    for tool in ["Skill", "ExtractImages"] {
+        assert!(
+            search.description.contains(&format!("- {tool}:")),
+            "{tool} missing from ToolSearch catalog: {}",
+            search.description
+        );
+    }
+    // The ones that only mean something in a repository are not offered or discoverable.
     for tool in ["Lsp", "Rename", "NotebookEdit"] {
         assert!(!names.contains(&tool), "{tool} offered: {names:?}");
+        assert!(
+            !search.description.contains(&format!("- {tool}:")),
+            "{tool} leaked into Chat ToolSearch catalog"
+        );
     }
     assert!(
         request.system.contains("ZIP of XML"),
@@ -65,11 +82,15 @@ async fn a_chat_about_code_keeps_the_coding_tools() {
     let dir = TempProject::new();
     let seen = seen_requests(&dir, Profile::Code).await;
     let request = seen.last().expect("the model was asked");
-    let names = tool_names(request);
+    let search = request
+        .tools
+        .iter()
+        .find(|t| t.name == "ToolSearch")
+        .expect("ToolSearch missing");
 
-    // `NotebookEdit` is always in the set; `Lsp` needs a server and is added
-    // per turn, so it is not asserted here.
-    assert!(names.contains(&"NotebookEdit"));
+    // `NotebookEdit` is always in the Code set (via ToolSearch); `Lsp` needs a
+    // server and is added per turn, so it is not asserted here.
+    assert!(search.description.contains("- NotebookEdit:"));
     assert!(request.system.contains("Write code that reads like"));
     assert!(!request.system.contains("ZIP of XML"));
 }

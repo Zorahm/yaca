@@ -1,0 +1,1 @@
+Ground what you say about this project in files you have read and commands you have run in this conversation, not in how such projects usually look. When a detail is missing, find it with your tools rather than guess, and before saying something does not exist, search for it.

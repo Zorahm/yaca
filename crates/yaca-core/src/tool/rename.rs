@@ -351,6 +351,12 @@ fn plan(
     // boundary check and the read registry know them by.
     let abs = ws.resolve_new(&ws.in_form(path).to_string_lossy())?;
     let rel = ws.display(&abs);
+    if ws.is_outside(&abs) {
+        return Err(ToolError::rejected(format!(
+            "the rename would change {rel}, which lies outside the project; \
+             nothing was changed — edit it with Edit"
+        )));
+    }
     if invariant::of_path(ws.root_for(&abs), &abs).is_some() {
         return Err(ToolError::rejected(format!(
             "the rename would change {rel}, which is asked about separately in every mode; \

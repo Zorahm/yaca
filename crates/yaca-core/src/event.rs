@@ -63,6 +63,19 @@
 //! spent so far. The session's own figure in `UsageUpdated` is every subagent
 //! and the agent together, and the panel shows each of them its own.
 //!
+//! Persistent subagent conversations add three events so the side chat can
+//! mirror the main conversation as a pure projection of the stream, including
+//! multi-turn follow-ups from the lead agent:
+//!
+//! * [`AgentEvent::SubagentMessage`] — a message from the lead agent opening or
+//!   continuing a subagent sub-session (`subagent_id`), paired with the `Task`
+//!   call (`call_id`) whose child tool rows belong to that turn.
+//! * [`AgentEvent::SubagentTextDelta`] — streamed assistant text written inside
+//!   a subagent's side chat (kept separate from [`AgentEvent::TextDelta`] so it
+//!   never appears as the lead agent speaking in the main feed).
+//! * [`AgentEvent::SubagentThinkingDelta`] — streamed reasoning inside a
+//!   subagent's side chat.
+//!
 //! The context window adds no event, and one field: `breakdown` on the
 //! snapshot [`AgentEvent::UsageUpdated`] carries. §7.1 has the ring show how
 //! full the window is; what it is full of is known only where the request is
@@ -147,13 +160,18 @@
 //! It comes once per request, ahead of that request's text, and not for a
 //! subagent's requests, which have no feed. It is journaled and replayed: which
 //! model answered is what happened, not live status.
+//!
+//! Auto's typed Decision reviewer adds [`AgentEvent::ToolCallReviewed`] beyond §15:
+//! marked on a call approved by `SystemOne` (`/v1/systemone`) so the feed can
+//! show a verification badge only when the dedicated Decision model checked it,
+//! and never for chat LLM fallbacks or standing rules.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::change::{FileDiff, FileFact, FileView};
 use crate::checkpoint::{CheckpointChange, CheckpointReason, CheckpointSummary};
-use crate::id::{BlockId, CallId, CheckpointId, QueuedId, RequestId, TurnId};
+use crate::id::{BlockId, CallId, CheckpointId, QueuedId, RequestId, SubagentId, TurnId};
 use crate::intent::{Effort, Mode};
 use crate::mcp::McpServerSummary;
 use crate::permission::PermissionRequest;
@@ -237,6 +255,12 @@ pub enum AgentEvent {
     /// Appends output to the expanded row.
     #[serde(rename_all = "camelCase")]
     ToolCallProgress { call_id: CallId, chunk: String },
+
+    /// Auto's typed Decision model (`/v1/systemone`) scored this call safe to
+    /// run unasked. Not emitted when a chat LLM fallback or standing rule
+    /// approved the call.
+    #[serde(rename_all = "camelCase")]
+    ToolCallReviewed { call_id: CallId },
 
     /// The label in the past tense; counters and the summary header are rebuilt.
     #[serde(rename_all = "camelCase")]
@@ -476,6 +500,40 @@ pub enum AgentEvent {
         tokens: TokenCounts,
     },
 
+    /// A message from the lead agent to a subagent sub-session (opening task or
+    /// follow-up). Pairs the `Task` call (`call_id`) with the persistent
+    /// `subagent_id` so multi-turn interactions group into one side chat.
+    #[serde(rename_all = "camelCase")]
+    SubagentMessage {
+        subagent_id: SubagentId,
+        call_id: CallId,
+        #[serde(default)]
+        agent: Option<String>,
+        #[serde(default)]
+        title: Option<String>,
+        text: String,
+        #[serde(default)]
+        at: TsMillis,
+    },
+
+    /// Appends to the current assistant text block inside a subagent's side chat.
+    #[serde(rename_all = "camelCase")]
+    SubagentTextDelta {
+        subagent_id: SubagentId,
+        call_id: CallId,
+        block_id: BlockId,
+        text: String,
+    },
+
+    /// Appends to the current reasoning block inside a subagent's side chat.
+    #[serde(rename_all = "camelCase")]
+    SubagentThinkingDelta {
+        subagent_id: SubagentId,
+        call_id: CallId,
+        block_id: BlockId,
+        text: String,
+    },
+
     /// Which model a routing provider chose for this request, and why (see the
     /// module head). `route` is the matched decision, `None` for the default;
     /// `matched` names the signals that were read to choose.
@@ -557,6 +615,7 @@ impl AgentEvent {
             AgentEvent::ToolCallPreparing { call_id, .. }
             | AgentEvent::ToolCallStarted { call_id, .. }
             | AgentEvent::ToolCallProgress { call_id, .. }
+            | AgentEvent::ToolCallReviewed { call_id }
             | AgentEvent::ToolCallFinished { call_id, .. }
             | AgentEvent::ToolCallFailed { call_id, .. }
             | AgentEvent::ToolCallRejected { call_id, .. }
@@ -578,6 +637,7 @@ impl AgentEvent {
             AgentEvent::ToolCallPreparing { .. } => "toolCallPreparing",
             AgentEvent::ToolCallStarted { .. } => "toolCallStarted",
             AgentEvent::ToolCallProgress { .. } => "toolCallProgress",
+            AgentEvent::ToolCallReviewed { .. } => "toolCallReviewed",
             AgentEvent::ToolCallFinished { .. } => "toolCallFinished",
             AgentEvent::ToolCallFailed { .. } => "toolCallFailed",
             AgentEvent::ToolCallRejected { .. } => "toolCallRejected",
@@ -610,6 +670,9 @@ impl AgentEvent {
             AgentEvent::ContextCompacted { .. } => "contextCompacted",
             AgentEvent::SummaryEdited { .. } => "summaryEdited",
             AgentEvent::SubagentUsage { .. } => "subagentUsage",
+            AgentEvent::SubagentMessage { .. } => "subagentMessage",
+            AgentEvent::SubagentTextDelta { .. } => "subagentTextDelta",
+            AgentEvent::SubagentThinkingDelta { .. } => "subagentThinkingDelta",
             AgentEvent::RouteDecided { .. } => "routeDecided",
             AgentEvent::UsageUpdated { .. } => "usageUpdated",
             AgentEvent::TurnFinished { .. } => "turnFinished",

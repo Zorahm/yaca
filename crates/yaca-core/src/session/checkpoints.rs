@@ -26,12 +26,14 @@ pub(super) async fn create(shared: &Arc<Shared>, reason: CheckpointReason) {
     if shared.state.lock().unwrap().profile == crate::profile::Profile::Chat {
         return;
     }
+    let Some(checkpoints) = shared.checkpoints.clone() else {
+        return;
+    };
     let id = CheckpointId::new();
     shared.emit(AgentEvent::CheckpointCreating {
         id: id.clone(),
         reason: reason.clone(),
     });
-    let checkpoints = shared.checkpoints.clone();
     let outcome = tokio::task::spawn_blocking(move || checkpoints.create(reason)).await;
 
     shared.emit(AgentEvent::CheckpointCreationFinished { id });
@@ -49,7 +51,9 @@ pub(super) async fn create(shared: &Arc<Shared>, reason: CheckpointReason) {
 
 /// §5.8: the rollback shows the files it will touch and waits to be confirmed.
 pub(super) async fn preview(shared: &Arc<Shared>, id: CheckpointId) {
-    let checkpoints = shared.checkpoints.clone();
+    let Some(checkpoints) = shared.checkpoints.clone() else {
+        return failed(shared, "checkpoints are disabled for this session".into());
+    };
     let asked = id.clone();
     let outcome = tokio::task::spawn_blocking(move || checkpoints.preview(&asked)).await;
 
@@ -65,7 +69,9 @@ pub(super) async fn preview(shared: &Arc<Shared>, id: CheckpointId) {
 }
 
 pub(super) async fn restore(shared: &Arc<Shared>, id: CheckpointId) {
-    let checkpoints = shared.checkpoints.clone();
+    let Some(checkpoints) = shared.checkpoints.clone() else {
+        return failed(shared, "checkpoints are disabled for this session".into());
+    };
     let asked = id.clone();
     let outcome = tokio::task::spawn_blocking(move || checkpoints.restore(&asked)).await;
 
@@ -118,7 +124,10 @@ pub(super) async fn restore(shared: &Arc<Shared>, id: CheckpointId) {
 /// in the interface, for the same reason the change bar is.
 pub(super) fn emit_list(shared: &Arc<Shared>) {
     shared.emit(AgentEvent::CheckpointsUpdated {
-        checkpoints: shared.checkpoints.list(),
+        checkpoints: shared
+            .checkpoints
+            .as_ref()
+            .map_or_else(Vec::new, crate::checkpoint::Checkpoints::list),
     });
 }
 

@@ -42,8 +42,15 @@ zip.workspace = true
 libc.workspace = true
 
 # cmd.exe writes its output in the machine's OEM codepage, not UTF-8, and the
-# feed must not show mojibake for what a command printed (§0).
+# feed must not show mojibake for what a command printed (§0). Computer Use also
+# uses Win32 GDI/Input/Window APIs and COM UI Automation on Windows.
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+] }
 windows-sys.workspace = true
 
 [dev-dependencies]

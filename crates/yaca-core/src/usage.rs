@@ -79,12 +79,85 @@ pub struct ContextBreakdown {
     pub mcp_tools: u32,
     /// What the MCP servers say about themselves in the system prompt.
     pub mcp_notes: u32,
+    /// Named subagent catalog, `Task` tool schema, and `Task` calls/reports in history.
+    #[serde(default)]
+    pub subagents: u32,
+    /// `Decision` tool schema and `Decision` calls/answers in history.
+    #[serde(default)]
+    pub decision: u32,
     /// The conversation: messages, calls and their results.
     pub messages: u32,
     /// Not occupied, but not free either: the room kept for the answer and
     /// the margin before compaction starts on its own (§5.11). Outside
     /// `context_used`.
     pub reserved: u32,
+}
+
+/// Which subsystem spent a request's tokens and money.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SpendKind {
+    #[default]
+    Main,
+    Subagent,
+    Decision,
+    Other,
+}
+
+/// Accumulated tokens and USD cost for one spending category across the session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct SpendPart {
+    #[serde(default)]
+    pub tokens: TokenCounts,
+    #[serde(default)]
+    pub cost_usd: f64,
+}
+
+impl SpendPart {
+    pub fn total_tokens(&self) -> u64 {
+        u64::from(self.tokens.input)
+            + u64::from(self.tokens.output)
+            + u64::from(self.tokens.cache_write)
+            + u64::from(self.tokens.cache_read)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.total_tokens() == 0 && self.cost_usd <= 0.0
+    }
+}
+
+/// Accumulated session tokens and cost split by source.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct SpendBreakdown {
+    #[serde(default)]
+    pub main: SpendPart,
+    #[serde(default)]
+    pub subagents: SpendPart,
+    #[serde(default)]
+    pub decision: SpendPart,
+    #[serde(default)]
+    pub other: SpendPart,
+}
+
+impl SpendBreakdown {
+    pub fn part_mut(&mut self, kind: SpendKind) -> &mut SpendPart {
+        match kind {
+            SpendKind::Main => &mut self.main,
+            SpendKind::Subagent => &mut self.subagents,
+            SpendKind::Decision => &mut self.decision,
+            SpendKind::Other => &mut self.other,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.main.is_empty()
+            && self.subagents.is_empty()
+            && self.decision.is_empty()
+            && self.other.is_empty()
+    }
 }
 
 /// What the interface puts into the state ring.
@@ -106,6 +179,10 @@ pub struct UsageSnapshot {
     pub breakdown: ContextBreakdown,
     /// Accumulated session cost in dollars.
     pub cost_usd: f64,
+    /// Session tokens and cost broken down by main model, subagents, Decision
+    /// model, and other auxiliary passes.
+    #[serde(default)]
+    pub spend: SpendBreakdown,
 }
 
 /// Model price, dollars per million tokens.
@@ -463,12 +540,12 @@ fn yes() -> bool {
 }
 
 /// What `unknown_model` gives a model nobody said anything about: a million
-/// tokens of window and 8 192 of answer. Named, because a number equal to one
+/// tokens of window and 16 384 of answer. Named, because a number equal to one
 /// of them is read as "not stated".
 pub const DEFAULT_CONTEXT_MAX: u32 = 1_000_000;
 
 /// See [`DEFAULT_CONTEXT_MAX`].
-pub const DEFAULT_MAX_OUTPUT: u32 = 8_192;
+pub const DEFAULT_MAX_OUTPUT: u32 = 16_384;
 
 /// Anthropic's price list, dollars per million tokens.
 ///
@@ -599,6 +676,7 @@ pub struct UsageMeter {
     total: TokenCounts,
     last: TokenCounts,
     cost_usd: f64,
+    spend: SpendBreakdown,
     /// Set by a compaction, cleared by the next response (§5.11).
     ///
     /// The ring shows how full the window is, and after a compaction it is not
@@ -615,10 +693,41 @@ impl UsageMeter {
     /// the model answers again there has been no response in this run. The
     /// ring fills up on the first answer; the money is right from the start.
     pub fn resumed(total: TokenCounts, cost_usd: f64) -> Self {
+        Self::resumed_with_spend(
+            total,
+            cost_usd,
+            SpendBreakdown {
+                main: SpendPart {
+                    tokens: total,
+                    cost_usd,
+                },
+                ..SpendBreakdown::default()
+            },
+        )
+    }
+
+    /// Resumes with a persisted per-category spend split when available.
+    pub fn resumed_with_spend(
+        total: TokenCounts,
+        cost_usd: f64,
+        spend: SpendBreakdown,
+    ) -> Self {
+        let spend = if spend.is_empty() && (cost_usd > 0.0 || total != TokenCounts::default()) {
+            SpendBreakdown {
+                main: SpendPart {
+                    tokens: total,
+                    cost_usd,
+                },
+                ..SpendBreakdown::default()
+            }
+        } else {
+            spend
+        };
         UsageMeter {
             total,
             last: TokenCounts::default(),
             cost_usd,
+            spend,
             estimated_context: None,
         }
     }
@@ -636,7 +745,7 @@ impl UsageMeter {
 
     pub fn record(&mut self, counts: TokenCounts, pricing: Pricing) {
         self.last = counts;
-        self.record_aside(counts, pricing);
+        self.record_aside_for(SpendKind::Main, counts, pricing);
         // The provider has now measured the window; the estimate is spent.
         self.estimated_context = None;
     }
@@ -646,14 +755,36 @@ impl UsageMeter {
     /// Money and totals, but not `last`: the ring shows how full the window
     /// is, and a summarizer answering in two hundred tokens did not empty it.
     pub fn record_aside(&mut self, counts: TokenCounts, pricing: Pricing) {
+        self.record_aside_for(SpendKind::Other, counts, pricing);
+    }
+
+    /// Records a request outside the main context window under a specific category.
+    pub fn record_aside_for(&mut self, kind: SpendKind, counts: TokenCounts, pricing: Pricing) {
+        let delta = pricing.cost(counts);
         self.total.add(counts);
-        self.cost_usd += pricing.cost(counts);
+        self.cost_usd += delta;
+        let part = self.spend.part_mut(kind);
+        part.tokens.add(counts);
+        part.cost_usd += delta;
     }
 
     /// Replace an estimate with the amount reported by the provider.
     pub fn reconcile_cost(&mut self, counts: TokenCounts, pricing: Pricing, reported: Option<f64>) {
+        self.reconcile_cost_for(SpendKind::Main, counts, pricing, reported);
+    }
+
+    /// Replace an estimate with the provider-reported cost for a specific category.
+    pub fn reconcile_cost_for(
+        &mut self,
+        kind: SpendKind,
+        counts: TokenCounts,
+        pricing: Pricing,
+        reported: Option<f64>,
+    ) {
         if let Some(cost) = reported {
-            self.cost_usd += cost - pricing.cost(counts);
+            let diff = cost - pricing.cost(counts);
+            self.cost_usd += diff;
+            self.spend.part_mut(kind).cost_usd += diff;
         }
     }
 
@@ -669,6 +800,7 @@ impl UsageMeter {
             // the worker does (`session::window`).
             breakdown: ContextBreakdown::default(),
             cost_usd: self.cost_usd,
+            spend: self.spend,
         }
     }
 }

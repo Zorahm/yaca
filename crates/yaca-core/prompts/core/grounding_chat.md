@@ -1,0 +1,1 @@
+Ground what you say about these files in what you have read and what a command has shown you in this conversation, not in what such a document usually contains. When a detail is missing, find it with your tools rather than guess, and before saying something is not in a file, search the file for it.

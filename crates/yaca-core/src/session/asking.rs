@@ -56,26 +56,31 @@ impl Caller {
         }
     }
 
-    /// Whether Auto's reviewer may answer this question in place of the human.
+    /// Whether the safety reviewer (Decision model, or the session's own LLM
+    /// when no Decision model is configured) may answer this question in place
+    /// of the human.
     ///
-    /// Only for a question the mode itself raised. An invariant, a deletion
-    /// that loses what no snapshot keeps, and a plugin hook's request for the
-    /// question are asked in every mode, and a model does not get to settle them.
+    /// - In Auto mode, routine non-invariant questions are reviewed automatically.
+    /// - OS-level Computer Use actions are always reviewed first (even outside
+    ///   Auto) so safe desktop steps do not interrupt the user on every click,
+    ///   while unsafe, irreversible, or ambiguous actions still ask the human.
+    /// - Invariants, unsaved deletions, and plugin `Ask` hooks always ask the human.
     pub(super) fn reviewable(&self, need: &PermissionNeed) -> bool {
         let policy = self.shared.policy();
-        policy.trust == TrustMode::Auto
+        let computer_use = need.kind == crate::permission::PermissionKind::ComputerUse;
+        (policy.trust == TrustMode::Auto || computer_use)
             && !policy.bypass
             && need.invariant.is_none()
             && need.unsaved.is_none()
     }
 
     /// Asks the Decision model whether the call is safe, or the session's own
-    /// model when there is no Decision model. `false` means ask the human.
-    pub(super) async fn review_approves(
+    /// model when there is no Decision model. `AskHuman` means ask the human.
+    pub(super) async fn review_call(
         &self,
         need: &PermissionNeed,
         cancel: &CancellationToken,
-    ) -> bool {
+    ) -> review::ReviewVerdict {
         let (provider, model, systemone) = match &self.shared.decision {
             Some(setup) => (
                 setup.provider.clone(),
@@ -90,15 +95,15 @@ impl Caller {
             self.model().effective_pricing()
         };
         tokio::select! {
-            _ = cancel.cancelled() => false,
-            safe = review::review_recording(
+            _ = cancel.cancelled() => review::ReviewVerdict::AskHuman,
+            verdict = review::review_recording(
                 systemone.as_deref(),
                 provider.as_ref(),
                 &model,
                 need,
                 review::TIMEOUT,
                 Some((&self.shared.ledger, pricing)),
-            ) => safe,
+            ) => verdict,
         }
     }
 

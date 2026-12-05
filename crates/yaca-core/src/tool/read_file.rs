@@ -13,7 +13,7 @@ use super::{Narration, Tool, ToolCtx, ToolOutput};
 use crate::error::ToolError;
 use crate::intent::Intent;
 use crate::office::{self, Kind};
-use crate::permission::{secrets, Invariant, PermissionKind, PermissionNeed};
+use crate::permission::PermissionNeed;
 use crate::picture;
 use crate::workspace::Workspace;
 
@@ -93,6 +93,10 @@ impl Tool for ReadFile {
         &[Intent::Plan, Intent::Agent]
     }
 
+    fn deferred(&self) -> bool {
+        false
+    }
+
     fn target(&self, input: &Value) -> Option<String> {
         input["path"].as_str().map(str::to_owned)
     }
@@ -100,15 +104,7 @@ impl Tool for ReadFile {
     fn permission(&self, ws: &Workspace, input: &Value) -> Option<PermissionNeed> {
         let raw = input["path"].as_str()?;
         let abs = ws.resolve_new(raw).ok()?;
-        if !secrets::is_secret_path(&abs) {
-            return None;
-        }
-        Some(
-            PermissionNeed::new(PermissionKind::ReadFile, self.name(), raw)
-                .detail(ws.display(&abs))
-                .path(abs)
-                .invariant(Invariant::SecretFile),
-        )
+        files::read_need(ws, self.name(), raw, abs)
     }
 
     async fn run(&self, ctx: &ToolCtx, input: Value) -> Result<ToolOutput, ToolError> {
@@ -442,16 +438,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn leaving_project_is_a_rejection_not_a_failure() {
+    async fn leaving_chat_workspace_is_a_rejection_and_code_external_asks_permission() {
         let dir = TempDir::new();
         dir.write("a.rs", "x");
-        let (ctx, _ws) = ctx_for(&dir);
+        let outside = TempDir::new();
+        let ext = outside.write("ext.rs", "outside\n");
 
+        let chat_ws = Workspace::open(dir.path()).unwrap().for_chat();
+        let (chat_ctx, _) = crate::tool::tests_support::ctx_on(chat_ws);
         let err = ReadFile
-            .run(&ctx, json!({ "path": "../outside.rs" }))
+            .run(&chat_ctx, json!({ "path": "../outside.rs" }))
             .await
             .unwrap_err();
         assert!(matches!(err, ToolError::Rejected(_)), "got {err:?}");
+
+        let (code_ctx, code_ws) = ctx_for(&dir);
+        let ext_str = ext.to_string_lossy().to_string();
+        assert!(
+            ReadFile
+                .permission(&code_ws, &json!({ "path": ext_str }))
+                .is_some(),
+            "reading outside the project must require permission in non-bypass mode"
+        );
+        let out = ReadFile
+            .run(&code_ctx, json!({ "path": ext_str }))
+            .await
+            .unwrap();
+        assert!(out.text.contains("outside"), "{}", out.text);
     }
 
     #[tokio::test]

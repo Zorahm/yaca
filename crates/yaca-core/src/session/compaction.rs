@@ -138,10 +138,19 @@ impl Worker {
         };
 
         let kept = self.kept_skills(&plan.skills);
-        let kept_chars: usize = kept.iter().map(|t| t.chars().count()).sum();
+        let todos = self.shared.todos.snapshot();
+        let todos_chars = if todos.is_empty() {
+            0
+        } else {
+            compact::KEPT_TODOS_HEADER.chars().count()
+                + 1
+                + super::todos::format_summary(&todos).chars().count()
+        };
+        let kept_chars: usize = kept.iter().map(|t| t.chars().count()).sum::<usize>() + todos_chars;
         let freed = compact::freed(before, &plan, summary.chars().count() + kept_chars);
 
-        self.history = compact::rebuilt(&summary, &kept, plan.tail);
+        self.history = compact::rebuilt_with_todos(&summary, &kept, &todos, plan.tail);
+        self.shared.todos.clear_pending_note();
         self.compacted = true;
         // The provider's figure less what was freed now stands for the whole
         // history; the next answer measures it properly.
@@ -167,8 +176,9 @@ impl Worker {
             });
         }
         let kept = compact::kept_skills(&self.history);
+        let todos = self.shared.todos.snapshot();
         let tail = self.history.split_off(1);
-        self.history = compact::rebuilt(&text, &kept, tail);
+        self.history = compact::rebuilt_with_todos(&text, &kept, &todos, tail);
         self.measured = self.history.len();
         self.persist_history(None);
         self.emit(AgentEvent::SummaryEdited { summary: text });
@@ -231,7 +241,7 @@ impl Worker {
 
         let request = ProviderRequest {
             model,
-            system: compact::SYSTEM.to_string(),
+            system: compact::system(),
             messages: vec![Message::user_text(plan.transcript.clone())],
             tools: Vec::new(),
             max_tokens: info.max_output.min(SUMMARY_MAX_TOKENS),
@@ -270,8 +280,17 @@ impl Worker {
                     }
                     Some(Ok(ProviderEvent::Cost { usd })) => cost = Some(usd),
                     Some(Ok(ProviderEvent::AsideUsage { usage, pricing, cost })) => {
-                        self.usage.record_aside(usage, pricing);
-                        self.usage.reconcile_cost(usage, pricing, cost);
+                        self.usage.record_aside_for(
+                            crate::usage::SpendKind::Decision,
+                            usage,
+                            pricing,
+                        );
+                        self.usage.reconcile_cost_for(
+                            crate::usage::SpendKind::Decision,
+                            usage,
+                            pricing,
+                            cost,
+                        );
                     }
                     // The rest of the blocks: a summary has no feed to show
                     // them in, and the routed model is not shown either.
@@ -280,8 +299,14 @@ impl Worker {
                 },
             }
         }
-        self.usage.record_aside(counts, pricing);
-        self.usage.reconcile_cost(counts, pricing, cost);
+        self.usage
+            .record_aside_for(crate::usage::SpendKind::Other, counts, pricing);
+        self.usage.reconcile_cost_for(
+            crate::usage::SpendKind::Other,
+            counts,
+            pricing,
+            cost,
+        );
         Ok(summary)
     }
 }

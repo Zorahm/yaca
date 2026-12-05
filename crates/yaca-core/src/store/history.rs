@@ -21,7 +21,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{SessionId, TurnId};
+use crate::id::{SessionId, SubagentId, TurnId};
 use crate::message::{strip_thinking, ContentBlock, Message};
 use crate::session::binding::Fingerprint;
 
@@ -64,6 +64,20 @@ pub enum Record {
     /// derived `.meta.json` sidecar and rebuilding keeps the human's title.
     #[serde(rename_all = "camelCase")]
     Renamed { title: String },
+    /// Snapshot of a persistent subagent conversation after a turn, so the lead
+    /// agent can continue interacting with it even after reopening the session.
+    #[serde(rename_all = "camelCase")]
+    Subagent {
+        turn: TurnId,
+        subagent_id: SubagentId,
+        #[serde(default)]
+        agent: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        loaded_tools: Vec<String>,
+        history: Vec<Message>,
+    },
 }
 
 impl Record {
@@ -72,7 +86,8 @@ impl Record {
             Record::Prompt { turn, .. }
             | Record::Message { turn, .. }
             | Record::Reset { turn, .. }
-            | Record::Prefix { turn, .. } => Some(turn),
+            | Record::Prefix { turn, .. }
+            | Record::Subagent { turn, .. } => Some(turn),
             Record::Renamed { .. } => None,
         }
     }
@@ -164,7 +179,10 @@ pub fn messages(records: Vec<Record>) -> Vec<Message> {
             // The same function the live session cut with, or the history
             // reopens different from the one later reasoning was bound to.
             Record::Prefix { .. } => strip_thinking(&mut out),
-            Record::Prompt { .. } | Record::Reset { .. } | Record::Renamed { .. } => {}
+            Record::Prompt { .. }
+            | Record::Reset { .. }
+            | Record::Renamed { .. }
+            | Record::Subagent { .. } => {}
         }
     }
     out
@@ -180,6 +198,51 @@ pub fn prefix(records: &[Record]) -> Option<Fingerprint> {
         Record::Prefix { fingerprint, .. } => Some(fingerprint.clone()),
         _ => None,
     })
+}
+
+/// Latest saved state for each subagent in this session, in creation order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedSubagent {
+    pub id: SubagentId,
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub loaded_tools: Vec<String>,
+    pub history: Vec<Message>,
+}
+
+pub fn subagents(records: &[Record]) -> Vec<SavedSubagent> {
+    let mut order: Vec<SubagentId> = Vec::new();
+    let mut latest: std::collections::HashMap<SubagentId, SavedSubagent> =
+        std::collections::HashMap::new();
+    for record in records {
+        if let Record::Subagent {
+            subagent_id,
+            agent,
+            model,
+            loaded_tools,
+            history,
+            ..
+        } = record
+        {
+            if !latest.contains_key(subagent_id) {
+                order.push(subagent_id.clone());
+            }
+            latest.insert(
+                subagent_id.clone(),
+                SavedSubagent {
+                    id: subagent_id.clone(),
+                    agent: agent.clone(),
+                    model: model.clone(),
+                    loaded_tools: loaded_tools.clone(),
+                    history: history.clone(),
+                },
+            );
+        }
+    }
+    order
+        .into_iter()
+        .filter_map(|id| latest.remove(&id))
+        .collect()
 }
 
 /// Everything up to and including `turn` — the cut "duplicate to point"

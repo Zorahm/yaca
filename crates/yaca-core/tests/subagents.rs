@@ -148,28 +148,66 @@ async fn the_report_comes_back_and_the_steps_stay_behind() {
     assert_eq!(
         child.messages[0].content,
         vec![ContentBlock::Text {
-            text: "Find where dates are parsed.".into()
+            text: "[Message from lead agent]\nFind where dates are parsed.".into()
         }]
     );
     let tools: Vec<_> = child.tools.iter().map(|t| t.name.as_str()).collect();
-    for given in ["Read", "Edit", "Bash", "WebFetch"] {
+    for given in ["Read", "Edit", "Bash", "ToolSearch"] {
         assert!(tools.contains(&given), "{given} is missing: {tools:?}");
     }
+    let search = child.tools.iter().find(|t| t.name == "ToolSearch").unwrap();
+    assert!(search.description.contains("- WebFetch:"));
     for own in ["Task", "TodoWrite", "ExitPlanMode"] {
         assert!(!tools.contains(&own), "{own} is the agent's: {tools:?}");
+        assert!(
+            !search.description.contains(&format!("- {own}:")),
+            "{own} leaked into subagent ToolSearch catalog"
+        );
     }
 
-    // The parent gets the report and none of what led to it.
+    // The parent gets the report plus the subagent id for follow-ups, and none of what led to it.
     let parent = &sent[3];
-    assert_eq!(
-        result_of(parent, "t1"),
-        ("Dates are parsed in dates.rs:1.".to_string(), false)
+    let (reply, is_error) = result_of(parent, "t1");
+    assert!(!is_error);
+    assert!(
+        reply.starts_with("Dates are parsed in dates.rs:1.")
+            && reply.contains("[subagent_id: sub_"),
+        "{reply}"
     );
     assert!(parent
         .messages
         .iter()
         .flat_map(|m| &m.content)
         .all(|b| !matches!(b, ContentBlock::ToolUse { name, .. } if name == "Read")));
+
+    // Subagent chat events stream the lead message and subagent reply separately from the main feed.
+    let sub_id = seen
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::SubagentMessage {
+                subagent_id,
+                call_id,
+                text,
+                ..
+            } if call_id.0 == "t1" => {
+                assert_eq!(text, "Find where dates are parsed.");
+                Some(subagent_id.clone())
+            }
+            _ => None,
+        })
+        .expect("missing SubagentMessage");
+    let sub_text: String = seen
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::SubagentTextDelta {
+                subagent_id,
+                text,
+                ..
+            } if *subagent_id == sub_id => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sub_text, "Dates are parsed in dates.rs:1.");
 
     // What the subagent did is rows of its own, drawn under the row that
     // sent it; what it reported is that row's output.
@@ -231,10 +269,11 @@ async fn a_subagent_costs_money_without_filling_the_window() {
     let dir = TempProject::new();
     dir.write("dates.rs", "fn parse_date() {}\n");
 
+    let report = "It parses dates. ".repeat(40);
     let provider = Arc::new(MockProvider::new(vec![
         task("t1", "Read dates.rs."),
         read("r1", "dates.rs"),
-        text("It parses dates."),
+        text(&report),
         text("done"),
     ]));
     let handle = session(&dir, provider.clone(), Mode::Manual);
@@ -254,6 +293,10 @@ async fn a_subagent_costs_money_without_filling_the_window() {
 
     // Four requests of a hundred input tokens each: two were the subagent's.
     assert_eq!(usage.total.input, 400);
+    assert_eq!(usage.spend.main.tokens.input, 200);
+    assert_eq!(usage.spend.subagents.tokens.input, 200);
+    assert!(usage.spend.subagents.cost_usd > 0.0);
+    assert!(usage.breakdown.subagents > 0);
     // The ring is the agent's own window, measured by its own last answer.
     assert_eq!(usage.last.input, 100);
     assert_eq!(usage.context_used, 120);
@@ -289,8 +332,8 @@ async fn independent_tasks_run_at_the_same_time() {
     assert_eq!(order, vec!["started", "started", "finished", "finished"]);
 
     let last = requests(&provider).pop().unwrap();
-    assert_eq!(result_of(&last, "t1").0, "report");
-    assert_eq!(result_of(&last, "t2").0, "report");
+    assert!(result_of(&last, "t1").0.starts_with("report"));
+    assert!(result_of(&last, "t2").0.starts_with("report"));
 }
 
 #[tokio::test]
@@ -542,7 +585,11 @@ async fn a_refusal_reaches_the_subagent_and_the_turn_goes_on() {
     assert!(is_error);
     assert!(refusal.contains("not now"), "{refusal}");
     assert!(!dir.path().join("notes.txt").exists());
-    assert_eq!(result_of(&sent[3], "t1").0, "The human refused the write.");
+    assert!(
+        result_of(&sent[3], "t1")
+            .0
+            .starts_with("The human refused the write.")
+    );
 }
 
 #[tokio::test]
@@ -604,19 +651,25 @@ async fn plan_mode_binds_the_subagent_too() {
     // up is an unknown tool rather than a question to the human.
     let sent = requests(&provider);
     let tools: Vec<_> = sent[1].tools.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(
-        tools,
-        vec![
-            "Bash",
-            "Glob",
-            "Grep",
-            "Read",
-            "ReadImage",
-            "Skill",
-            "WebFetch",
-            "WebSearch"
-        ]
-    );
+    assert_eq!(tools, vec!["Bash", "Glob", "Grep", "Read", "ToolSearch"]);
+    let search = sent[1]
+        .tools
+        .iter()
+        .find(|t| t.name == "ToolSearch")
+        .unwrap();
+    for allowed in ["ReadImage", "Skill", "WebFetch", "WebSearch"] {
+        assert!(
+            search.description.contains(&format!("- {allowed}:")),
+            "{allowed} missing: {}",
+            search.description
+        );
+    }
+    for writing in ["Write", "Edit", "Delete", "DeleteDir", "Move"] {
+        assert!(
+            !search.description.contains(&format!("- {writing}:")),
+            "{writing} leaked into Plan subagent"
+        );
+    }
     assert!(sent[1].system.contains("Mode: plan"));
     assert!(!seen.iter().any(is_asking));
     assert!(result_of(&sent[2], "w1").1);
@@ -795,4 +848,189 @@ async fn a_forked_skill_runs_in_a_subagent_and_reports() {
     );
     let (report, is_error) = result_of(&sent[2], "s1");
     assert!(!is_error && report.contains("Nothing unsafe."), "{report}");
+}
+
+#[tokio::test]
+async fn the_lead_agent_can_continue_interacting_with_a_specific_subagent() {
+    let dir = TempProject::new();
+    dir.write("dates.rs", "fn parse_date() {}\n");
+
+    let provider = Arc::new(MockProvider::new(vec![
+        // Turn 1: lead spawns subagent; subagent reads dates.rs and replies.
+        task("t1", "Read dates.rs and report what is in it."),
+        read("r1", "dates.rs"),
+        text("It defines parse_date."),
+        text("First pass done."),
+    ]));
+    let handle = session(&dir, provider.clone(), Mode::Auto);
+    let mut rx = handle.subscribe();
+
+    ask(&handle, "inspect dates.rs").await;
+    let first_seen = until(&mut rx, is_turn_over).await;
+
+    let sub_id = first_seen
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::SubagentMessage {
+                subagent_id,
+                call_id,
+                ..
+            } if call_id.0 == "t1" => Some(subagent_id.clone()),
+            _ => None,
+        })
+        .expect("missing SubagentMessage");
+
+    // Turn 2: lead sends a follow-up message to the SAME subagent; subagent
+    // edits dates.rs directly without re-reading because it keeps its history
+    // and read-file registry.
+    provider.push(vec![
+        Turn::Events(script_tool_call(
+            "t2",
+            "Task",
+            json!({
+                "subagent_id": sub_id.as_str(),
+                "prompt": "Rename parse_date to parse_iso.",
+                "description": "Follow up with date parser agent"
+            }),
+        )),
+        Turn::Events(script_tool_call(
+            "e1",
+            "Edit",
+            json!({
+                "path": "dates.rs",
+                "old_string": "parse_date",
+                "new_string": "parse_iso"
+            }),
+        )),
+        text("Renamed parse_date to parse_iso."),
+        text("All done."),
+    ]);
+
+    ask(&handle, "now rename it using the same subagent").await;
+    let second_seen = until(&mut rx, is_turn_over).await;
+
+    // The follow-up emitted a second SubagentMessage under the exact same subagent_id.
+    assert!(second_seen.iter().any(|event| matches!(
+        event,
+        AgentEvent::SubagentMessage {
+            subagent_id,
+            call_id,
+            text,
+            ..
+        } if *subagent_id == sub_id
+            && call_id.0 == "t2"
+            && text == "Rename parse_date to parse_iso."
+    )));
+
+    // The subagent's second turn received its full Turn 1 history plus the new lead message.
+    let sent = requests(&provider);
+    let followup_req = &sent[5];
+    assert!(
+        followup_req.messages.len() >= 4,
+        "expected prior history plus follow-up, got {}",
+        followup_req.messages.len()
+    );
+    assert_eq!(
+        followup_req.messages.last().unwrap().content,
+        vec![ContentBlock::Text {
+            text: "[Message from lead agent]\nRename parse_date to parse_iso.".into()
+        }]
+    );
+
+    // Edit succeeded without re-reading dates.rs because the subagent kept its workspace registry.
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("dates.rs")).unwrap(),
+        "fn parse_iso() {}\n"
+    );
+}
+
+#[tokio::test]
+async fn continuing_a_subagent_survives_session_resume() {
+    let dir = TempProject::new();
+    let provider = Arc::new(MockProvider::new(vec![
+        task("t1", "Remember the code word: yak."),
+        text("Got it, code word is yak."),
+        text("Saved."),
+    ]));
+    let mut cfg = SessionConfig::new(dir.path());
+    cfg.journal = Some(dir.chats());
+    let handle = yaca_core::spawn(cfg, provider).unwrap();
+    let session_id = handle.id().clone();
+    let mut rx = handle.subscribe();
+
+    ask(&handle, "remember yak").await;
+    let first_seen = until(&mut rx, is_turn_over).await;
+    let sub_id = first_seen
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::SubagentMessage { subagent_id, .. } => Some(subagent_id.clone()),
+            _ => None,
+        })
+        .expect("missing SubagentMessage");
+    drop(rx);
+    drop(handle);
+
+    // Reopen the session from disk and send a follow-up to the saved subagent.
+    let resumed_provider = Arc::new(MockProvider::new(vec![
+        Turn::Events(script_tool_call(
+            "t2",
+            "Task",
+            json!({
+                "subagent_id": sub_id.as_str(),
+                "prompt": "What was the code word?",
+                "description": "Ask saved subagent"
+            }),
+        )),
+        text("The code word is yak."),
+        text("Confirmed."),
+    ]));
+    let mut cfg = SessionConfig::new(dir.path());
+    cfg.journal = Some(dir.chats());
+    cfg.resume_session(session_id);
+    let resumed = yaca_core::spawn(cfg, resumed_provider.clone()).unwrap();
+    let mut rx = resumed.subscribe();
+
+    ask(&resumed, "ask the subagent again").await;
+    until(&mut rx, is_turn_over).await;
+
+    let sent = requests(&resumed_provider);
+    let sub_req = &sent[1];
+    assert_eq!(sub_req.messages.len(), 3);
+    let first_msg = format!("{:?}", sub_req.messages[0]);
+    assert!(first_msg.contains("yak"), "{first_msg}");
+}
+
+#[tokio::test]
+async fn unknown_or_mismatched_subagent_id_fails_cleanly() {
+    let dir = TempProject::new();
+    let provider = Arc::new(MockProvider::new(vec![
+        Turn::Events(script_tool_call(
+            "t1",
+            "Task",
+            json!({ "subagent_id": "sub_missing", "prompt": "Hello?" }),
+        )),
+        task("t2", "Start one."),
+        text("Started."),
+        Turn::Events(script_tool_call(
+            "t3",
+            "Task",
+            json!({ "subagent_id": "sub_missing", "prompt": "Again?", "model": "claude-haiku-4-5" }),
+        )),
+        text("ok"),
+    ]));
+    let handle = session(&dir, provider.clone(), Mode::Auto);
+    let mut rx = handle.subscribe();
+
+    ask(&handle, "test errors").await;
+    until(&mut rx, is_turn_over).await;
+
+    let sent = requests(&provider);
+    let (err1, is_err1) = result_of(&sent[1], "t1");
+    assert!(is_err1 && err1.contains("sub_missing"), "{err1}");
+
+    let (err3, is_err3) = result_of(&sent[4], "t3");
+    assert!(
+        is_err3 && err3.contains("keeps its original `agent` and `model`"),
+        "{err3}"
+    );
 }

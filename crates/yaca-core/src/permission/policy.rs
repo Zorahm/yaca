@@ -133,6 +133,7 @@ mod tests {
             // Asked in Auto as well: there the reviewer model answers (§8).
             (FetchUrl, [Ask, Ask, Ask]),
             (McpWrite, [Ask, Ask, Ask]),
+            (ComputerUse, [Ask, Ask, Ask]),
             // An edit is written at once, and "Manual" is the only mode that asks
             // about it. This is the one confirmation itself (§16.37).
             (EditFile, [Ask, Allow, Allow]),
@@ -162,6 +163,7 @@ mod tests {
             PermissionKind::MoveFile,
             PermissionKind::FetchUrl,
             PermissionKind::McpWrite,
+            PermissionKind::ComputerUse,
             PermissionKind::EditFile,
         ] {
             assert_eq!(p.verdict(kind), Verdict::Allow, "{kind:?}");

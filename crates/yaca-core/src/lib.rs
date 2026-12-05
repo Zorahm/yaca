@@ -26,6 +26,7 @@ pub mod agents;
 pub mod change;
 pub mod checkpoint;
 pub mod command;
+pub mod computer;
 pub mod error;
 pub mod event;
 pub mod id;

@@ -176,13 +176,14 @@ fn directories(ws: &Workspace) -> BTreeSet<String> {
 /// Reads `name` (a path relative to the root) up to `cap` bytes. A zero cap
 /// still finds the file and reports it as left out.
 fn read(ws: &Workspace, name: &str, cap: usize) -> Option<RuleFile> {
-    // Bounded like any tool's path, which covers a real link out of the tree.
-    let mut path = ws.resolve_existing(name).ok()?;
+    // Strictly confined inside the project so an untrusted instruction file's
+    // symlink or placeholder can never pull external files into the prompt.
+    let mut path = ws.resolve_existing_inside(name).ok()?;
     for _ in 0..MAX_HOPS {
         let (text, truncated) = head(&path, cap)?;
         match placeholder_target(&path, &text) {
             // The placeholder is held to the same boundary as a real link.
-            Some(target) => path = ws.resolve_existing(target.to_str()?).ok()?,
+            Some(target) => path = ws.resolve_existing_inside(target.to_str()?).ok()?,
             None => {
                 return Some(RuleFile {
                     path: ws.display(&path),

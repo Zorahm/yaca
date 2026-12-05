@@ -108,6 +108,10 @@ impl Tool for Bash {
         &[Intent::Plan, Intent::Agent]
     }
 
+    fn deferred(&self) -> bool {
+        false
+    }
+
     /// Plan lets through the commands the classifier can vouch for, and only
     /// those (§7.1). The refusal names the way out, because the model will read
     /// it and try again.

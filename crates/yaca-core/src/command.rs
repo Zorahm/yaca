@@ -205,4 +205,11 @@ pub enum Command {
     /// baseline content and write the result to disk.
     #[serde(rename_all = "camelCase")]
     RevertHunk { path: String, hunk_index: u32 },
+
+    /// Replace or update the session task list from the UI (§5.6), syncing the
+    /// updated task statuses into the model's context on the next request.
+    #[serde(rename_all = "camelCase")]
+    UpdateTodos {
+        items: Vec<crate::event::TodoItem>,
+    },
 }

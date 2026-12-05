@@ -49,6 +49,9 @@ pub enum PermissionKind {
     ReadFile,
     FetchUrl,
     McpWrite,
+    /// Inspecting the live desktop (screenshots, window list, UI tree) or
+    /// emulating mouse, keyboard, and window control outside the project.
+    ComputerUse,
 }
 
 impl PermissionKind {
@@ -60,9 +63,10 @@ impl PermissionKind {
             | PermissionKind::DeleteDirectory
             | PermissionKind::MoveFile => ActionClass::Destructive,
             PermissionKind::EditFile => ActionClass::Edit,
-            PermissionKind::ReadFile | PermissionKind::FetchUrl | PermissionKind::McpWrite => {
-                ActionClass::Reach
-            }
+            PermissionKind::ReadFile
+            | PermissionKind::FetchUrl
+            | PermissionKind::McpWrite
+            | PermissionKind::ComputerUse => ActionClass::Reach,
         }
     }
 }
@@ -783,6 +787,7 @@ mod tests {
         assert_eq!(PermissionKind::MoveFile.class(), ActionClass::Destructive);
         assert_eq!(PermissionKind::RunCommand.class(), ActionClass::Command);
         assert_eq!(PermissionKind::McpWrite.class(), ActionClass::Reach);
+        assert_eq!(PermissionKind::ComputerUse.class(), ActionClass::Reach);
         assert_eq!(PermissionKind::FetchUrl.class(), ActionClass::Reach);
         assert_eq!(PermissionKind::EditFile.class(), ActionClass::Edit);
     }

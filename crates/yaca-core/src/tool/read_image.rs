@@ -12,7 +12,9 @@ use serde_json::{json, Value};
 use super::{Narration, Tool, ToolCtx, ToolOutput};
 use crate::error::ToolError;
 use crate::intent::Intent;
+use crate::permission::PermissionNeed;
 use crate::picture::{self, PictureError};
+use crate::workspace::Workspace;
 
 pub struct ReadImage;
 
@@ -61,6 +63,12 @@ impl Tool for ReadImage {
 
     fn target(&self, input: &Value) -> Option<String> {
         input["path"].as_str().map(str::to_owned)
+    }
+
+    fn permission(&self, ws: &Workspace, input: &Value) -> Option<PermissionNeed> {
+        let raw = input["path"].as_str()?;
+        let abs = ws.resolve_new(raw).ok()?;
+        super::files::read_need(ws, self.name(), raw, abs)
     }
 
     async fn run(&self, ctx: &ToolCtx, input: Value) -> Result<ToolOutput, ToolError> {
@@ -163,9 +171,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_project_boundary_holds_for_images_too() {
+    async fn the_chat_workspace_boundary_holds_for_images_too() {
         let dir = TempDir::new();
-        let (ctx, _ws) = ctx_for(&dir);
+        let chat_ws = Workspace::open(dir.path()).unwrap().for_chat();
+        let (ctx, _ws) = crate::tool::tests_support::ctx_on(chat_ws);
 
         let err = ReadImage
             .run(&ctx, json!({ "path": "../outside.png" }))

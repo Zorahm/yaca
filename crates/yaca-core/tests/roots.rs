@@ -128,33 +128,75 @@ async fn an_edit_in_the_project_is_not_asked_about_in_auto_mode() {
 }
 
 #[tokio::test]
-async fn a_write_outside_both_roots_is_refused_and_writes_nothing() {
+async fn a_write_outside_both_roots_asks_permission_in_code_and_is_refused_in_chat() {
     let project = TempProject::new();
     let other = TempProject::new();
     let outside = TempProject::new();
-    let target = model_path(outside.path(), "stolen.txt");
+    let target = model_path(outside.path(), "external.txt");
 
+    // In Code profile, writing outside workspace roots is allowed via
+    // permission (marked unsaved because checkpoints cover only the primary root).
     let provider = Arc::new(MockProvider::new(vec![
         Turn::Events(calls(&[(
             "w1",
             "Write",
             json!({ "path": target, "content": "x\n" }),
         )])),
-        Turn::Events(script_text("Could not write there.")),
+        Turn::Events(script_text("Written.")),
     ]));
     let handle = session_with_roots(&project, &[&other], provider.clone(), Mode::Auto);
     let mut rx = handle.subscribe();
 
     ask(&handle, "write it").await;
-    let events = until(&mut rx, is_turn_over).await;
+    let asking = until(&mut rx, |e| {
+        matches!(e, AgentEvent::PermissionRequested { .. })
+    })
+    .await;
+    let requests = permission_requests(&asking);
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests[0].kind, PermissionKind::EditFile);
+    assert!(
+        requests[0].unsaved.is_some(),
+        "external write must warn that rollback does not cover it"
+    );
+    assert!(!outside.path().join("external.txt").exists());
 
-    let (text, is_error) = tool_result_of(&provider, "w1");
+    handle
+        .send(Command::AnswerPermission {
+            request_id: requests[0].id.clone(),
+            answer: PermissionAnswer::Allow,
+        })
+        .await
+        .unwrap();
+    until(&mut rx, is_turn_over).await;
+    assert_eq!(
+        std::fs::read_to_string(outside.path().join("external.txt")).unwrap(),
+        "x\n"
+    );
+
+    // In Chat profile, paths outside the chat workspace remain strictly refused.
+    let chat_target = model_path(outside.path(), "stolen.txt");
+    let chat_provider = Arc::new(MockProvider::new(vec![
+        Turn::Events(calls(&[(
+            "w2",
+            "Write",
+            json!({ "path": chat_target, "content": "y\n" }),
+        )])),
+        Turn::Events(script_text("Could not write there.")),
+    ]));
+    let mut cfg = SessionConfig::new(project.path());
+    cfg.mode = Mode::Auto;
+    cfg.profile = yaca_core::Profile::Chat;
+    cfg.journal = None;
+    let chat_handle = yaca_core::spawn(cfg, chat_provider.clone()).unwrap();
+    let mut chat_rx = chat_handle.subscribe();
+
+    ask(&chat_handle, "write it").await;
+    let chat_events = until(&mut chat_rx, is_turn_over).await;
+    let (text, is_error) = tool_result_of(&chat_provider, "w2");
     assert!(is_error, "{text}");
     assert!(text.contains("outside the project"), "{text}");
-    assert!(
-        permission_requests(&events).is_empty(),
-        "a refused path is not a question"
-    );
+    assert!(permission_requests(&chat_events).is_empty());
     assert!(!outside.path().join("stolen.txt").exists());
 }
 

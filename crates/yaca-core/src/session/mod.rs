@@ -38,6 +38,7 @@ pub mod questions;
 mod queue;
 pub(crate) mod retry;
 pub mod subagent;
+pub mod todos;
 mod turn;
 mod vision;
 mod window;
@@ -178,10 +179,37 @@ pub struct SessionConfig {
     /// Whether automatic context compaction runs when the window nears full.
     /// Defaults to `true`; manual `Command::Compact` always works.
     pub auto_compact: bool,
+    /// Defer non-core and MCP tool schemas behind `ToolSearch` so baseline
+    /// requests stay lean while keeping every capability discoverable on demand.
+    /// Defaults to `true`.
+    pub defer_tools: bool,
+    /// Whether to maintain a shadow repository for rollback checkpoints (§5.8).
+    /// Defaults to `true`. Disable for ephemeral/headless runs where writing
+    /// `.yaca/shadow` into the project tree is undesirable.
+    pub checkpoints: bool,
+    /// When `true`, keep running background processes alive when the session is
+    /// dropped (for headless container runs where daemons must outlive the CLI).
+    /// Defaults to `false`.
+    pub keep_background_processes: bool,
+    /// Marks a non-interactive headless run (e.g. CLI/benchmarks) where no human
+    /// is present to answer interactive loop-guard questions or re-prompt after
+    /// an occasional silent turn. Defaults to `false`.
+    pub headless: bool,
     /// Whether OS-level process sandboxing is enabled for shell commands
     /// (`bwrap` on Linux, `sandbox-exec` on macOS, strict Job Object UI
     /// restrictions on Windows).
     pub sandbox: bool,
+    /// Whether native OS Computer Use tools (`ComputerObserve`, `ComputerAct`,
+    /// `ComputerWindow`) are offered to the agent. Application-level setting;
+    /// off by default in `SessionConfig::new` so headless tests never touch the
+    /// host desktop unless explicitly enabled.
+    pub computer_use: bool,
+    /// Optional custom Computer Use backend (primarily for deterministic tests).
+    /// When `None` and `computer_use` is `true`, [`crate::computer::native_backend`] is used.
+    pub computer_driver: Option<crate::computer::ComputerDriver>,
+    /// Optional host observer receiving headless Computer Use telemetry
+    /// (target window bounds, action coordinates, capture hooks, and physical Esc stop).
+    pub computer_observer: Option<crate::computer::ComputerObserverHandle>,
     /// Optional hard spending/token caps overlaid on top of `.yaca/settings.json`.
     pub budget: Option<crate::settings::BudgetSettings>,
     /// The human's own language servers (`lsp::config`), on top of the
@@ -244,7 +272,14 @@ impl SessionConfig {
             mcp_approvals: None,
             project_approvals: None,
             auto_compact: true,
+            defer_tools: true,
+            checkpoints: true,
+            keep_background_processes: false,
+            headless: false,
             sandbox: false,
+            computer_use: false,
+            computer_driver: None,
+            computer_observer: None,
             budget: None,
             lsp_servers: BTreeMap::new(),
             lsp_autodetect: false,
@@ -445,7 +480,11 @@ impl SessionHandle {
             queued: self.shared.queue.waiting(),
         });
         events.push(AgentEvent::CheckpointsUpdated {
-            checkpoints: self.shared.checkpoints.list(),
+            checkpoints: self
+                .shared
+                .checkpoints
+                .as_ref()
+                .map_or_else(Vec::new, Checkpoints::list),
         });
         events
     }
@@ -476,7 +515,8 @@ struct Shared {
     queue: queue::Queue,
     /// The shadow repository (§5.8). Shared for the same reason: a rollback is
     /// a command from the panel, and the panel is not waiting for the turn.
-    checkpoints: Checkpoints,
+    /// `None` when checkpoints are disabled for this session.
+    checkpoints: Option<Checkpoints>,
     /// The hunks of this session that are still pending (§6.3). Shared so a
     /// decision from the panel and a write from the agent meet at one set.
     changes: ChangeSet,
@@ -506,8 +546,16 @@ struct Shared {
     budget: budget::BudgetTracker,
     /// Whether OS-level sandboxing is active for shell commands.
     sandbox: bool,
+    /// Session-scoped OS Computer Use state when enabled.
+    computer: Option<Arc<crate::computer::state::ComputerState>>,
+    /// Whether non-core tool schemas are deferred behind `ToolSearch`.
+    defer_tools: bool,
+    /// Whether this session runs headlessly without an interactive user.
+    headless: bool,
     /// What subagents spent and the worker has not counted yet.
     ledger: Arc<Ledger>,
+    /// Persistent subagent conversations held inside this session (`subagent::store`).
+    subagents: subagent::SubagentStore,
     /// Subagents the running turn sent in the background (`background`).
     background: background::Background,
     /// Held by a call that may not run beside another (`calls`).
@@ -542,6 +590,8 @@ struct Shared {
     agents: Arc<Vec<crate::agents::AgentDef>>,
     /// The plugins' commands and hooks (`plugin_hooks`).
     plugins: plugin_hooks::PluginSide,
+    /// Authoritative session task list shared between `TodoWrite` and UI edits.
+    todos: Arc<todos::TodoStore>,
 }
 
 impl Shared {
@@ -584,6 +634,9 @@ impl Shared {
             more.push(Arc::new(crate::tool::decision::Decision::new(
                 setup.clone(),
             )));
+        }
+        if let Some(computer) = &self.computer {
+            more.extend(crate::tool::computer::tools(computer.clone()));
         }
         let registry = ToolRegistry::of_session(self.recorder.is_some()).with(more);
         if self.summarize_web_fetch {
@@ -754,7 +807,7 @@ pub fn spawn(
 
     // Resuming keeps the id: §9 shows one session in the panel, not a chain of
     // fragments, and cost and title are already attached to it.
-    let (id, history, prefix) = match &config.resume {
+    let (id, history, prefix, saved_subagents) = match &config.resume {
         Some(id) => {
             let store = store.as_ref().ok_or_else(|| {
                 CoreError::Config(format!(
@@ -763,9 +816,15 @@ pub fn spawn(
             })?;
             let records = store.records(id);
             let prefix = crate::store::history::prefix(&records);
-            (id.clone(), crate::store::history::messages(records), prefix)
+            let saved_subagents = crate::store::history::subagents(&records);
+            (
+                id.clone(),
+                crate::store::history::messages(records),
+                prefix,
+                saved_subagents,
+            )
         }
-        None => (SessionId::new(), Vec::new(), None),
+        None => (SessionId::new(), Vec::new(), None, Vec::new()),
     };
 
     // After the id, which names the worktree. The tools and the snapshots
@@ -792,14 +851,18 @@ pub fn spawn(
     };
     // The additional roots are checked against the tree the session works in,
     // so after `in_tree`: a folder inside the worktree is redundant there.
-    let ws = Arc::new(
-        match (&chat_workspace, &isolation) {
-            (Some(path), _) => root.in_tree(path)?.for_chat(),
-            (None, Some(isolation)) => root.in_tree(&isolation.path)?,
-            (None, None) => root,
-        }
-        .with_roots(&config.additional_roots)?,
-    );
+    let ws = match (&chat_workspace, &isolation) {
+        (Some(path), _) => root.in_tree(path)?.for_chat(),
+        (None, Some(isolation)) => root.in_tree(&isolation.path)?,
+        (None, None) if config.profile == Profile::Chat => root.confined(),
+        (None, None) => root,
+    }
+    .with_roots(&config.additional_roots)?;
+    // After `in_tree`, whose root decides the form the folder is compared in.
+    let ws = Arc::new(match &store {
+        Some(store) => ws.with_logs(store.logs_dir(&id)),
+        None => ws,
+    });
     if let (Some(resumed), Some(store)) = (&config.resume, &store) {
         check_resumed_roots(store, resumed, &ws)?;
     }
@@ -824,6 +887,19 @@ pub fn spawn(
 
     // Cost and tokens carry over, or a resumed session would report a day of
     // work as free (§7.1).
+    let resumed_events = if config.resume.is_some() {
+        store.as_ref().map(|s| s.events(&id)).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let resumed_spend = resumed_events
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            AgentEvent::UsageUpdated { usage } => Some(usage.spend),
+            _ => None,
+        })
+        .unwrap_or_default();
     let (usage, resumed_usd, resumed_tokens) = recorder
         .as_ref()
         .map(|r| r.meta())
@@ -833,7 +909,11 @@ pub fn spawn(
                 + u64::from(m.tokens.output)
                 + u64::from(m.tokens.cache_read)
                 + u64::from(m.tokens.cache_write);
-            (UsageMeter::resumed(m.tokens, m.cost_usd), m.cost_usd, total)
+            (
+                UsageMeter::resumed_with_spend(m.tokens, m.cost_usd, resumed_spend),
+                m.cost_usd,
+                total,
+            )
         })
         .unwrap_or_else(|| (UsageMeter::default(), 0.0, 0));
 
@@ -849,6 +929,24 @@ pub fn spawn(
     let effective_budget = merge_budget(settings.budget.as_ref(), config.budget.as_ref());
 
     let events = EventSink::new(event_tx.clone());
+    let todo_events = match &recorder {
+        Some(r) => {
+            let r = r.clone();
+            events.journaled(move |event| r.event(event))
+        }
+        None => events.clone(),
+    };
+    let todos = Arc::new(todos::TodoStore::new(todo_events));
+    if config.resume.is_some() {
+        if let Some(store) = &store {
+            if let Some(items) = store.events(&id).into_iter().rev().find_map(|e| match e {
+                AgentEvent::TodosUpdated { items } => Some(items),
+                _ => None,
+            }) {
+                todos.seed(items);
+            }
+        }
+    }
     // The project's folder, not the worktree: `.mcp.json` is the project's,
     // and an approval is given to the project. The servers themselves start in
     // the tree the session works in.
@@ -907,36 +1005,44 @@ pub fn spawn(
 
     let shared = Arc::new(Shared {
         _lsp_listener: lsp_listener,
-        processes: Processes::new(events.clone()),
+        processes: Processes::with_kill_on_drop(events.clone(), !config.keep_background_processes),
         queue: queue::Queue::new(events.clone()),
         // Hard, not optional. §5.8 is not a nicety, and a session that cannot
         // snapshot is a session where applying edits and running commands are
         // both irreversible — better said now than discovered later.
         changes: ChangeSet::new(),
         // Snapshots cover the primary root only (`Workspace::root`). What an
-        // additional root holds is never saved, and the questions say so
-        // (`permission::unsaved`).
+        // additional root or external path holds is never saved, and the
+        // questions say so (`permission::unsaved`).
         //
         // The list of points is kept next to the journals, so a reload of the
         // window, a reopened chat and a restart all find the points the
         // session had. A run that is not written down keeps it in memory.
-        checkpoints: Checkpoints::open_in(
-            ws.root(),
-            ws.home(),
-            &settings.shadow.exclude,
-            config.journal.as_deref().map(|chats| {
-                crate::checkpoint::ledger::path(
-                    &crate::store::location::project_dir(chats, ws.home()),
-                    &id,
+        // Disabled (`None`) when `config.checkpoints` is false so ephemeral
+        // headless runs never create `.yaca/shadow` or scan the project tree.
+        checkpoints: if config.checkpoints {
+            Some(
+                Checkpoints::open_in(
+                    ws.root(),
+                    ws.home(),
+                    &settings.shadow.exclude,
+                    config.journal.as_deref().map(|chats| {
+                        crate::checkpoint::ledger::path(
+                            &crate::store::location::project_dir(chats, ws.home()),
+                            &id,
+                        )
+                    }),
                 )
-            }),
-        )
-        .map_err(|e| {
-            CoreError::Config(format!(
-                "cannot open shadow repository in {}: {e}",
-                ws.root().display()
-            ))
-        })?,
+                .map_err(|e| {
+                    CoreError::Config(format!(
+                        "cannot open shadow repository in {}: {e}",
+                        ws.root().display()
+                    ))
+                })?,
+            )
+        } else {
+            None
+        },
         broker,
         questions: Pending::default(),
         respect_robots: config.respect_robots,
@@ -973,7 +1079,24 @@ pub fn spawn(
         project_approvals: config.project_approvals.clone(),
         budget: budget::BudgetTracker::new(effective_budget, resumed_usd, resumed_tokens),
         sandbox: config.sandbox,
+        computer: config.computer_use.then(|| {
+            let backend = config
+                .computer_driver
+                .clone()
+                .map(crate::computer::ComputerDriver::into_inner)
+                .unwrap_or_else(crate::computer::native_backend);
+            let observer = config
+                .computer_observer
+                .clone()
+                .map(crate::computer::ComputerObserverHandle::into_inner);
+            Arc::new(crate::computer::state::ComputerState::with_observer(
+                backend, observer,
+            ))
+        }),
+        defer_tools: config.defer_tools,
+        headless: config.headless,
         ledger: Arc::default(),
+        subagents: subagent::SubagentStore::from_saved(saved_subagents, &ws, &config.models),
         background: Default::default(),
         lane: tokio::sync::Mutex::new(()),
         blind: Mutex::default(),
@@ -1000,10 +1123,13 @@ pub fn spawn(
         }),
         cancel: Mutex::new(CancellationToken::new()),
         events,
+        todos,
     });
     // Once per session start, off the start path: a walk of `.yaca/shadow` is
     // not something the first prompt should wait for (§5.8).
-    shared.checkpoints.sweep_in_background();
+    if let Some(checkpoints) = &shared.checkpoints {
+        checkpoints.sweep_in_background();
+    }
 
     // A server's form is a wait for the human like a question: the
     // `Notification` hooks hear of it. Weak, or the hub would keep the
@@ -1030,6 +1156,7 @@ pub fn spawn(
             ws,
             provider,
             registry: Arc::new(shared.tools(Vec::new())),
+            loaded_tools: Arc::new(Mutex::new(Vec::new())),
             mcp_seen: None,
             mcp_notes: None,
             // A resumed session opens compacted if that is how it was left,
@@ -1207,6 +1334,15 @@ async fn dispatch(mut rx: mpsc::Receiver<Command>, work: mpsc::Sender<Job>, shar
             Command::RevertHunk { path, hunk_index } => {
                 let shared = shared.clone();
                 tokio::spawn(async move { changeset::revert_hunk(&shared, path, hunk_index).await });
+            }
+            Command::UpdateTodos { items } => {
+                if let Err(why) = shared.todos.apply_human_update(items) {
+                    shared.emit(AgentEvent::Error {
+                        code: "invalid_todos".into(),
+                        message: format!("Task list update rejected: {why}."),
+                        retryable: false,
+                    });
+                }
             }
         }
     }

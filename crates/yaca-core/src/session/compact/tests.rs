@@ -112,6 +112,18 @@ fn a_huge_tool_result_does_not_ride_along_whole() {
 }
 
 #[test]
+fn clipping_a_long_tool_result_preserves_both_head_and_error_tail() {
+    let long = format!(
+        "HEAD_MARKER\n{}\nTAIL_ERROR_MARKER",
+        "middle line\n".repeat(300)
+    );
+    let clipped = clip(&long);
+    assert!(clipped.contains("HEAD_MARKER"), "{clipped}");
+    assert!(clipped.contains("truncated"), "{clipped}");
+    assert!(clipped.contains("TAIL_ERROR_MARKER"), "{clipped}");
+}
+
+#[test]
 fn the_rebuilt_history_opens_with_the_summary_and_then_the_tail() {
     let plan = plan(&conversation()).unwrap();
     let history = rebuilt("did this and that", &[], plan.tail);

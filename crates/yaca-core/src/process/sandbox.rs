@@ -41,6 +41,7 @@ impl Sandbox {
 /// Builds a sandboxed `std::process::Command` on Linux using `bwrap`.
 #[cfg(target_os = "linux")]
 pub fn linux_bwrap_command(
+    shell: &str,
     command: &str,
     cwd: &Path,
     writable_roots: &[PathBuf],
@@ -94,7 +95,7 @@ pub fn linux_bwrap_command(
 
     cmd.arg("--chdir")
         .arg(cwd)
-        .args(["--", "/bin/sh", "-c", command]);
+        .args(["--", shell, "-c", command]);
     cmd.process_group(0);
     Ok(cmd)
 }
@@ -102,6 +103,7 @@ pub fn linux_bwrap_command(
 /// Builds a sandboxed `std::process::Command` on macOS using `sandbox-exec`.
 #[cfg(target_os = "macos")]
 pub fn macos_seatbelt_command(
+    shell: &str,
     command: &str,
     writable_roots: &[PathBuf],
 ) -> std::io::Result<std::process::Command> {
@@ -120,7 +122,7 @@ pub fn macos_seatbelt_command(
         writable_roots,
     );
     let mut cmd = std::process::Command::new(binary);
-    cmd.args(["-p", &profile, "/bin/sh", "-c", command]);
+    cmd.args(["-p", &profile, shell, "-c", command]);
     cmd.process_group(0);
     Ok(cmd)
 }

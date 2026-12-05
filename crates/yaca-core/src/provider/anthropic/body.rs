@@ -19,15 +19,17 @@ pub(super) fn build_body(req: &ProviderRequest) -> serde_json::Value {
         "model": req.model,
         "max_tokens": req.max_tokens,
         "stream": true,
-        // The system prompt is stable for the whole conversation — the first cache point.
-        "system": [{
-            "type": "text",
-            "text": req.system,
-            "cache_control": { "type": "ephemeral" },
-        }],
         "messages": wire_messages(&req.messages),
     });
 
+    if !req.system.is_empty() {
+        // The system prompt is stable for the whole conversation — cached after `tools`.
+        body["system"] = json!([{
+            "type": "text",
+            "text": req.system,
+            "cache_control": { "type": "ephemeral" },
+        }]);
+    }
     if !req.tools.is_empty() {
         body["tools"] = wire_tools(&req.tools);
     }
@@ -45,15 +47,26 @@ pub(super) fn build_body(req: &ProviderRequest) -> serde_json::Value {
 }
 
 fn wire_tools(tools: &[ToolSchema]) -> serde_json::Value {
+    let last = tools.len().saturating_sub(1);
     serde_json::Value::Array(
         tools
             .iter()
-            .map(|t| {
-                json!({
+            .enumerate()
+            .map(|(i, t)| {
+                let mut v = json!({
                     "name": t.name,
                     "description": t.description,
                     "input_schema": t.input_schema,
-                })
+                });
+                // Anthropic evaluates cache prefixes in `tools -> system -> messages` order.
+                // Marking the last tool caches the schema block even when system instructions
+                // change between sessions or modes (3 breakpoints total of the 4 allowed).
+                if i == last {
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("cache_control".into(), json!({ "type": "ephemeral" }));
+                    }
+                }
+                v
             })
             .collect(),
     )
@@ -205,5 +218,38 @@ mod tests {
             signature: Some("sig123".into()),
         };
         assert_eq!(wire_block(&block)["signature"], "sig123");
+    }
+
+    #[test]
+    fn tools_cache_breakpoint_marks_only_the_last_tool() {
+        let mut r = req();
+        r.tools = vec![
+            ToolSchema {
+                name: "Read".into(),
+                description: "Read a file".into(),
+                input_schema: json!({"type": "object"}),
+            },
+            ToolSchema {
+                name: "Write".into(),
+                description: "Write a file".into(),
+                input_schema: json!({"type": "object"}),
+            },
+        ];
+        let body = build_body(&r);
+        assert!(body["tools"][0].get("cache_control").is_none());
+        assert_eq!(body["tools"][1]["cache_control"]["type"], "ephemeral");
+        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(
+            body["messages"][0]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+    }
+
+    #[test]
+    fn empty_system_prompt_is_omitted_from_the_body() {
+        let mut r = req();
+        r.system.clear();
+        let body = build_body(&r);
+        assert!(body.get("system").is_none());
     }
 }

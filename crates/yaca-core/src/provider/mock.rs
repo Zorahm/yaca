@@ -45,6 +45,11 @@ impl MockProvider {
     pub fn text(reply: &str) -> Self {
         Self::new(vec![Turn::Events(script_text(reply))])
     }
+
+    /// Appends more scripted turns after the provider has already started.
+    pub fn push(&self, turns: impl IntoIterator<Item = Turn>) {
+        self.turns.lock().unwrap().extend(turns);
+    }
 }
 
 #[async_trait]

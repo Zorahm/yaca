@@ -1193,3 +1193,140 @@ async fn auto_does_not_consult_the_reviewer_about_a_deletion() {
     assert!(!victim.exists());
     assert!(decision.seen.lock().unwrap().is_empty());
 }
+
+fn auto_with_typed_decision(
+    dir: &TempProject,
+    main: Arc<MockProvider>,
+    url: String,
+    chat: Arc<MockProvider>,
+) -> yaca_core::SessionHandle {
+    let mut cfg = yaca_core::SessionConfig::new(dir.path());
+    cfg.mode = Mode::Auto;
+    cfg.journal = None;
+    cfg.decision = Some(yaca_core::tool::decision::DecisionSetup {
+        provider: chat,
+        model: "jev-style".into(),
+        systemone: Some(Arc::new(yaca_core::provider::systemone::SystemOne::new(
+            yaca_core::provider::registry::ProviderSpec {
+                id: "decision".into(),
+                display_name: "Decision".into(),
+                protocol: yaca_core::provider::registry::Protocol::OpenAi,
+                base_url: url,
+                headers: Default::default(),
+                models: Vec::new(),
+            },
+            None,
+        ))),
+    });
+    yaca_core::spawn(cfg, main).unwrap()
+}
+
+#[tokio::test]
+async fn auto_typed_decision_approval_emits_tool_call_reviewed() {
+    let (url, seen) = common::wire::serve(common::wire::json_response(
+        "200 OK",
+        r#"{"answers":{"q":{"type":"noul","noul":0.95}}}"#,
+    ))
+    .await;
+    let dir = TempProject::new();
+    let main = Arc::new(MockProvider::new(vec![
+        Turn::Events(bash("t1", "mkdir made")),
+        Turn::Events(script_text("Made it.")),
+    ]));
+    let chat = Arc::new(MockProvider::text("UNSAFE"));
+    let handle = auto_with_typed_decision(&dir, main, url, chat.clone());
+    let mut rx = handle.subscribe();
+
+    ask(&handle, "make a folder").await;
+    let rest = until(&mut rx, is_turn_over).await;
+
+    seen.await.unwrap();
+    assert!(!saw(&rest, "permissionRequested"), "{rest:?}");
+    assert!(dir.path().join("made").is_dir());
+    assert!(chat.seen.lock().unwrap().is_empty());
+    assert!(
+        rest.iter().any(|e| matches!(
+            e,
+            AgentEvent::ToolCallReviewed { call_id } if call_id.0 == "t1"
+        )),
+        "expected ToolCallReviewed for typed Decision approval: {rest:?}"
+    );
+}
+
+#[tokio::test]
+async fn auto_chat_reviewer_does_not_emit_tool_call_reviewed() {
+    // 1. Direct chat DecisionSetup (systemone: None)
+    let dir = TempProject::new();
+    let main = Arc::new(MockProvider::new(vec![
+        Turn::Events(bash("t1", "mkdir made")),
+        Turn::Events(script_text("Made it.")),
+    ]));
+    let decision = Arc::new(MockProvider::text("SAFE"));
+    let handle = auto_with_decision(&dir, main, decision);
+    let mut rx = handle.subscribe();
+
+    ask(&handle, "make a folder").await;
+    let rest = until(&mut rx, is_turn_over).await;
+
+    assert!(!saw(&rest, "permissionRequested"), "{rest:?}");
+    assert!(!saw(&rest, "toolCallReviewed"), "{rest:?}");
+
+    // 2. Typed route absent (404) falling back to chat SAFE
+    let (url, seen) = common::wire::serve(common::wire::json_response(
+        "404 Not Found",
+        r#"{"error":"not found"}"#,
+    ))
+    .await;
+    let dir2 = TempProject::new();
+    let main2 = Arc::new(MockProvider::new(vec![
+        Turn::Events(bash("t2", "mkdir made2")),
+        Turn::Events(script_text("Made it.")),
+    ]));
+    let chat2 = Arc::new(MockProvider::text("SAFE"));
+    let handle2 = auto_with_typed_decision(&dir2, main2, url, chat2);
+    let mut rx2 = handle2.subscribe();
+
+    ask(&handle2, "make a folder").await;
+    let rest2 = until(&mut rx2, is_turn_over).await;
+
+    seen.await.unwrap();
+    assert!(!saw(&rest2, "permissionRequested"), "{rest2:?}");
+    assert!(!saw(&rest2, "toolCallReviewed"), "{rest2:?}");
+}
+
+#[tokio::test]
+async fn auto_typed_decision_low_score_asks_human_without_tool_call_reviewed() {
+    let (url, seen) = common::wire::serve(common::wire::json_response(
+        "200 OK",
+        r#"{"answers":{"q":{"type":"noul","noul":0.2}}}"#,
+    ))
+    .await;
+    let dir = TempProject::new();
+    let main = Arc::new(MockProvider::new(vec![
+        Turn::Events(bash("t1", "mkdir made")),
+        Turn::Events(script_text("Stopped.")),
+    ]));
+    let chat = Arc::new(MockProvider::text("SAFE"));
+    let handle = auto_with_typed_decision(&dir, main, url, chat);
+    let mut rx = handle.subscribe();
+
+    ask(&handle, "make a folder").await;
+    let asking = until(&mut rx, |e| {
+        matches!(e, AgentEvent::PermissionRequested { .. })
+    })
+    .await;
+    seen.await.unwrap();
+    let request = first_request(&asking).unwrap();
+    handle
+        .send(Command::AnswerPermission {
+            request_id: request.id,
+            answer: PermissionAnswer::Deny { reason: None },
+        })
+        .await
+        .unwrap();
+    let rest = until(&mut rx, is_turn_over).await;
+
+    assert!(!saw(&asking, "toolCallReviewed"), "{asking:?}");
+    assert!(!saw(&rest, "toolCallReviewed"), "{rest:?}");
+    assert!(!dir.path().join("made").exists());
+}

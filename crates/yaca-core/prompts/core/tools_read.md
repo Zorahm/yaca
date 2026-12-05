@@ -1,0 +1,1 @@
+- Files and search: prefer Read, Glob, and Grep over shell commands (`cat`, `find`, `grep`, `Get-Content`)—they respect `.gitignore`, search across all workspace roots, and behave the same on every OS. Use ReadImage to inspect image files or screenshots you create.

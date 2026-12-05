@@ -38,9 +38,29 @@ impl MaxField {
     }
 }
 
+fn is_deepseek_model(model: &str) -> bool {
+    model.to_ascii_lowercase().contains("deepseek")
+}
+
+/// Models served over OpenAI-compatible gateways (HF Router, OpenRouter,
+/// DeepInfra, vLLM, SGLang) whose interleaved tool-calling protocol expects
+/// unsigned `reasoning_content` replayed on assistant turns.
+fn model_replays_reasoning(model: &str) -> bool {
+    let lower = model.to_ascii_lowercase();
+    lower.contains("deepseek")
+        || lower.contains("kimi-k2")
+        || lower.contains("glm-4.5")
+        || lower.contains("glm-4.6")
+        || lower.contains("glm-4.7")
+        || lower.contains("glm-5")
+        || lower.contains("minimax-m2")
+}
+
 pub(super) fn build_body(req: &ProviderRequest, max_field: MaxField, deepseek: bool) -> Value {
-    let thinking_disabled = deepseek && req.effort == Some(Effort::None);
-    let replay_reasoning = deepseek && !thinking_disabled && !req.tools.is_empty();
+    let deepseek_style = deepseek || is_deepseek_model(&req.model);
+    let thinking_disabled = deepseek_style && (!req.thinking || req.effort == Some(Effort::None));
+    let replay_reasoning =
+        (deepseek || model_replays_reasoning(&req.model)) && !thinking_disabled && !req.tools.is_empty();
     let mut body = json!({
         "model": req.model,
         "stream": true,
@@ -413,6 +433,41 @@ mod tests {
         r.tools.clear();
         let body = super::build_body(&r, MaxField::default(), true);
         assert!(body["messages"][4].get("reasoning_content").is_none());
+    }
+
+    #[test]
+    fn deepseek_via_third_party_gateway_replays_reasoning_and_disables_thinking_for_side_calls() {
+        let mut r = req();
+        r.model = "deepseek-ai/DeepSeek-V4.1-Flash:deepinfra".into();
+        r.tools.push(ToolSchema {
+            name: "Read".into(),
+            description: "Read a file".into(),
+            input_schema: json!({ "type": "object" }),
+        });
+        r.messages.push(Message::assistant(vec![
+            ContentBlock::Thinking {
+                thinking: "plan".into(),
+                signature: None,
+            },
+            ContentBlock::ToolUse {
+                id: "call_1".into(),
+                name: "Read".into(),
+                input: json!({ "path": "a.rs" }),
+            },
+        ]));
+
+        // Even with `deepseek = false` (non-api.deepseek.com host like HF Router),
+        // DeepSeek models still replay `reasoning_content` across tool calls.
+        let body = build_body(&r, MaxField::default());
+        assert_eq!(body["messages"][2]["reasoning_content"], "plan");
+
+        // Side calls (`thinking: false`, `effort: None`) disable thinking explicitly.
+        r.tools.clear();
+        r.effort = None;
+        r.thinking = false;
+        let side = build_body(&r, MaxField::default());
+        assert_eq!(side["thinking"]["type"], "disabled");
+        assert!(side.get("reasoning_effort").is_none());
     }
 
     #[test]

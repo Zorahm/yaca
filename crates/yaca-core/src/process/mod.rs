@@ -168,6 +168,8 @@ struct Inner {
     /// Bumped whenever a command prints, so `BashWait` can look at new lines
     /// as they come instead of polling the buffer.
     printed: watch::Sender<u64>,
+    /// Whether dropping the session kills running background processes.
+    kill_on_drop: bool,
 }
 
 /// Why [`Processes::wait_for`] stopped waiting.
@@ -190,6 +192,10 @@ pub struct Processes(Arc<Inner>);
 
 impl Processes {
     pub fn new(events: EventSink) -> Self {
+        Self::with_kill_on_drop(events, true)
+    }
+
+    pub fn with_kill_on_drop(events: EventSink, kill_on_drop: bool) -> Self {
         Processes(Arc::new(Inner {
             events,
             next: AtomicU32::new(1),
@@ -198,6 +204,7 @@ impl Processes {
             notices: Mutex::new(Vec::new()),
             ended: watch::channel(0).0,
             printed: watch::channel(0).0,
+            kill_on_drop,
         }))
     }
 
@@ -602,9 +609,12 @@ impl WeakProcesses {
 }
 
 impl Drop for Inner {
-    /// A session that ends takes its background commands with it. Nothing
-    /// started from a window that is gone should outlive it.
+    /// A session that ends takes its background commands with it unless
+    /// explicitly configured to leave daemons alive (`keep_background_processes`).
     fn drop(&mut self) {
+        if !self.kill_on_drop {
+            return;
+        }
         let table = self
             .table
             .get_mut()

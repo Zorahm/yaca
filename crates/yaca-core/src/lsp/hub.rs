@@ -176,6 +176,17 @@ impl Lsp {
         self.0.servers.lock().unwrap().keys().cloned().collect()
     }
 
+    /// Names of configured servers that can actually be queried right now
+    /// (excluding `Missing` binaries and `Disabled` servers) so the model is
+    /// not offered phantom `Lsp`/`Rename` tools that are guaranteed to fail.
+    pub fn available_names(&self) -> Vec<String> {
+        self.snapshot()
+            .into_iter()
+            .filter(|s| !matches!(s.status, LspStatus::Missing | LspStatus::Disabled))
+            .map(|s| s.name)
+            .collect()
+    }
+
     /// The server's client, starting the server when it is not up.
     pub(crate) async fn client(
         &self,

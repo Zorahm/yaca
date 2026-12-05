@@ -18,7 +18,7 @@ use crate::message::{ContentBlock, Message, Role};
 use crate::picture;
 use crate::provider::{Provider, ProviderRequest, ProviderStream};
 use crate::slash;
-use crate::usage::{Pricing, UsageMeter};
+use crate::usage::{Pricing, SpendKind, UsageMeter};
 use crate::workspace::Workspace;
 
 use crate::checkpoint::CheckpointReason;
@@ -40,9 +40,17 @@ const OUTPUT_LIMIT_RETRY: &str =
     "[Output limit] The previous response was cut short. Continue the task. \
      Keep the next step concise and split large tool arguments across calls.";
 
+const SILENT_TURN_RETRY: &str =
+    "[Empty response] You ended your turn without text or tool calls. \
+     Continue working on the task, or provide your final answer.";
+
 /// Maximum automatic retries when a provider stream drops mid-response with a
 /// retryable transport/server error.
 const MAX_STREAM_RETRIES: u32 = 2;
+
+/// Maximum automatic nudges in headless mode when the model stops without
+/// producing either text or tool calls.
+const MAX_HEADLESS_SILENT_RETRIES: u32 = 2;
 
 /// How a turn came to its end.
 enum End {
@@ -63,6 +71,9 @@ pub(super) struct Worker {
     /// The core's tools and those of the MCP servers, as of the start of the
     /// turn ([`Worker::take_mcp`]).
     pub(super) registry: Arc<ToolRegistry>,
+    /// Deferred tool names activated via `ToolSearch` in this session, in
+    /// activation order so provider prefix caches remain valid.
+    pub(super) loaded_tools: Arc<std::sync::Mutex<Vec<String>>>,
     /// The state of the MCP servers `registry` was built from. `None` until
     /// the first turn.
     pub(super) mcp_seen: Option<u64>,
@@ -265,6 +276,9 @@ impl Worker {
             return End::Finished(StopReason::EndTurn);
         };
         // Ahead of what the human said: it is what happened before they spoke.
+        if let Some(note) = self.shared.todos.take_model_note() {
+            opening.content.insert(0, note);
+        }
         if let Some(note) = self.process_note() {
             opening.content.insert(0, note);
         }
@@ -296,7 +310,8 @@ impl Worker {
         // Set once a request refused as too long has been compacted and sent
         // again, until one gets through.
         let mut rescued = false;
-        let mut retried_output_limit = false;
+        let mut consecutive_output_retries = 0u32;
+        let mut silent_retries = 0u32;
         let mut stream_retries = 0u32;
         let mut retry_note = None;
         // Answers received in this turn, against the ceiling in the settings.
@@ -408,11 +423,14 @@ impl Worker {
 
             let pricing = self.pricing_of(done.routed.as_ref());
             self.usage.record(done.usage, pricing);
-            self.usage.reconcile_cost(done.usage, pricing, done.cost);
+            self.usage
+                .reconcile_cost_for(SpendKind::Main, done.usage, pricing, done.cost);
             self.shared.budget.record(done.usage, pricing, done.cost);
             for &(counts, price, cost) in &done.aside_usage {
-                self.usage.record_aside(counts, price);
-                self.usage.reconcile_cost(counts, price, cost);
+                self.usage
+                    .record_aside_for(SpendKind::Decision, counts, price);
+                self.usage
+                    .reconcile_cost_for(SpendKind::Decision, counts, price, cost);
                 self.shared.budget.record(counts, price, cost);
             }
 
@@ -445,14 +463,16 @@ impl Worker {
                 // A text fragment can look like a final answer even though the
                 // model ran out of tokens before it could finish or act.
                 if done.stop_reason == StopReason::MaxTokens
-                    && !retried_output_limit
+                    && consecutive_output_retries == 0
                     && steps < max_steps
                 {
-                    retried_output_limit = true;
+                    consecutive_output_retries += 1;
                     retry_note = Some(OUTPUT_LIMIT_RETRY);
                     continue;
                 }
                 if let Some(note) = self.process_note() {
+                    consecutive_output_retries = 0;
+                    silent_retries = 0;
                     self.remember(
                         turn_id,
                         Message {
@@ -468,20 +488,42 @@ impl Worker {
                     // Reasoning with no answer after it ends the response, and
                     // a turn that closed on it would look like a finished one.
                     if !spoke {
+                        if self.shared.headless
+                            && !matches!(
+                                done.stop_reason,
+                                StopReason::MaxTokens | StopReason::Refusal
+                            )
+                            && silent_retries < MAX_HEADLESS_SILENT_RETRIES
+                            && steps < max_steps
+                        {
+                            silent_retries += 1;
+                            retry_note = Some(SILENT_TURN_RETRY);
+                            continue;
+                        }
                         return End::Silent(done.stop_reason);
                     }
                     if let Some(back) = self.stop_hooks(&mut stop_returns, cancel).await {
+                        consecutive_output_retries = 0;
+                        silent_retries = 0;
                         self.remember(turn_id, back);
                         continue;
                     }
                     return End::Finished(done.stop_reason);
                 }
                 match self.await_news(turn_id, cancel, inbox).await {
-                    Some(news) => self.remember(turn_id, news),
+                    Some(news) => {
+                        consecutive_output_retries = 0;
+                        silent_retries = 0;
+                        self.remember(turn_id, news);
+                    }
                     None => return End::Cancelled,
                 }
                 continue;
             }
+            // The model made forward progress with tool calls, so future steps
+            // in this turn get a fresh output-limit and silent-turn retry budget.
+            consecutive_output_retries = 0;
+            silent_retries = 0;
 
             let results = self.caller().run_batch(turn_id, &done.calls, cancel).await;
             self.settle_subagents();
@@ -494,8 +536,12 @@ impl Worker {
             // stop — nothing is asked of the model any more in this turn.
             if let Some(repeat) = repeats.observe(&done.calls, &message.content) {
                 if !cancel.is_cancelled() {
-                    let questions = Questions::new(self.shared.clone(), repeat.call_id.clone());
-                    let (flow, note) = guard::put_to_human(questions, &repeat, cancel).await;
+                    let (flow, note) = if self.shared.headless {
+                        repeats.headless_check()
+                    } else {
+                        let questions = Questions::new(self.shared.clone(), repeat.call_id.clone());
+                        guard::put_to_human(questions, &repeat, cancel).await
+                    };
                     // After the results, never before (see below).
                     message.content.push(note);
                     if matches!(flow, Flow::Stop) {
@@ -515,6 +561,9 @@ impl Worker {
                 // `tool_result` first in the message that answers the calls.
                 message.content.extend(self.reports());
                 if let Some(note) = self.process_note() {
+                    message.content.push(note);
+                }
+                if let Some(note) = self.shared.todos.take_model_note() {
                     message.content.push(note);
                 }
                 for queued in inbox.messages(&self.shared.queue) {
@@ -722,7 +771,7 @@ impl Worker {
     /// boundary is still held for what the agent reads on its own —
     /// `ReadImage` stays inside the project.
     pub(super) fn attached(&self, raw: &str) -> Option<PathBuf> {
-        if let Ok(path) = self.ws.resolve_existing(raw) {
+        if let Ok(path) = self.ws.resolve_existing_inside(raw) {
             return Some(path);
         }
         let path = Path::new(raw);
@@ -752,9 +801,9 @@ impl Worker {
         }
         self.mcp_seen = Some(now);
         let mut more = self.shared.mcp.tools();
-        // Offered only where there is a server to ask: a tool that can only
-        // answer "no servers" is a line in every request for nothing.
-        if !self.shared.lsp.names().is_empty() {
+        // Offered only where there is an available server to ask (not Missing
+        // or Disabled): a tool that can only fail is dead weight in the prompt.
+        if !self.shared.lsp.available_names().is_empty() {
             more.push(Arc::new(crate::tool::lsp::LspQuery));
             more.push(Arc::new(crate::tool::rename::Rename));
         }
@@ -833,11 +882,13 @@ impl Worker {
         Caller {
             shared: self.shared.clone(),
             registry: self.registry.clone(),
+            loaded_tools: self.loaded_tools.clone(),
             ws: self.ws.clone(),
             provider: self.provider.clone(),
             instructions: self.instructions.clone(),
             memory: self.memory.clone(),
             skills: self.skills.clone(),
+            plugin_context: self.plugin_context.clone(),
             mcp_notes: self.mcp_notes.clone(),
             under: None,
             model: ModelPick::Default,
@@ -855,9 +906,9 @@ impl Worker {
         if spent.is_empty() {
             return;
         }
-        for (counts, pricing, cost) in spent {
-            self.usage.record_aside(counts, pricing);
-            self.usage.reconcile_cost(counts, pricing, cost);
+        for (kind, counts, pricing, cost) in spent {
+            self.usage.record_aside_for(kind, counts, pricing);
+            self.usage.reconcile_cost_for(kind, counts, pricing, cost);
         }
         let usage = self.usage_snapshot();
         self.emit(AgentEvent::UsageUpdated { usage });
@@ -926,14 +977,16 @@ impl Worker {
             let pricing = self.pricing_of(partial.routed.as_ref());
             self.usage.record(partial.usage, pricing);
             self.usage
-                .reconcile_cost(partial.usage, pricing, partial.cost);
+                .reconcile_cost_for(SpendKind::Main, partial.usage, pricing, partial.cost);
             self.shared
                 .budget
                 .record(partial.usage, pricing, partial.cost);
         }
         for &(counts, price, cost) in &partial.aside_usage {
-            self.usage.record_aside(counts, price);
-            self.usage.reconcile_cost(counts, price, cost);
+            self.usage
+                .record_aside_for(SpendKind::Decision, counts, price);
+            self.usage
+                .reconcile_cost_for(SpendKind::Decision, counts, price, cost);
             self.shared.budget.record(counts, price, cost);
         }
         let usage = self.usage_snapshot();

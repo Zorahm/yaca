@@ -15,6 +15,7 @@ mod bash_background;
 pub mod bash_control;
 mod bash_cwd;
 pub mod bash_output;
+pub mod computer;
 pub mod decision;
 pub mod delete_dir;
 pub mod delete_file;
@@ -42,6 +43,7 @@ pub mod set_title;
 pub mod skill;
 pub mod task;
 pub mod todo_write;
+pub mod tool_search;
 pub mod web_fetch;
 pub mod web_search;
 pub mod write_file;
@@ -141,6 +143,13 @@ pub struct ToolCtx {
     pub shell: Shell,
     /// Whether OS-level process sandboxing is enabled for shell commands.
     pub sandbox: bool,
+    /// Whether permission bypass is active in this session (e.g. headless
+    /// `--permissions allow` runs). Tools use this to avoid silently hiding
+    /// project secret files from search/glob when the user explicitly bypassed
+    /// permission prompts.
+    pub bypass: bool,
+    /// State for `ToolSearch` to inspect deferred tools and activate them.
+    pub tool_search: Option<tool_search::ToolSearchCatalog>,
     /// The session's language servers. `None` only where there is no session
     /// behind the call, which is unit tests.
     pub lsp: Option<Lsp>,
@@ -164,6 +173,8 @@ pub struct ToolCtx {
     pub title_locked: bool,
     /// Where the session's skills are found, for `Skill`.
     pub skills: Arc<crate::skills::SkillRoots>,
+    /// Authoritative session task list shared with the UI (`TodoWrite`).
+    pub todos: Arc<crate::session::todos::TodoStore>,
 }
 
 impl ToolCtx {
@@ -341,6 +352,14 @@ pub trait Tool: Send + Sync {
         Profile::ALL
     }
 
+    /// Whether this tool's schema is deferred behind [`tool_search::ToolSearch`]
+    /// until requested by the model. Core file/shell tools override this to
+    /// `false`; secondary and MCP tools default to `true` so baseline requests
+    /// stay lean while keeping every capability discoverable on demand.
+    fn deferred(&self) -> bool {
+        true
+    }
+
     /// Whether a call may run at the same time as its neighbours in one batch (§5.4).
     ///
     /// The model calls tools in a batch precisely so that they run together, and five
@@ -448,6 +467,9 @@ impl ToolRegistry {
         "Decision",
         "Lsp",
         "Rename",
+        "ComputerObserve",
+        "ComputerAct",
+        "ComputerWindow",
     ];
 
     /// The core's full set.
@@ -480,6 +502,7 @@ impl ToolRegistry {
             Arc::new(bash_control::BashKill),
             Arc::new(bash_control::BashRestart),
             Arc::new(task::Task),
+            Arc::new(tool_search::ToolSearch),
         ])
     }
 
@@ -525,10 +548,15 @@ impl ToolRegistry {
     }
 
     /// The same registry with only the tools `keep` says yes to: a named
-    /// agent's `tools`.
+    /// agent's `tools`. Keeps `ToolSearch` automatically whenever any retained
+    /// tool is deferred so the narrowed agent can still load it.
     pub fn only(&self, keep: impl Fn(&str) -> bool) -> Self {
         let mut all = self.clone();
-        all.tools.retain(|name, _| keep(name));
+        all.tools.retain(|name, _| name == "ToolSearch" || keep(name));
+        let has_any_deferred = all.tools.values().any(|t| t.deferred());
+        if !has_any_deferred {
+            all.tools.remove("ToolSearch");
+        }
         all
     }
 
@@ -552,49 +580,131 @@ impl ToolRegistry {
         self.tools.keys().map(String::as_str)
     }
 
-    /// Schemas for the request to the model.
+    /// Builds a single tool's wire schema, injecting the `description` caption
+    /// parameter for `Narration::Model` tools.
+    pub fn schema_of(t: &dyn Tool) -> ToolSchema {
+        let mut schema = t.input_schema().unwrap_or_else(|| {
+            json!({
+                "type": "object",
+                "properties": t.properties(),
+                "required": t.required(),
+                "additionalProperties": false,
+            })
+        });
+
+        if t.narration() == Narration::Model {
+            if let Some(props) = schema["properties"].as_object_mut() {
+                props.insert(
+                    "description".into(),
+                    json!({
+                        "type": "string",
+                        "maxLength": DESCRIPTION_MAX_CHARS,
+                        "description": "Action caption; see <action_captions>.",
+                    }),
+                );
+            }
+            // A ready-made schema may have no `required` at all.
+            match schema["required"].as_array_mut() {
+                Some(required) => required.push(json!("description")),
+                None => schema["required"] = json!(["description"]),
+            }
+        }
+
+        ToolSchema {
+            name: t.name().to_string(),
+            description: t.description().to_string(),
+            input_schema: schema,
+        }
+    }
+
+    /// Deferred tools available in `(intent, profile)`, in deterministic name order.
+    pub fn deferred_tools(&self, intent: Intent, profile: Profile) -> Vec<Arc<dyn Tool>> {
+        self.tools
+            .values()
+            .filter(|t| t.deferred() && intent.allows(t.intents()) && t.profiles().contains(&profile))
+            .cloned()
+            .collect()
+    }
+
+    /// Whether at least one deferred tool is available in `(intent, profile)`.
+    pub fn has_deferred(&self, intent: Intent, profile: Profile) -> bool {
+        self.tools
+            .values()
+            .any(|t| t.deferred() && intent.allows(t.intents()) && t.profiles().contains(&profile))
+    }
+
+    /// All non-meta schemas for the request to the model (eager mode).
     ///
     /// The order is deterministic (`BTreeMap`): the schemas go first in the request,
     /// and shuffling the list would reset the prompt cache on every turn.
     pub fn schemas(&self, intent: Intent, profile: Profile) -> Vec<ToolSchema> {
         self.tools
             .values()
-            .filter(|t| intent.allows(t.intents()) && t.profiles().contains(&profile))
-            .map(|t| {
-                let mut schema = t.input_schema().unwrap_or_else(|| {
-                    json!({
-                        "type": "object",
-                        "properties": t.properties(),
-                        "required": t.required(),
-                        "additionalProperties": false,
-                    })
-                });
-
-                if t.narration() == Narration::Model {
-                    if let Some(props) = schema["properties"].as_object_mut() {
-                        props.insert(
-                            "description".into(),
-                            json!({
-                                "type": "string",
-                                "maxLength": DESCRIPTION_MAX_CHARS,
-                                "description": "Action caption; see <action_captions>.",
-                            }),
-                        );
-                    }
-                    // A ready-made schema may have no `required` at all.
-                    match schema["required"].as_array_mut() {
-                        Some(required) => required.push(json!("description")),
-                        None => schema["required"] = json!(["description"]),
-                    }
-                }
-
-                ToolSchema {
-                    name: t.name().to_string(),
-                    description: t.description().to_string(),
-                    input_schema: schema,
-                }
+            .filter(|t| {
+                t.name() != "ToolSearch"
+                    && intent.allows(t.intents())
+                    && t.profiles().contains(&profile)
             })
+            .map(|t| Self::schema_of(t.as_ref()))
             .collect()
+    }
+
+    /// Schemas for the request to the model, honoring deferred loading when
+    /// `defer_tools` is enabled.
+    ///
+    /// When `defer_tools` is true and at least one deferred tool exists for
+    /// `(intent, profile)`:
+    /// 1. Core tools (`!deferred`) come first in deterministic `BTreeMap` order.
+    /// 2. `ToolSearch` follows with a static catalog of every deferred tool
+    ///    available in `(intent, profile)`.
+    /// 3. Previously activated deferred tools in `loaded` are appended in
+    ///    activation order so prefix caches stay intact as tools are loaded.
+    pub fn schemas_for(
+        &self,
+        intent: Intent,
+        profile: Profile,
+        loaded: &[String],
+        defer_tools: bool,
+    ) -> Vec<ToolSchema> {
+        if !defer_tools {
+            return self.schemas(intent, profile);
+        }
+
+        let deferred = self.deferred_tools(intent, profile);
+        let mut out: Vec<ToolSchema> = self
+            .tools
+            .values()
+            .filter(|t| {
+                !t.deferred()
+                    && t.name() != "ToolSearch"
+                    && intent.allows(t.intents())
+                    && t.profiles().contains(&profile)
+            })
+            .map(|t| Self::schema_of(t.as_ref()))
+            .collect();
+
+        if deferred.is_empty() {
+            return out;
+        }
+
+        if let Some(search) = self.tools.get("ToolSearch") {
+            let mut schema = Self::schema_of(search.as_ref());
+            schema.description = tool_search::ToolSearch::description_for(&deferred);
+            out.push(schema);
+        }
+
+        for name in loaded {
+            if let Some(tool) = self.tools.get(name) {
+                if tool.deferred()
+                    && intent.allows(tool.intents())
+                    && tool.profiles().contains(&profile)
+                {
+                    out.push(Self::schema_of(tool.as_ref()));
+                }
+            }
+        }
+
+        out
     }
 }
 
@@ -664,6 +774,7 @@ pub(crate) mod tests_support {
         tx: broadcast::Sender<AgentEvent>,
     ) -> (ToolCtx, Arc<Workspace>) {
         let events = EventSink::new(tx);
+        let todos = Arc::new(crate::session::todos::TodoStore::new(events.clone()));
         let ctx = ToolCtx {
             processes: Processes::new(events.clone()),
             progress: Progress::new(CallId::new(), events.clone()),
@@ -675,6 +786,8 @@ pub(crate) mod tests_support {
             vision: true,
             shell: crate::process::shell::Shell::default(),
             sandbox: false,
+            bypass: false,
+            tool_search: None,
             respect_robots: true,
             web_fetch_model: None,
             aside_ledger: None,
@@ -684,6 +797,7 @@ pub(crate) mod tests_support {
             transcript: None,
             lsp: None,
             skills: Arc::new(crate::skills::SkillRoots::new(ws.home(), Vec::new())),
+            todos,
         };
         (ctx, ws)
     }

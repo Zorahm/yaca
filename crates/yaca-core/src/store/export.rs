@@ -73,9 +73,9 @@ pub fn markdown(meta: &SessionMeta, records: &[Record]) -> String {
             // The user message that carries the prompt is already above it,
             // and the ones carrying tool results are folded into the calls.
             Record::Message { .. } => {}
-            // Bookkeeping for the model's reasoning and manual renames, neither
-            // of which belongs in the message transcript.
-            Record::Prefix { .. } | Record::Renamed { .. } => {}
+            // Bookkeeping for the model's reasoning, subagent snapshots and manual renames,
+            // none of which belong in the main message transcript.
+            Record::Prefix { .. } | Record::Renamed { .. } | Record::Subagent { .. } => {}
         }
     }
 

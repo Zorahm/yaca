@@ -56,21 +56,18 @@ pub const SUMMARY_HEADER: &str =
     "[Summary of the earlier part of this conversation, which has been compacted \
      to free context. Treat it as your own memory of what happened.]";
 
-pub const SYSTEM: &str =
-    "You are compacting a coding session so it can continue in a smaller context. \
-     Write the record the agent will wake up with.\n\n\
-     Cover, in this order and only where there is something to say:\n\
-     - what the human asked for, with short requests kept in their own words — \
-     the agent acts on them, and a paraphrase drifts — including constraints and \
-     anything they refused;\n\
-     - decisions taken and why, so they are not re-litigated;\n\
-     - files created, changed or deleted, by path;\n\
-     - what is verified working, and by what evidence;\n\
-     - what is still open, and the next concrete step.\n\n\
-     Be specific: paths, names, numbers. Drop the narration, the greetings and \
-     the tool output. Do not invent anything that is not in the transcript, and \
-     do not say the summary is a summary. Write in the language of the \
-     conversation.";
+/// System prompt for the history-compaction pass, embedded from markdown.
+pub const SYSTEM: &str = include_str!("../../prompts/compact.md");
+
+/// Normalized compaction prompt (LF line endings, trimmed) sent on the wire.
+pub fn system() -> String {
+    let trimmed = SYSTEM.trim();
+    if trimmed.contains('\r') {
+        trimmed.replace("\r\n", "\n")
+    } else {
+        trimmed.to_string()
+    }
+}
 
 /// Is this message the summary a compaction left behind?
 ///
@@ -150,6 +147,10 @@ pub const KEPT_SKILLS_HEADER: &str =
     "[Instructions of the skills loaded earlier in this conversation, kept through the \
      compaction. Go on following them where they apply.]";
 
+/// Opens the current task list block kept through a compaction, after the summary.
+pub const KEPT_TODOS_HEADER: &str =
+    "[Current task list, kept through the compaction. Continue tracking progress with TodoWrite.]";
+
 /// The kept skills of a compacted history: the text blocks after the summary in
 /// its first message. What an edited summary has to carry over.
 pub fn kept_skills(history: &[Message]) -> Vec<String> {
@@ -161,7 +162,9 @@ pub fn kept_skills(history: &[Message]) -> Vec<String> {
         .iter()
         .skip(1)
         .filter_map(|b| match b {
-            ContentBlock::Text { text } => Some(text.clone()),
+            ContentBlock::Text { text } if !text.starts_with(KEPT_TODOS_HEADER) => {
+                Some(text.clone())
+            }
             _ => None,
         })
         .collect()
@@ -285,6 +288,16 @@ fn transcript(messages: &[Message]) -> String {
 /// summary's own message rather than messages of their own, so the history
 /// keeps its alternation and an edited summary keeps them by position.
 pub fn rebuilt(summary: &str, skills: &[String], tail: Vec<Message>) -> Vec<Message> {
+    rebuilt_with_todos(summary, skills, &[], tail)
+}
+
+/// [`rebuilt`] with the session's active task list preserved across compaction.
+pub fn rebuilt_with_todos(
+    summary: &str,
+    skills: &[String],
+    todos: &[crate::event::TodoItem],
+    tail: Vec<Message>,
+) -> Vec<Message> {
     let mut out = Vec::with_capacity(tail.len() + 1);
     let mut first = Message::user_text(format!("{SUMMARY_HEADER}\n\n{}", summary.trim()));
     first.content.extend(
@@ -292,6 +305,14 @@ pub fn rebuilt(summary: &str, skills: &[String], tail: Vec<Message>) -> Vec<Mess
             .iter()
             .map(|text| ContentBlock::Text { text: text.clone() }),
     );
+    if !todos.is_empty() {
+        first.content.push(ContentBlock::Text {
+            text: format!(
+                "{KEPT_TODOS_HEADER}\n{}",
+                super::todos::format_summary(todos)
+            ),
+        });
+    }
     out.push(first);
     out.extend(tail);
     strip_thinking(&mut out);
@@ -341,14 +362,16 @@ pub(super) fn weight(messages: &[Message]) -> usize {
 
 fn clip(text: &str) -> String {
     let trimmed = text.trim();
-    if trimmed.chars().count() <= RESULT_MAX_CHARS {
+    let count = trimmed.chars().count();
+    if count <= RESULT_MAX_CHARS {
         return trimmed.to_string();
     }
-    trimmed
-        .chars()
-        .take(RESULT_MAX_CHARS)
-        .chain("… (truncated)".chars())
-        .collect()
+    // Keep both head and tail so compiler/test errors at the end of a long
+    // command output survive into the compaction summary.
+    let half = RESULT_MAX_CHARS / 2;
+    let head: String = trimmed.chars().take(half).collect();
+    let tail: String = trimmed.chars().skip(count - half).collect();
+    format!("{head}\n… (truncated)\n{tail}")
 }
 
 #[cfg(test)]

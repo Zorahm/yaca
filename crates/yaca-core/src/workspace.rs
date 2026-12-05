@@ -35,7 +35,16 @@ pub struct Workspace {
     /// project, not to one chat's checkout.
     home: PathBuf,
     chat: bool,
+    /// Hard filesystem boundary (`resolve_existing` / `resolve_new` refuse
+    /// paths outside workspace roots). Always enabled for `Profile::Chat`.
+    confined: bool,
     read: Mutex<HashMap<PathBuf, ReadRecord>>,
+    /// The session's folder of command logs, in the chats folder
+    /// (`SessionStore::logs_dir`). Outside every root, yet the tools may read
+    /// it without asking: a log Bash wrote for this session is the session's
+    /// own, and a permission question for it would teach the model to run the
+    /// command again instead. `None` where nothing is journaled.
+    logs: Option<PathBuf>,
     /// Directory names the project added to the snapshot's skip list (§10).
     /// Set once at session start from `.yaca/settings.json`: the permission
     /// questions need the same list the snapshot walks with, or a directory
@@ -58,9 +67,11 @@ impl Workspace {
         Ok(Self {
             home: canon.clone(),
             chat: false,
+            confined: false,
             root: canon,
             extra: Vec::new(),
             read: Mutex::new(HashMap::new()),
+            logs: None,
             shadow_exclude: Vec::new(),
         })
     }
@@ -92,6 +103,13 @@ impl Workspace {
     /// Marks a private conversation directory, whose files belong to the chat.
     pub fn for_chat(mut self) -> Self {
         self.chat = true;
+        self.confined = true;
+        self
+    }
+
+    /// Confines all tool path resolution strictly to workspace roots.
+    pub fn confined(mut self) -> Self {
+        self.confined = true;
         self
     }
 
@@ -108,6 +126,31 @@ impl Workspace {
     pub fn with_roots(mut self, extra: &[PathBuf]) -> Result<Self, CoreError> {
         self.extra = roots::validate(&self.root, extra)?;
         Ok(self)
+    }
+
+    /// Gives the session a folder for the whole output of its commands.
+    ///
+    /// The folder itself is made when the first log is written; its parent
+    /// (the project's chats folder) exists, and is canonicalized so that the
+    /// path compares equal to one the tools resolve.
+    pub fn with_logs(mut self, dir: PathBuf) -> Self {
+        let canon = match (dir.parent(), dir.file_name()) {
+            (Some(parent), Some(name)) => std::fs::canonicalize(parent)
+                .map(|parent| parent.join(name))
+                .unwrap_or(dir),
+            _ => dir,
+        };
+        self.logs = Some(roots::in_root_form(&canon, &self.root));
+        self
+    }
+
+    /// The session's folder of command logs, if it has one.
+    pub fn logs(&self) -> Option<&Path> {
+        self.logs.as_deref()
+    }
+
+    fn in_logs(&self, form: &Path) -> bool {
+        self.logs.as_deref().is_some_and(|logs| form.starts_with(logs))
     }
 
     /// Takes the project's snapshot exclusions (`shadow.exclude`). Trimmed and
@@ -139,7 +182,9 @@ impl Workspace {
             extra: self.extra.clone(),
             home: self.home.clone(),
             chat: self.chat,
+            confined: self.confined,
             read: Mutex::new(HashMap::new()),
+            logs: self.logs.clone(),
             shadow_exclude: self.shadow_exclude.clone(),
         }
     }
@@ -215,8 +260,9 @@ impl Workspace {
 
     /// The path relative to the root — what the human sees in the feed.
     ///
-    /// A file in an additional root is shown whole, by its absolute path:
-    /// a relative form could pass for a file of the main root.
+    /// A file in an additional root or outside the project is shown whole, by
+    /// its plain absolute path (no `\\?\` prefix, forward slashes): a relative
+    /// form could pass for a file of the main root.
     pub fn display(&self, path: &Path) -> String {
         if let Ok(rel) = path.strip_prefix(&self.root) {
             return rel.to_string_lossy().replace('\\', "/");
@@ -224,10 +270,12 @@ impl Workspace {
         if self.in_additional(path) {
             return roots::plain(path);
         }
-        path.strip_prefix(&self.home)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/")
+        if self.is_isolated() {
+            if let Ok(rel) = path.strip_prefix(&self.home) {
+                return rel.to_string_lossy().replace('\\', "/");
+            }
+        }
+        roots::plain(path)
     }
 
     /// `path` in the form the roots are stored in: the same file, spelled so
@@ -250,12 +298,23 @@ impl Workspace {
             .replace('\\', "/")
     }
 
-    /// Resolves a path from a tool's arguments and checks the workspace boundaries.
-    ///
-    /// The order of the checks matters: the boundary first, then existence.
-    /// The other way round, and `../../secrets.env` would return «not found» instead of a refusal,
-    /// so the invariant would turn into a report of what lies outside.
-    pub fn resolve_existing(&self, raw: &str) -> Result<PathBuf, ToolError> {
+    /// Like [`Workspace::within_root`], but when `path` lies outside all
+    /// workspace roots (e.g. `Glob` or `Grep` pointed at an external folder),
+    /// matches relative to the search's explicit `base` directory.
+    pub fn within_base(&self, base: &Path, path: &Path) -> String {
+        if self.contains(path) {
+            return self.within_root(path);
+        }
+        path.strip_prefix(base)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+
+    /// Resolves a path strictly within workspace roots (rejecting any `..` or
+    /// symlink escaping the project). Used for `Profile::Chat` and for
+    /// security-confined internal stores (project instructions, `.yaca/memory`).
+    pub fn resolve_existing_inside(&self, raw: &str) -> Result<PathBuf, ToolError> {
         let candidate = self.bounded(raw)?;
         let canon = std::fs::canonicalize(&candidate)
             .map_err(|_| ToolError::failed(format!("not found: {raw}")))?;
@@ -265,10 +324,71 @@ impl Workspace {
         Ok(canon)
     }
 
-    /// The same for a path that may not exist yet. Needed by the write tools
-    /// (slice 3); declared here so that the boundary rule lives in one place.
-    pub fn resolve_new(&self, raw: &str) -> Result<PathBuf, ToolError> {
+    /// The same for a path that may not exist yet, strictly confined inside
+    /// workspace roots.
+    pub fn resolve_new_inside(&self, raw: &str) -> Result<PathBuf, ToolError> {
         self.bounded(raw)
+    }
+
+    /// Resolves a path from a tool's arguments.
+    ///
+    /// In `Profile::Chat` (`self.chat`), the chat's private directory is a hard
+    /// boundary checked before existence so outside paths cannot be probed.
+    /// In `Profile::Code`, the project root is the starting directory for
+    /// relative paths, while absolute or parent paths may reach files outside
+    /// the project (governed by permissions rather than a path jail).
+    pub fn resolve_existing(&self, raw: &str) -> Result<PathBuf, ToolError> {
+        if self.confined {
+            return self.resolve_existing_inside(raw);
+        }
+
+        let candidate = self.unbounded(raw)?;
+        let canon = std::fs::canonicalize(&candidate)
+            .map_err(|_| ToolError::failed(format!("not found: {raw}")))?;
+        Ok(roots::in_root_form(&canon, &self.root))
+    }
+
+    /// The same for a path that may not exist yet.
+    pub fn resolve_new(&self, raw: &str) -> Result<PathBuf, ToolError> {
+        if self.confined {
+            self.resolve_new_inside(raw)
+        } else {
+            self.unbounded(raw)
+        }
+    }
+
+    /// Normalizes a path for `Profile::Code` without confining it to workspace
+    /// roots, while still guarding against symlink loops and aligning the
+    /// nearest existing ancestor with `canonicalize` so read-tracking keys match.
+    fn unbounded(&self, raw: &str) -> Result<PathBuf, ToolError> {
+        let normalized = normalize(&self.join(raw));
+        self.check_symlinks_unbounded(&normalized, raw)?;
+
+        let mut tail = Vec::new();
+        let mut anchor = normalized.as_path();
+        let resolved = loop {
+            if let Ok(real) = std::fs::canonicalize(anchor) {
+                let mut full = real;
+                for part in tail.into_iter().rev() {
+                    full.push(part);
+                }
+                break full;
+            }
+            match (anchor.file_name(), anchor.parent()) {
+                (Some(name), Some(parent)) => {
+                    tail.push(name.to_os_string());
+                    anchor = parent;
+                }
+                _ => break normalized.clone(),
+            }
+        };
+        Ok(roots::in_root_form(&resolved, &self.root))
+    }
+
+    fn check_symlinks_unbounded(&self, path: &Path, raw: &str) -> Result<(), ToolError> {
+        let mut hops_left = 16usize;
+        let mut active = std::collections::HashSet::new();
+        walk_symlinks_unbounded(path, raw, &mut hops_left, &mut active)
     }
 
     /// Brings the path to a normal form and checks that it is inside the project.
@@ -370,6 +490,9 @@ impl Workspace {
         if self.is_isolated() && form.starts_with(self.own_dir()) {
             return Some(&self.home);
         }
+        if self.in_logs(form) {
+            return self.logs.as_deref();
+        }
         None
     }
 
@@ -386,17 +509,24 @@ impl Workspace {
         }
     }
 
-    /// Whether `path` is inside the primary root or any additional one.
-    fn contains(&self, path: &Path) -> bool {
-        path.starts_with(&self.root) || self.extra.iter().any(|root| path.starts_with(root))
+    /// Whether `path` is inside the primary root, any additional root, or
+    /// (when isolated in a worktree) the project's `.yaca` directory.
+    pub fn contains(&self, path: &Path) -> bool {
+        let form = roots::in_root_form(path, &self.root);
+        form.starts_with(&self.root)
+            || self.extra.iter().any(|root| form.starts_with(root))
+            || (self.is_isolated() && form.starts_with(self.own_dir()))
+            || self.in_logs(&form)
     }
 
-    /// The boundary rule. It is the same for every root: a symlink out of any
-    /// of them fails the canonical check, a `..` out of any of them fails the
-    /// lexical one. The `.yaca` exception is the primary project's only.
+    /// Whether `path` lies outside all workspace roots.
+    pub fn is_outside(&self, path: &Path) -> bool {
+        !self.contains(path)
+    }
+
+    /// The boundary rule for `Profile::Chat` workspaces.
     fn ensure_inside(&self, canon: &Path, raw: &str) -> Result<(), ToolError> {
-        let form = roots::in_root_form(canon, &self.root);
-        if self.contains(&form) || (self.is_isolated() && form.starts_with(self.own_dir())) {
+        if self.contains(canon) {
             Ok(())
         } else {
             Err(ToolError::rejected(format!(
@@ -464,6 +594,60 @@ impl Workspace {
     }
 }
 
+/// Walks `path` component by component, guarding against circular symlinks or
+/// excessive indirection up to 16 hops without confining targets to a root.
+fn walk_symlinks_unbounded(
+    path: &Path,
+    raw: &str,
+    hops_left: &mut usize,
+    active: &mut std::collections::HashSet<PathBuf>,
+) -> Result<(), ToolError> {
+    use std::path::Component;
+
+    let mut cur = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(..) | Component::RootDir => {
+                cur.push(comp.as_os_str());
+                continue;
+            }
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                cur.pop();
+                continue;
+            }
+            Component::Normal(part) => cur.push(part),
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&cur) else {
+            break;
+        };
+        if meta.file_type().is_symlink() {
+            if *hops_left == 0 {
+                return Err(ToolError::rejected(format!(
+                    "too many symlink hops: {raw}"
+                )));
+            }
+            if !active.insert(cur.clone()) {
+                return Err(ToolError::rejected(format!("symlink loop: {raw}")));
+            }
+            *hops_left -= 1;
+            let target = std::fs::read_link(&cur)
+                .map_err(|e| ToolError::rejected(format!("cannot read symlink {raw}: {e}")))?;
+            let next = if target.is_absolute() {
+                normalize(&target)
+            } else {
+                let parent = cur.parent().unwrap_or(Path::new("/"));
+                normalize(&parent.join(target))
+            };
+            let checked = walk_symlinks_unbounded(&next, raw, hops_left, active);
+            active.remove(&cur);
+            checked?;
+            cur = next;
+        }
+    }
+    Ok(())
+}
+
 /// Collapses `.` and `..` without touching the disk. That is why the boundary check
 /// works for paths that do not exist yet.
 fn normalize(path: &Path) -> PathBuf {
@@ -516,18 +700,30 @@ mod tests {
     }
 
     #[test]
-    fn leaving_the_root_is_refused_as_an_invariant() {
+    fn leaving_the_root_is_refused_in_chat_profile_and_allowed_in_code() {
         let (_d, ws) = temp_project();
-        let err = ws.resolve_existing("../..").unwrap_err();
+        let chat = ws.fork().for_chat();
+        let err = chat.resolve_existing("../..").unwrap_err();
         assert!(matches!(err, ToolError::Rejected(_)), "got {err:?}");
+
+        let outside = TempDir::new();
+        outside.write("ext.txt", "ok\n");
+        let ext = ws
+            .resolve_existing(&as_model_sees(&outside.path().join("ext.txt")))
+            .unwrap();
+        assert!(ws.is_outside(&ext));
+        assert_eq!(ws.display(&ext), as_model_sees(&ext));
     }
 
     #[test]
-    fn nonexistent_path_outside_is_refused_too_not_lost() {
+    fn nonexistent_path_outside_is_refused_in_chat_and_not_found_in_code() {
         let (_d, ws) = temp_project();
-        // Otherwise the refusal is replaced by a report of what is not outside.
-        let err = ws.resolve_existing("../../secrets.env").unwrap_err();
+        let chat = ws.fork().for_chat();
+        let err = chat.resolve_existing("../../secrets.env").unwrap_err();
         assert!(matches!(err, ToolError::Rejected(_)), "got {err:?}");
+
+        let err = ws.resolve_existing("../../does_not_exist_yaca.env").unwrap_err();
+        assert!(matches!(err, ToolError::Failed { .. }), "got {err:?}");
     }
 
     #[test]
@@ -538,13 +734,19 @@ mod tests {
     }
 
     #[test]
-    fn new_file_is_checked_against_its_existing_ancestor() {
+    fn new_file_outside_is_refused_in_chat_and_resolved_in_code() {
         let (_d, ws) = temp_project();
+        let chat = ws.fork().for_chat();
         assert!(ws.resolve_new("sub/new.rs").is_ok());
         assert!(matches!(
-            ws.resolve_new("../outside.rs"),
+            chat.resolve_new("../outside.rs"),
             Err(ToolError::Rejected(_))
         ));
+        let outside = TempDir::new();
+        let target = ws
+            .resolve_new(&as_model_sees(&outside.path().join("new.rs")))
+            .unwrap();
+        assert!(ws.is_outside(&target));
     }
 
     #[test]
@@ -606,19 +808,24 @@ mod tests {
     }
 
     #[test]
-    fn path_outside_all_roots_is_refused_whether_it_exists_or_not() {
+    fn path_outside_all_roots_is_refused_inside_and_allowed_unbounded() {
         let (_m, _e, outside, ws) = two_roots();
         let secret = outside.path().join("secret.env");
-        let err = ws.resolve_existing(&as_model_sees(&secret)).unwrap_err();
+        let err = ws
+            .resolve_existing_inside(&as_model_sees(&secret))
+            .unwrap_err();
         assert!(matches!(err, ToolError::Rejected(_)), "got {err:?}");
 
         let missing = outside.path().join("missing.env");
-        let err = ws.resolve_new(&as_model_sees(&missing)).unwrap_err();
+        let err = ws.resolve_new_inside(&as_model_sees(&missing)).unwrap_err();
         assert!(matches!(err, ToolError::Rejected(_)), "got {err:?}");
+
+        let resolved = ws.resolve_existing(&as_model_sees(&secret)).unwrap();
+        assert!(ws.is_outside(&resolved));
     }
 
     #[test]
-    fn symlink_from_extra_root_pointing_outside_is_refused() {
+    fn symlink_from_extra_root_pointing_outside_is_refused_by_bounded_check() {
         let (_m, extra, outside, ws) = two_roots();
         let link = extra.path().join("link.env");
         if make_file_link(&outside.path().join("secret.env"), &link).is_err() {
@@ -626,7 +833,9 @@ mod tests {
             eprintln!("skipped: the host cannot create symbolic links");
             return;
         }
-        let err = ws.resolve_existing(&as_model_sees(&link)).unwrap_err();
+        let err = ws
+            .resolve_existing_inside(&as_model_sees(&link))
+            .unwrap_err();
         assert!(matches!(err, ToolError::Rejected(_)), "got {err:?}");
     }
 
@@ -753,10 +962,10 @@ mod tests {
     }
 
     #[test]
-    fn dangling_symlink_pointing_outside_is_refused_by_resolve_new() {
+    fn dangling_symlink_pointing_outside_is_refused_by_resolve_new_inside() {
         let dir = TempDir::new();
         let outside = TempDir::new();
-        let ws = Workspace::open(dir.path()).unwrap();
+        let ws = Workspace::open(dir.path()).unwrap().for_chat();
 
         let link = dir.path().join("dangling.txt");
         let missing_target = outside.path().join("does_not_exist.txt");
