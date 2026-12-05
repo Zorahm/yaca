@@ -44,8 +44,22 @@ pub struct Choice {
     pub auto_compact: bool,
     /// Enable OS-level process sandboxing for shell commands.
     pub sandbox: bool,
+    /// Enable OS-level Computer Use tools (screenshots, input emulation, windows).
+    pub computer_use: bool,
     /// Optional CLI budget override (`--max-cost`, `--max-tokens`).
     pub budget: Option<yaca_core::settings::BudgetSettings>,
+    /// Whether shadow checkpoints are enabled for this session.
+    pub checkpoints: bool,
+    /// Whether non-core and MCP tool schemas are deferred behind `ToolSearch`.
+    pub defer_tools: bool,
+    /// Whether running background processes should outlive session drop.
+    pub keep_background_processes: bool,
+    /// Whether the session is a non-interactive one-shot CLI run.
+    pub headless: bool,
+    /// Skip language server discovery and startup when `true`.
+    pub no_lsp: bool,
+    /// Skip installing bundled document skills into the user skills directory.
+    pub no_bundled_skills: bool,
 }
 
 /// The config and the provider a chat in `project` starts with. The error is
@@ -64,16 +78,20 @@ pub fn session_config(
     // reason as the providers: a server set up in the window must be there
     // from the CLI too.
     config.mcp_servers = yaca_core::mcp::config::load_global(&config_dir)?;
-    config.lsp_registry = Some(choose.lsp_registry.unwrap_or_else(|| {
-        std::sync::Arc::new(yaca_core::lsp::runtime::Registry::new(config_dir.clone()))
-    }));
+    if !choose.no_lsp {
+        config.lsp_registry = Some(choose.lsp_registry.unwrap_or_else(|| {
+            std::sync::Arc::new(yaca_core::lsp::runtime::Registry::new(config_dir.clone()))
+        }));
+    }
     config.user_skills = yaca_core::skills::user_dirs(&config_dir);
     // The office skills Yaca ships with, into the human's own folder. A
     // folder that cannot be written is not a reason to refuse the chat: the
     // session works, only without the Word, Excel and PowerPoint guides.
-    if let Some(skills) = config.user_skills.first() {
-        if let Err(why) = yaca_core::skills::bundled::install(skills) {
-            eprintln!("warning: {why}");
+    if !choose.no_bundled_skills {
+        if let Some(skills) = config.user_skills.first() {
+            if let Err(why) = yaca_core::skills::bundled::install(skills) {
+                eprintln!("warning: {why}");
+            }
         }
     }
     config.user_agents = yaca_core::agents::user_dirs(&config_dir);
@@ -83,7 +101,12 @@ pub fn session_config(
     config.mcp_approvals = Some(config_dir.clone());
     config.project_approvals = Some(config_dir.clone());
     config.auto_compact = choose.auto_compact;
+    config.defer_tools = choose.defer_tools;
+    config.checkpoints = choose.checkpoints;
+    config.keep_background_processes = choose.keep_background_processes;
+    config.headless = choose.headless;
     config.sandbox = choose.sandbox;
+    config.computer_use = choose.computer_use;
     config.budget = choose.budget;
     // The window's chats folder, so that a session recorded here is listed
     // there, and one held there can be resumed here.

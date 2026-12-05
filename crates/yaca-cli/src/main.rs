@@ -165,9 +165,37 @@ struct Args {
     #[arg(long)]
     sandbox: bool,
 
+    /// Enable OS-level Computer Use tools (screenshots, accessibility tree,
+    /// mouse/keyboard emulation, and window management).
+    #[arg(long)]
+    computer_use: bool,
+
     /// Disable automatic context compaction when the context window fills up.
     #[arg(long)]
     no_auto_compact: bool,
+
+    /// Disable shadow repository checkpoints (avoids writing `.yaca/shadow`
+    /// and scanning the project tree before turns and shell commands).
+    #[arg(long)]
+    no_checkpoints: bool,
+
+    /// Disable language server discovery and startup.
+    #[arg(long)]
+    no_lsp: bool,
+
+    /// Skip installing bundled document skills (`docx`, `xlsx`, `pptx`, `pdf`).
+    #[arg(long)]
+    no_bundled_skills: bool,
+
+    /// Send all tool schemas up front instead of deferring secondary and MCP
+    /// tools behind `ToolSearch`.
+    #[arg(long)]
+    no_defer_tools: bool,
+
+    /// Keep running background commands alive when `yaca` exits (for servers
+    /// or daemons started during a headless task).
+    #[arg(long)]
+    keep_background: bool,
 
     /// Hard USD spending cap for this session/run.
     #[arg(long, value_name = "USD")]
@@ -222,17 +250,23 @@ async fn main() -> Result<()> {
     // Flags over the project's settings and the resumed session. The one-shot
     // run always takes its mode and effort from the flags (the defaults included),
     // which is why both are given here rather than left to the project.
-    let budget = (args.max_cost.is_some() || args.max_tokens.is_some()).then(|| {
+    let budget = (args.max_cost.is_some() || args.max_tokens.is_some()).then_some(
         yaca_core::settings::BudgetSettings {
             max_turn_usd: None,
             max_session_usd: args.max_cost,
             max_turn_tokens: None,
             max_session_tokens: args.max_tokens,
-        }
-    });
+        },
+    );
     if let Some(b) = &budget {
         b.validate().map_err(|why| anyhow::anyhow!("{why}"))?;
     }
+
+    let allow_everything = match args.permissions.as_str() {
+        "allow" => true,
+        "deny" => false,
+        other => anyhow::bail!("unknown permissions mode: {other}"),
+    };
 
     let journal = args.journal || args.resume.is_some();
     let (config, provider) = session_config(
@@ -250,7 +284,14 @@ async fn main() -> Result<()> {
             lsp_registry: None,
             auto_compact: !args.no_auto_compact,
             sandbox: args.sandbox,
+            computer_use: args.computer_use,
             budget,
+            checkpoints: !args.no_checkpoints,
+            defer_tools: !args.no_defer_tools,
+            keep_background_processes: args.keep_background,
+            headless: true,
+            no_lsp: args.no_lsp,
+            no_bundled_skills: args.no_bundled_skills,
         },
     )?;
 
@@ -267,18 +308,18 @@ async fn main() -> Result<()> {
     }
     let mut events = handle.subscribe();
 
+    if allow_everything {
+        // Turn on bypass before the first turn so Auto mode does not burn an
+        // extra safety-reviewer LLM call on every non-readonly shell command.
+        handle.send(Command::SetBypass { on: true }).await?;
+    }
+
     handle
         .send(Command::SendMessage {
             text: prompt,
             attachments: vec![],
         })
         .await?;
-
-    let allow_everything = match args.permissions.as_str() {
-        "allow" => true,
-        "deny" => false,
-        other => anyhow::bail!("unknown permissions mode: {other}"),
-    };
 
     let mut out = std::io::stdout().lock();
     loop {

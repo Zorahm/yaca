@@ -67,6 +67,7 @@ struct RunningChat {
 pub struct CliHost {
     /// Canonical, as [`canonical_projects`] makes them.
     projects: Vec<PathBuf>,
+    computer_use: bool,
     lsps: Mutex<Option<Arc<yaca_core::lsp::runtime::Registry>>>,
     /// Serializes concurrent chat starts so two phones opening the same
     /// recorded chat get one live chat without holding `live` across startup.
@@ -84,10 +85,11 @@ impl Drop for CliHost {
 }
 
 impl CliHost {
-    pub fn new(projects: Vec<PathBuf>) -> Self {
+    pub fn new(projects: Vec<PathBuf>, computer_use: bool) -> Self {
         let (changed, _) = watch::channel(0);
         Self {
             projects,
+            computer_use,
             lsps: Mutex::new(None),
             opening: tokio::sync::Mutex::new(()),
             live: Mutex::new(Vec::new()),
@@ -204,9 +206,11 @@ impl Host for CliHost {
             }
         }
         let lsp_registry = self.lsps()?;
-        let (config, provider) =
-            session_config(&root, choice_for(startup, resume, Some(lsp_registry)))
-                .map_err(|e| format!("{e:#}"))?;
+        let (config, provider) = session_config(
+            &root,
+            choice_for(startup, resume, Some(lsp_registry), self.computer_use),
+        )
+        .map_err(|e| format!("{e:#}"))?;
         let handle = yaca_core::spawn(config, provider).map_err(|e| e.to_string())?;
         Ok(self.register_chat(Arc::new(handle), name))
     }
@@ -257,6 +261,7 @@ fn choice_for(
     startup: Option<Startup>,
     resume: Option<SessionId>,
     lsp_registry: Option<Arc<yaca_core::lsp::runtime::Registry>>,
+    computer_use: bool,
 ) -> Choice {
     let (provider, model, mode, profile, effort) = match startup {
         Some(s) => (
@@ -281,7 +286,14 @@ fn choice_for(
         lsp_registry,
         auto_compact: true,
         sandbox: false,
+        computer_use,
         budget: None,
+        checkpoints: true,
+        defer_tools: true,
+        keep_background_processes: false,
+        headless: false,
+        no_lsp: false,
+        no_bundled_skills: false,
     }
 }
 
@@ -338,7 +350,7 @@ mod tests {
     }
 
     fn host_serving(folder: &Path) -> CliHost {
-        CliHost::new(canonical_projects(&[folder.to_path_buf()]).unwrap())
+        CliHost::new(canonical_projects(&[folder.to_path_buf()]).unwrap(), false)
     }
 
     #[test]
@@ -422,7 +434,7 @@ mod tests {
 
     #[test]
     fn a_chat_without_a_startup_leaves_the_project_in_charge() {
-        let choice = choice_for(None, None, None);
+        let choice = choice_for(None, None, None, false);
         assert!(choice.provider.is_empty() && choice.model.is_empty());
         assert!(choice.mode.is_none() && choice.effort.is_none());
         assert!(choice.journal);

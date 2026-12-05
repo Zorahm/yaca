@@ -39,6 +39,9 @@ pub struct Options {
     /// Show a pairing code at start, even when a phone is paired already.
     #[arg(long)]
     pub pair: bool,
+    /// Enable OS-level Computer Use tools in served chats.
+    #[arg(long)]
+    pub computer_use: bool,
 }
 
 /// Serves until Ctrl+C, or until `quit` is typed.
@@ -58,7 +61,7 @@ pub async fn run(default_project: &Path, options: Options) -> Result<()> {
     let bind = options.bind;
     let server = RemoteServer::start(
         ServerOptions { dir, port, bind },
-        Arc::new(CliHost::new(projects.clone())),
+        Arc::new(CliHost::new(projects.clone(), options.computer_use)),
     )
     .await
     .with_context(|| format!("could not listen on {}", SocketAddr::new(bind, port)))?;
