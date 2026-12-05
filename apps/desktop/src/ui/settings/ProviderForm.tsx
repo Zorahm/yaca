@@ -1,38 +1,19 @@
 /**
- * Provider description form (§10): name, protocol, base URL, headers, key,
- * models.
- *
- * Presentation only — draft state and command calls live in `useProviderForm`.
- *
- * Three shapes of one form:
- *
- * - A preset already knows its name, protocol and address, so those are
- *   folded under "Advanced" and what is left is the one thing it waits for,
- *   the key.
- * - A provider of one's own shows everything.
- * - A new one shows everything but the models: it has no id until it is saved
- *   (`newProviderId`), so there is nobody to ask yet, and the shell asks on
- *   the save.
- *
- * The id has no field in any of them. It is the keychain name and the entry in
- * `providers.json` — bookkeeping, assigned once.
- *
- * The key section appears exactly when the draft's headers mention `{key}`;
- * a provider that needs no key gets neither a required field nor a missing-key
- * warning (§10). The field itself is write-only: what is typed goes to the
- * keychain and is never rendered back.
+ * Provider description form (§10): name, protocol, base URL, headers, key.
  */
 
 import { Check } from "@phosphor-icons/react";
+import { useState } from "react";
 
 import type { Protocol, ProviderSpec } from "../../core/client";
 import { t } from "../../i18n";
 import { PROTOCOL_NAME, ProtocolMark } from "../brand";
 import { HeadersEditor } from "./HeadersEditor";
+import { Badge, InlineConfirm, RowDisclosure, SettingsHeader } from "./Primitives";
+import { Segments } from "./Row";
 import { useProviderForm } from "./useProviderForm";
 import { isPreset, type ProviderDraft } from "./provider";
 
-/** OpenAI first: it is what a gateway of one's own almost always speaks. */
 const PROTOCOLS: Protocol[] = ["openai", "anthropic"];
 
 export function ProviderForm({
@@ -48,18 +29,27 @@ export function ProviderForm({
   draft: ProviderDraft;
   isNew: boolean;
   focusKey?: boolean;
-  /** The ids already in the list (`newProviderId`). */
   taken: ReadonlyArray<string>;
   onSave: (spec: ProviderSpec) => Promise<boolean>;
   onSaved: () => void;
   onCancel: () => void;
   checkedAt?: number;
 }) {
-  const form = useProviderForm({ draft: initial, isNew, taken, onSave, onSaved, checkedAt });
+  const form = useProviderForm({
+    draft: initial,
+    isNew,
+    taken,
+    onSave,
+    onSaved,
+    checkedAt,
+    autoAsk: false,
+  });
   const { draft, keyState } = form;
+  const [touched, setTouched] = useState(false);
   const canSave = !form.busy && form.problems.length === 0;
   const keyFilled = form.keyValue.trim().length > 0;
   const preset = !isNew && isPreset(draft.id);
+  const showProblems = touched && form.problems.length > 0;
 
   const description = (
     <>
@@ -70,25 +60,27 @@ export function ProviderForm({
             className="prov-input"
             value={draft.displayName}
             spellCheck={false}
-            onChange={(e) => form.patch({ displayName: e.target.value })}
+            onChange={(e) => {
+              setTouched(true);
+              form.patch({ displayName: e.target.value });
+            }}
           />
         </label>
-        <div className="prov-field" role="group" aria-label={t("prov.form_protocol")}>
+        <div className="prov-field">
           <span className="prov-label">{t("prov.form_protocol")}</span>
-          <div className="segments">
-            {PROTOCOLS.map((protocol) => (
-              <button
-                type="button"
-                key={protocol}
-                className="segment"
-                aria-pressed={draft.protocol === protocol}
-                onClick={() => form.patch({ protocol })}
-              >
-                <ProtocolMark protocol={protocol} size={13} />
-                {PROTOCOL_NAME[protocol]}
-              </button>
-            ))}
-          </div>
+          <Segments<Protocol>
+            label={t("prov.form_protocol")}
+            value={draft.protocol}
+            options={PROTOCOLS.map((protocol) => ({
+              value: protocol,
+              label: PROTOCOL_NAME[protocol],
+              icon: <ProtocolMark protocol={protocol} size={13} />,
+            }))}
+            onChange={(protocol) => {
+              setTouched(true);
+              form.patch({ protocol });
+            }}
+          />
         </div>
       </div>
 
@@ -98,10 +90,11 @@ export function ProviderForm({
           className="prov-input prov-input-mono"
           value={draft.baseUrl}
           spellCheck={false}
-          onChange={(e) => form.patch({ baseUrl: e.target.value })}
+          onChange={(e) => {
+            setTouched(true);
+            form.patch({ baseUrl: e.target.value });
+          }}
         />
-        {/* A common mistake is the website address instead of the API address: the
-            request goes to the web server and gets an HTML 404 page back. */}
         <span className="prov-hint">{t("prov.form_base_url_hint")}</span>
       </label>
 
@@ -110,32 +103,52 @@ export function ProviderForm({
         <div className="prov-hint">{t("prov.form_headers_hint")}</div>
         <HeadersEditor
           headers={draft.headers}
-          onPatch={form.patchHeader}
-          onAdd={form.addHeader}
-          onRemove={form.removeHeader}
+          onPatch={(index, next) => {
+            setTouched(true);
+            form.patchHeader(index, next);
+          }}
+          onAdd={() => {
+            setTouched(true);
+            form.addHeader();
+          }}
+          onRemove={(index) => {
+            setTouched(true);
+            form.removeHeader(index);
+          }}
         />
       </section>
     </>
   );
 
-  const keySection = keyState.kind !== "not_needed" && keyState.kind !== "loading" && (
+  const keySection = keyState.kind !== "not_needed" && (
     <section className="prov-section">
-      <span className="prov-label">{t("prov.form_key_title")}</span>
-      <div className="prov-hint">{t("prov.form_key_hint")}</div>
-
-      {keyState.kind === "keychain" && (
-        <div className="prov-source prov-source-ok"><Check size={12} weight="bold" /> {t("prov.key_source_keychain")}</div>
-      )}
-      {keyState.kind === "environment" && (
-        <div className="prov-source prov-source-ok"><Check size={12} weight="bold" /> {t("prov.key_source_environment")}</div>
-      )}
-      {keyState.kind === "none" && (
-        <div className="prov-source prov-source-warn">{t("prov.key_source_none")}</div>
-      )}
-      {/* A new provider says the same thing in the hint under the field. */}
-      {keyState.kind === "unknown" && !isNew && (
-        <div className="prov-source">{t("prov.key_source_unknown")}</div>
-      )}
+      <div className="set-key-head">
+        <div>
+          <span className="prov-label">{t("prov.form_key_title")}</span>
+          <div className="prov-hint">{t("prov.form_key_hint")}</div>
+        </div>
+        <div role="status">
+          {keyState.kind === "loading" && (
+            <Badge tone="neutral">{t("prov.key_checking")}</Badge>
+          )}
+          {keyState.kind === "keychain" && (
+            <Badge tone="ok">
+              <Check size={11} weight="bold" aria-hidden="true" />
+              {t("prov.key_source_keychain")}
+            </Badge>
+          )}
+          {keyState.kind === "environment" && (
+            <Badge tone="ok">
+              <Check size={11} weight="bold" aria-hidden="true" />
+              {t("prov.key_source_environment")}
+            </Badge>
+          )}
+          {keyState.kind === "none" && <Badge tone="neutral">{t("prov.key_source_none")}</Badge>}
+          {keyState.kind === "unknown" && !isNew && (
+            <Badge tone="neutral">{t("prov.key_source_unknown")}</Badge>
+          )}
+        </div>
+      </div>
 
       <div className="prov-row">
         <input
@@ -144,19 +157,19 @@ export function ProviderForm({
           autoFocus={focusKey}
           autoComplete="off"
           spellCheck={false}
+          disabled={keyState.kind === "loading"}
           value={form.keyValue}
-          placeholder={keyState.kind === "keychain" || keyState.kind === "environment" ? "••••••••••••••••" : ""}
+          placeholder={
+            keyState.kind === "keychain" || keyState.kind === "environment" ? "••••••••••••••••" : ""
+          }
           aria-label={t("prov.form_key_title")}
           onChange={(e) => form.setKeyValue(e.target.value)}
         />
-        {/* A new provider has no id to keep a key under yet: its key goes
-            with "Save provider", and a button here would have nowhere to
-            put it. */}
         {!isNew && (
           <button
             type="button"
             className="btn btn-small"
-            disabled={!keyFilled || form.keyBusy}
+            disabled={!keyFilled || form.keyBusy || keyState.kind === "loading"}
             onClick={() => void form.saveKey()}
           >
             {keyState.kind === "keychain" || keyState.kind === "environment"
@@ -165,45 +178,60 @@ export function ProviderForm({
           </button>
         )}
         {keyState.kind === "keychain" && (
-          <button
-            type="button"
-            className="btn btn-small btn-danger"
+          <InlineConfirm
+            triggerLabel={t("prov.key_forget")}
+            confirmLabel={t("prov.key_forget")}
+            cancelLabel={t("prov.form_cancel")}
             disabled={form.keyBusy}
-            onClick={() => void form.forgetKey()}
-          >
-            {t("prov.key_forget")}
-          </button>
+            onConfirm={() => void form.forgetKey()}
+          />
         )}
       </div>
       {isNew && <div className="prov-hint">{t("prov.form_key_new_hint")}</div>}
-      {form.keyError && <div className="prov-problems">{form.keyError}</div>}
+      {form.keyError && (
+        <div className="prov-problems" role="alert">
+          {form.keyError}
+        </div>
+      )}
     </section>
   );
 
   return (
-    <div className="prov-form">
-      <div className="prov-form-head">
-        {isNew ? t("prov.form_new") : draft.displayName || draft.id}
+    <form
+      className="prov-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        setTouched(true);
+        if (canSave) void form.submit();
+      }}
+    >
+      <SettingsHeader title={isNew ? t("prov.form_new") : draft.displayName || draft.id} />
+
+      <div className="set-rows">
+        {!preset && <div className="set-row set-row-stack">{description}</div>}
+
+        {keySection !== false && <div className="set-row set-row-stack">{keySection}</div>}
+
+        {keyState.kind === "not_needed" && (
+          <div className="set-row">
+            <span className="set-row-hint">{t("prov.key_not_needed")}</span>
+          </div>
+        )}
+
+        {preset && (
+          <RowDisclosure label={t("prov.form_more")}>
+            <div className="prov-more-body">{description}</div>
+          </RowDisclosure>
+        )}
       </div>
 
-      {!preset && description}
-
-      {keySection}
-
-      {keyState.kind === "not_needed" && (
-        <div className="prov-hint">{t("prov.key_not_needed")}</div>
+      {form.error && (
+        <div className="set-error" role="alert">
+          {form.error}
+        </div>
       )}
-
-      {preset && (
-        <details className="prov-more">
-          <summary>{t("prov.form_more")}</summary>
-          <div className="prov-more-body">{description}</div>
-        </details>
-      )}
-
-      {form.error && <div className="prov-problems">{form.error}</div>}
-      {form.problems.length > 0 && (
-        <div className="prov-problems">
+      {showProblems && (
+        <div className="prov-problems" role="alert">
           {form.problems.map((problem, index) => (
             <div key={index}>{t(problem.key, problem.params)}</div>
           ))}
@@ -214,15 +242,10 @@ export function ProviderForm({
         <button type="button" className="btn" onClick={onCancel}>
           {t("prov.form_cancel")}
         </button>
-        <button
-          type="button"
-          className="btn btn-accent"
-          disabled={!canSave}
-          onClick={() => void form.submit()}
-        >
+        <button type="submit" className="btn btn-accent" disabled={form.busy || (touched && !canSave)}>
           {t("prov.form_save")}
         </button>
       </div>
-    </div>
+    </form>
   );
 }

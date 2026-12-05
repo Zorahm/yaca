@@ -58,6 +58,13 @@ export const panels = {
   "agents.waiting_background": "バックグラウンドコマンドを待機中",
   "agents.prompt_more": "すべて表示",
   "agents.prompt_less": "折りたたむ",
+  "agents.lead_message": "メインエージェントからのメッセージ",
+  "agents.subagent_label": "サブエージェント",
+  "agents.open_chat": "チャットを開く",
+  "agents.back_to_list": "すべてのエージェント",
+  "agents.messages.one": "メッセージ {n} 件",
+  "agents.messages.few": "メッセージ {n} 件",
+  "agents.messages.many": "メッセージ {n} 件",
 
   "ckpt.empty": "ロールバックポイントはまだありません",
   "ckpt.order": "新しい順",
@@ -222,4 +229,9 @@ export const panels = {
   "proj.budget_turn_tokens": "1ターン最大トークン",
   "proj.budget_session_tokens": "セッション最大トークン",
   "proj.budget_unlimited": "無制限",
+  "proj.exclude_dup": "除外「{name}」は既に登録されています。",
+  "proj.budget_error_order": "ターン上限はセッション上限を超えることはできません。",
+  "proj.memory_error_name": "/ や .. を含まない有効なファイル名を入力してください",
+  "proj.memory_overwrite": "メモ「{name}」は既に存在します — 保存すると上書きされます。",
+  "panel.close_tab": "タブを閉じる",
 } satisfies Record<keyof typeof source, string>;

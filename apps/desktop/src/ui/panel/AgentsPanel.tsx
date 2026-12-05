@@ -1,10 +1,11 @@
 /** Compact agent overview; expansion and filters belong to the reader. */
-import { CaretDown, CaretRight, Check, X } from "@phosphor-icons/react";
+import { CaretDown, CaretRight, ChatCircleText, Check, X } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
 
 import { agentPrompt, agentsOf, agentTokens, orderedAgents, tally } from "../../core/agents";
 import { inProcessesPanel } from "../../core/backgroundCommands";
 import type { ActionRow, Feed } from "../../core/feed";
+import { subagentIdForCall } from "../../core/subagentFeed";
 import { t, tp } from "../../i18n";
 import { agentIssue, agentTitle } from "../agentState";
 import { caption } from "../captions";
@@ -15,10 +16,11 @@ import { Panel } from "./Panel";
 
 type Filter = "all" | "running" | "failed";
 
-export function AgentsPanel({ feed, focus, onOpenFile, onRetry }: {
+export function AgentsPanel({ feed, focus, onOpenFile, onOpenChat, onRetry }: {
   feed: Feed;
   focus: string[];
   onOpenFile: (path: string, line?: number) => void;
+  onOpenChat?: (subagentId: string) => void;
   onRetry: (row: ActionRow) => Promise<void>;
 }) {
   const agents = agentsOf(feed);
@@ -64,18 +66,22 @@ export function AgentsPanel({ feed, focus, onOpenFile, onRetry }: {
       </div>
       <div className="agents-list" ref={list}>
         {shown.length === 0 && <div className="agents-no-matches">{t("agents.no_matches")}</div>}
-        {shown.map((row) => <Subagent key={row.callId} row={row} focused={focusedIds.has(row.callId)} open={open === row.callId} onToggle={() => setOpen(open === row.callId ? null : row.callId)} onOpenFile={onOpenFile} onRetry={onRetry} />)}
+        {shown.map((row) => {
+          const chatId = subagentIdForCall(feed, row.callId) ?? row.callId;
+          return <Subagent key={row.callId} row={row} focused={focusedIds.has(row.callId)} open={open === row.callId} onToggle={() => setOpen(open === row.callId ? null : row.callId)} onOpenFile={onOpenFile} onOpenChat={onOpenChat ? () => onOpenChat(chatId) : undefined} onRetry={onRetry} />;
+        })}
       </div>
     </>}
   </Panel>;
 }
 
-function Subagent({ row, focused, open, onToggle, onOpenFile, onRetry }: {
+function Subagent({ row, focused, open, onToggle, onOpenFile, onOpenChat, onRetry }: {
   row: ActionRow;
   focused: boolean;
   open: boolean;
   onToggle: () => void;
   onOpenFile: (path: string, line?: number) => void;
+  onOpenChat?: () => void;
   onRetry: (row: ActionRow) => Promise<void>;
 }) {
   const issue = agentIssue(row);
@@ -106,6 +112,12 @@ function Subagent({ row, focused, open, onToggle, onOpenFile, onRetry }: {
       <span className={issue ? "subagent-status-bad" : ""}>
         {running ? live?.tool === "BashWait" ? t("agents.waiting_background") : live ? caption(live) : t("agents.working") : issue ? t(issue.reason) : tp("agents.steps", children.length)}
       </span>
+      {onOpenChat && (
+        <button type="button" className="agent-retry subagent-open-chat" onClick={onOpenChat} title={t("agents.open_chat")}>
+          <ChatCircleText size={12} aria-hidden="true" />
+          <span>{t("agents.open_chat")}</span>
+        </button>
+      )}
       {issue && !open && retryControl}
     </div>
     {retryState === "failed" && <div className="subagent-retry-error" role="status">{t("agents.retry_failed")}</div>}

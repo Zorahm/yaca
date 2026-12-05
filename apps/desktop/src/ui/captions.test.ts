@@ -10,8 +10,9 @@ import { describe, expect, it } from "vitest";
 import type { ActionRow } from "../core/feed";
 import type { PermissionRequest } from "../core/client";
 import { capitalize, t, tp } from "../i18n";
-import { caption, filePath, isFileRow, rowCounts, rowFiles, summary } from "./captions";
+import { caption, filePath, isFileRow, liveSystemStatus, rowCounts, rowFiles, summary } from "./captions";
 import { Permission } from "./Permission";
+import { Work } from "./Work";
 
 function row(patch: Partial<ActionRow>): ActionRow {
   return {
@@ -136,5 +137,64 @@ describe("a read file", () => {
       createElement("span", null, caption(read({}), () => {})),
     );
     expect(html).toContain('title="crates/yaca-cli/Cargo.toml"');
+  });
+});
+
+describe("system and preparing tool statuses", () => {
+  it("replaces bare system tool names with friendly captions while running", () => {
+    expect(text(caption(row({ tool: "ExitPlanMode", target: null, state: "running" })))).toBe(
+      t("tool.exit_plan_running"),
+    );
+    expect(text(caption(row({ tool: "TodoWrite", target: null, state: "running" })))).toBe(
+      t("tool.todo_running"),
+    );
+    expect(text(caption(row({ tool: "AskUser", target: "Which mode?", state: "running" })))).toBe(
+      t("tool.ask_running"),
+    );
+    expect(text(caption(row({ tool: "Decision", target: null, state: "running" })))).toBe(
+      t("tool.decision_running"),
+    );
+    expect(text(caption(row({ tool: "Grep", target: null, state: "running" })))).toBe(
+      t("tool.grep_running"),
+    );
+    expect(text(caption(row({ tool: "Read", target: null, state: "running" })))).toBe(
+      t("tool.read_running"),
+    );
+  });
+
+  it("omits system tools from generic tool counts and shows live status in Work header", () => {
+    const readDone = row({ callId: "r1", tool: "Read", target: "src/main.rs", meta: null });
+    const exitPlan = row({ callId: "e1", tool: "ExitPlanMode", target: null, state: "running", meta: null });
+    const head = summary([readDone, exitPlan]);
+    expect(head.parts).toHaveLength(1);
+    expect(liveSystemStatus([readDone, exitPlan])).toBe(t("tool.exit_plan_running"));
+
+    const html = renderToStaticMarkup(
+      createElement(Work, {
+        steps: [
+          { kind: "action", key: "r1", row: readDone },
+          { kind: "action", key: "e1", row: exitPlan },
+        ],
+        live: true,
+        preview: null,
+        actions: {
+          answer: () => {},
+          answerElicitation: () => {},
+          answerQuestion: () => {},
+          previewCheckpoint: () => {},
+          openCheckpoints: () => {},
+          openProcesses: () => {},
+          restoreCheckpoint: () => {},
+          cancelPreview: () => {},
+          editSummary: () => {},
+          openFile: () => {},
+          openAgents: () => {},
+          openArtifact: () => {},
+          retry: () => {},
+        },
+      }),
+    );
+    expect(html).toContain(t("tool.exit_plan_running"));
+    expect(html).not.toContain("ExitPlanMode");
   });
 });

@@ -8,7 +8,7 @@
  * disk.
  */
 
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { CaretUpDown, Check } from "@phosphor-icons/react";
 import { Select as RadixSelect } from "radix-ui";
 
@@ -23,13 +23,14 @@ export function Row({
   hint?: ReactNode;
   children: ReactNode;
 }) {
+  const nameId = useId();
   return (
     <div className="set-row">
       <div className="set-row-text">
-        <span className="set-row-name">{name}</span>
+        <span className="set-row-name" id={nameId}>{name}</span>
         {hint !== undefined && <span className="set-row-hint">{hint}</span>}
       </div>
-      <div className="set-row-control">{children}</div>
+      <div className="set-row-control" aria-labelledby={nameId}>{children}</div>
     </div>
   );
 }

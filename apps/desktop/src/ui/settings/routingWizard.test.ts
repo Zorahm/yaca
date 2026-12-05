@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ModelInfo } from "../../core/client";
 import { modelKey } from "../modelSearch";
-import { configText, emptyPicks, NO_MODEL } from "./routingWizard";
+import { configText, emptyPicks, NO_MODEL, picksFromConfigText } from "./routingWizard";
 
 const model = (providerId: string, id: string): ModelInfo =>
   ({ providerId, id, displayName: id }) as ModelInfo;
@@ -51,5 +51,11 @@ describe("router quick setup", () => {
       configText([small, mid, twin, big], { ...picks, fallback: modelKey(twin) }) ?? "{}",
     );
     expect(cfg.default.provider).toBe("other");
+  });
+
+  it("hydrates picks back from generated config text", () => {
+    const text = configText(models, picks)!;
+    expect(picksFromConfigText(models, text)).toEqual(picks);
+    expect(picksFromConfigText(models, "{not json")).toEqual(emptyPicks);
   });
 });

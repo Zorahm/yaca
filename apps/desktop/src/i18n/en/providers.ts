@@ -158,4 +158,9 @@ export const providers = {
   "prov.unasked": "not asked yet",
   "prov.unasked_note":
     "A hollow dot means the provider never answered with a model list. It will not appear in the model switcher: a session would have nothing to send a request with.",
+  "prov.done": "Done",
+  "prov.add_model_error_id": "Enter a model ID",
+  "prov.add_model_error_dup": "Model {id} is already listed",
+  "prov.error_url_invalid": "Enter a valid URL (http:// or https://)",
+  "prov.models_filtered_empty": "No models match these filters.",
 } satisfies Record<keyof typeof source, string>;

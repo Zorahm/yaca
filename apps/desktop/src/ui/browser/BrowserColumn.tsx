@@ -160,8 +160,8 @@ export function BrowserColumn({
           label={t("browser.resize")} onResize={onResize} />
       )}
       <div className="browser" data-agent={busy}>
-        <header className={reserveWindowControls ? "browser-tabs win-pad" : "browser-tabs"} data-tauri-drag-region>
-          <div className="browser-tab-strip" role="tablist" aria-label={t("browser.pages")} ref={tabStrip} data-tauri-drag-region>
+        <header className={reserveWindowControls ? "browser-tabs win-pad" : "browser-tabs"}>
+          <div className="browser-tab-strip" role="tablist" aria-label={t("browser.pages")} ref={tabStrip}>
             {tabs.length === 0 ? (
               <div role="tab" aria-selected="true" className="browser-tab browser-tab-active">
                 <span className="browser-tab-main">

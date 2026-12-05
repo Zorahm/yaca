@@ -58,6 +58,13 @@ export const panels = {
   "agents.waiting_background": "Esperando un comando en segundo plano",
   "agents.prompt_more": "Mostrar todo",
   "agents.prompt_less": "Contraer",
+  "agents.lead_message": "Mensaje del agente principal",
+  "agents.subagent_label": "Subagente",
+  "agents.open_chat": "Abrir chat",
+  "agents.back_to_list": "Todos los agentes",
+  "agents.messages.one": "{n} mensaje",
+  "agents.messages.few": "{n} mensajes",
+  "agents.messages.many": "{n} mensajes",
 
   "ckpt.empty": "Todavía no hay puntos de control",
   "ckpt.order": "Más recientes primero",
@@ -222,4 +229,9 @@ export const panels = {
   "proj.budget_turn_tokens": "Máx. tokens por turno",
   "proj.budget_session_tokens": "Máx. tokens por sesión",
   "proj.budget_unlimited": "Sin límite",
+  "proj.exclude_dup": "La exclusión «{name}» ya está en la lista.",
+  "proj.budget_error_order": "El límite por turno no puede superar el límite de sesión.",
+  "proj.memory_error_name": "Introduce un nombre de archivo válido sin / ni ..",
+  "proj.memory_overwrite": "La nota «{name}» ya existe — guardar la sobrescribirá.",
+  "panel.close_tab": "Cerrar pestaña",
 } satisfies Record<keyof typeof source, string>;

@@ -1,9 +1,9 @@
 /** Background commands are separate disclosures; only the open output is watched. */
-import { CaretDown, CaretRight, Circle } from "@phosphor-icons/react";
+import { CaretDown, CaretRight, Circle, ShieldCheck } from "@phosphor-icons/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { ProcessId, ProcessState, ProcessSummary } from "../../core/client";
-import { processTitles } from "../../core/backgroundCommands";
+import { processDecisionReviewed, processTitles } from "../../core/backgroundCommands";
 import type { Feed } from "../../core/feed";
 import { t, tp } from "../../i18n";
 import { durationOf } from "../format";
@@ -21,8 +21,11 @@ export function ProcessesPanel({
   onWatch: (id: ProcessId | null) => void;
   onStop: (id: ProcessId) => void;
 }) {
-  const running = feed.processes.some((process) => process.state.type === "running");
+  const activeCount = feed.processes.filter((process) => process.state.type === "running").length;
+  const finishedCount = feed.processes.length - activeCount;
+  const running = activeCount > 0;
   const titles = useMemo(() => processTitles(feed), [feed.blocks]);
+  const reviewedIds = useMemo(() => processDecisionReviewed(feed), [feed.blocks]);
   const [, setTick] = useState(0);
   useEffect(() => {
     if (!running) return;
@@ -35,19 +38,30 @@ export function ProcessesPanel({
       {feed.processes.length === 0 ? (
         <div className="panel-empty">{t("proc.empty")}</div>
       ) : (
-        <div className="proc-list">
-          {feed.processes.map((process) => (
-            <ProcessCard
-              key={process.id}
-              process={process}
-              title={titles.get(process.id)}
-              open={process.id === watched}
-              output={feed.processOutput?.id === process.id ? feed.processOutput : null}
-              onToggle={() => onWatch(watched === process.id ? null : process.id)}
-              onStop={() => onStop(process.id)}
-            />
-          ))}
-        </div>
+        <>
+          <div className="proc-bar">
+            {activeCount > 0 && (
+              <span className="proc-bar-pill proc-bar-run">{t("proc.active_count", { n: activeCount })}</span>
+            )}
+            {finishedCount > 0 && (
+              <span className="proc-bar-pill">{t("proc.finished_count", { n: finishedCount })}</span>
+            )}
+          </div>
+          <div className="proc-list">
+            {feed.processes.map((process) => (
+              <ProcessCard
+                key={process.id}
+                process={process}
+                title={titles.get(process.id)}
+                decisionReviewed={reviewedIds.has(process.id)}
+                open={process.id === watched}
+                output={feed.processOutput?.id === process.id ? feed.processOutput : null}
+                onToggle={() => onWatch(watched === process.id ? null : process.id)}
+                onStop={() => onStop(process.id)}
+              />
+            ))}
+          </div>
+        </>
       )}
     </Panel>
   );
@@ -56,6 +70,7 @@ export function ProcessesPanel({
 function ProcessCard({
   process,
   title,
+  decisionReviewed,
   open,
   output,
   onToggle,
@@ -63,6 +78,7 @@ function ProcessCard({
 }: {
   process: ProcessSummary;
   title?: string;
+  decisionReviewed: boolean;
   open: boolean;
   output: Feed["processOutput"];
   onToggle: () => void;
@@ -95,6 +111,16 @@ function ProcessCard({
       <div className="proc-info">
         <div className="proc-heading">
           {title && <div className="proc-title">{title}</div>}
+          {decisionReviewed && (
+            <span
+              className="row-decision-shield"
+              role="img"
+              aria-label={t("row.decision_verified")}
+              title={t("row.decision_verified")}
+            >
+              <ShieldCheck size={13} weight="fill" aria-hidden="true" />
+            </span>
+          )}
           <span className="proc-num">#{process.id}</span>
         </div>
         <code className="proc-cmd">{process.command}</code>

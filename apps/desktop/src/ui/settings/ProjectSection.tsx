@@ -1,14 +1,24 @@
-/** Project folders and snapshot exclusions; built-in exclusions stay locked. */
+/** Project folders, snapshot exclusions, and spending/token limits. */
 
 import { LockSimple, Plus, X } from "@phosphor-icons/react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
-import {
-  shadowExcludedDirs,
-  type Settings,
-} from "../../core/client";
+import { shadowExcludedDirs, type BudgetSettings, type ProjectEntry, type Settings } from "../../core/client";
 import { t } from "../../i18n";
 import { ProjectFolders } from "../projects/ProjectEditor";
+import { SettingsHeader, SettingsSection } from "./Primitives";
+import { Row } from "./Row";
+
+type BudgetKey = "maxTurnUsd" | "maxSessionUsd" | "maxTurnTokens" | "maxSessionTokens";
+
+function cleanBudget(next: BudgetSettings): BudgetSettings | undefined {
+  const empty =
+    next.maxTurnUsd === null &&
+    next.maxSessionUsd === null &&
+    next.maxTurnTokens === null &&
+    next.maxSessionTokens === null;
+  return empty ? undefined : next;
+}
 
 export function ProjectSection({
   project,
@@ -18,16 +28,16 @@ export function ProjectSection({
   onPatch,
 }: {
   project: string;
-  entry: import("../../core/client").ProjectEntry | null;
+  entry: ProjectEntry | null;
   onEdit: () => void;
   settings: Settings;
   onPatch: (change: (settings: Settings) => Settings) => void;
 }) {
   const [fixed, setFixed] = useState<string[]>([]);
   const [adding, setAdding] = useState("");
+  const [excludeError, setExcludeError] = useState<string | null>(null);
+  const [budgetError, setBudgetError] = useState<string | null>(null);
 
-  // The built-in list is asked of the core once: it does not change while the app
-  // is alive.
   useEffect(() => {
     let live = true;
     void shadowExcludedDirs().then(
@@ -41,9 +51,14 @@ export function ProjectSection({
 
   const exclude = settings.shadow.exclude;
 
-  const add = () => {
-    const name = adding.trim();
-    if (name === "" || fixed.includes(name) || exclude.includes(name)) return setAdding("");
+  const addExclude = () => {
+    const name = adding.trim().replace(/^[/\\]+|[/\\]+$/g, "");
+    if (name === "") return;
+    if (fixed.includes(name) || exclude.includes(name)) {
+      setExcludeError(t("proj.exclude_dup", { name }));
+      return;
+    }
+    setExcludeError(null);
     onPatch((now) => ({
       ...now,
       shadow: { ...now.shadow, exclude: [...now.shadow.exclude, name] },
@@ -51,215 +66,230 @@ export function ProjectSection({
     setAdding("");
   };
 
+  const commitBudget = (field: BudgetKey, integer: boolean, rawText: string): boolean => {
+    const raw = rawText.trim();
+    const val = raw === "" ? null : integer ? Math.floor(Number(raw)) : Number(raw);
+    if (val !== null && (!Number.isFinite(val) || val < 0)) return false;
+
+    const current: BudgetSettings = {
+      maxTurnUsd: settings.budget?.maxTurnUsd ?? null,
+      maxSessionUsd: settings.budget?.maxSessionUsd ?? null,
+      maxTurnTokens: settings.budget?.maxTurnTokens ?? null,
+      maxSessionTokens: settings.budget?.maxSessionTokens ?? null,
+      [field]: val,
+    };
+
+    if (
+      (current.maxTurnUsd !== null &&
+        current.maxSessionUsd !== null &&
+        current.maxTurnUsd > current.maxSessionUsd) ||
+      (current.maxTurnTokens !== null &&
+        current.maxSessionTokens !== null &&
+        current.maxTurnTokens > current.maxSessionTokens)
+    ) {
+      setBudgetError(t("proj.budget_error_order"));
+      return false;
+    }
+
+    setBudgetError(null);
+    onPatch((now) => {
+      const next: BudgetSettings = {
+        maxTurnUsd: now.budget?.maxTurnUsd ?? null,
+        maxSessionUsd: now.budget?.maxSessionUsd ?? null,
+        maxTurnTokens: now.budget?.maxTurnTokens ?? null,
+        maxSessionTokens: now.budget?.maxSessionTokens ?? null,
+        [field]: val,
+      };
+      return { ...now, budget: cleanBudget(next) };
+    });
+    return true;
+  };
+
   return (
     <>
-      <div className="set-head">
-        <div>
-          <h1 className="set-title">{t("settings.configuration")}</h1>
-          <p className="set-lede">{entry?.name}</p>
-        </div>
-        <button type="button" className="btn btn-small" onClick={onEdit}>{t("project.edit")}</button>
-      </div>
-      <div className="set-subhead"><span className="set-subname">{t("project.folders")}</span></div>
-      <ProjectFolders folders={entry?.folders ?? [project]} />
-      <p className="project-hint">{t("project.primary_hint")}</p>
-      {entry && entry.folders.length > 1 && <p className="project-hint">{t("project.rollback_hint")}</p>}
+      <SettingsHeader
+        title={t("settings.configuration")}
+        lede={entry?.name}
+        actions={
+          <button
+            type="button"
+            className="btn btn-small"
+            disabled={entry === null}
+            onClick={onEdit}
+          >
+            {t("project.edit")}
+          </button>
+        }
+      />
 
-      <div className="set-subhead set-subhead-sep">
-        <div>
-          <span className="set-subname">{t("proj.exclude")}</span>
-          <span className="set-subhint">{t("proj.exclude_hint")}</span>
+      <SettingsSection title={t("project.folders")}>
+        <div className="set-rows set-folders-pad">
+          <ProjectFolders folders={entry?.folders ?? [project]} />
         </div>
-      </div>
+        <p className="project-hint">{t("project.primary_hint")}</p>
+        {entry && entry.folders.length > 1 && (
+          <p className="project-hint">{t("project.rollback_hint")}</p>
+        )}
+      </SettingsSection>
 
-      <div className="chips">
-        {fixed.map((name) => (
-          <span key={name} className="chip chip-fixed" title={t("proj.exclude_fixed")}>
-            <LockSimple size={11} aria-hidden="true" />
-            {name}
-          </span>
-        ))}
-        {exclude.map((name) => (
-          <span key={name} className="chip">
-            {name}
-            <button
-              type="button"
-              className="btn btn-row"
-              aria-label={t("proj.exclude_remove", { name })}
-              onClick={() =>
-                onPatch((now) => ({
-                  ...now,
-                  shadow: {
-                    ...now.shadow,
-                    exclude: now.shadow.exclude.filter((other) => other !== name),
-                  },
-                }))
-              }
-            >
-              <X size={11} />
+      <SettingsSection title={t("proj.exclude")} hint={t("proj.exclude_hint")}>
+        {excludeError !== null && (
+          <div className="set-error" role="alert">
+            {excludeError}
+          </div>
+        )}
+        <div className="set-rows">
+          <div className="set-exclude-body">
+            <div className="set-chips">
+              {fixed.map((name) => (
+                <span key={name} className="set-chip set-chip-fixed" title={t("proj.exclude_fixed")}>
+                  <LockSimple size={11} aria-hidden="true" />
+                  {name}
+                </span>
+              ))}
+              {exclude.map((name) => (
+                <span key={name} className="set-chip">
+                  <span>{name}</span>
+                  <button
+                    type="button"
+                    className="btn btn-row"
+                    aria-label={t("proj.exclude_remove", { name })}
+                    onClick={() => {
+                      setExcludeError(null);
+                      onPatch((now) => ({
+                        ...now,
+                        shadow: {
+                          ...now.shadow,
+                          exclude: now.shadow.exclude.filter((other) => other !== name),
+                        },
+                      }));
+                    }}
+                  >
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          </div>
+
+          <form
+            className="set-exclude-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              addExclude();
+            }}
+          >
+            <input
+              className="prov-input prov-input-mono"
+              value={adding}
+              spellCheck={false}
+              aria-label={t("proj.exclude")}
+              placeholder={t("proj.exclude_placeholder")}
+              onChange={(e) => {
+                setAdding(e.target.value);
+                if (excludeError !== null) setExcludeError(null);
+              }}
+            />
+            <button type="submit" className="btn btn-small" disabled={adding.trim() === ""}>
+              <Plus size={13} aria-hidden="true" />
+              {t("proj.exclude_add")}
             </button>
-          </span>
-        ))}
-      </div>
-
-      <div className="rule-add">
-        <input
-          className="prov-input prov-input-mono"
-          value={adding}
-          spellCheck={false}
-          aria-label={t("proj.exclude")}
-          placeholder={t("proj.exclude_placeholder")}
-          onChange={(e) => setAdding(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && add()}
-        />
-        <button
-          type="button"
-          className="btn btn-small"
-          disabled={adding.trim() === ""}
-          onClick={add}
-        >
-          <Plus size={13} /> {t("proj.exclude_add")}
-        </button>
-      </div>
-
-      <div className="set-subhead set-subhead-sep">
-        <div>
-          <span className="set-subname">{t("proj.budget")}</span>
-          <span className="set-subhint">{t("proj.budget_hint")}</span>
+          </form>
         </div>
-      </div>
+      </SettingsSection>
 
-      <div className="set-rows">
-        <div className="set-row">
-          <div className="set-row-text">
-            <div className="set-row-name">{t("proj.budget_turn_usd")}</div>
+      <SettingsSection title={t("proj.budget")} hint={t("proj.budget_hint")}>
+        {budgetError !== null && (
+          <div className="set-error" role="alert">
+            {budgetError}
           </div>
-          <input
-            className="prov-input prov-input-mono"
-            type="number"
-            min="0"
+        )}
+        <div className="set-rows">
+          <BudgetField
+            label={t("proj.budget_turn_usd")}
+            value={settings.budget?.maxTurnUsd ?? null}
             step="0.1"
-            placeholder={t("proj.budget_unlimited")}
-            value={settings.budget?.maxTurnUsd ?? ""}
-            onChange={(e) => {
-              const raw = e.target.value.trim();
-              const val = raw === "" ? null : Number(raw);
-              if (val !== null && (!Number.isFinite(val) || val < 0)) return;
-              onPatch((now) => {
-                const next = {
-                  maxTurnUsd: val,
-                  maxSessionUsd: now.budget?.maxSessionUsd ?? null,
-                  maxTurnTokens: now.budget?.maxTurnTokens ?? null,
-                  maxSessionTokens: now.budget?.maxSessionTokens ?? null,
-                };
-                const empty =
-                  next.maxTurnUsd === null &&
-                  next.maxSessionUsd === null &&
-                  next.maxTurnTokens === null &&
-                  next.maxSessionTokens === null;
-                return { ...now, budget: empty ? undefined : next };
-              });
-            }}
+            prefix="$"
+            onCommit={(raw) => commitBudget("maxTurnUsd", false, raw)}
           />
-        </div>
-        <div className="set-row">
-          <div className="set-row-text">
-            <div className="set-row-name">{t("proj.budget_session_usd")}</div>
-          </div>
-          <input
-            className="prov-input prov-input-mono"
-            type="number"
-            min="0"
+          <BudgetField
+            label={t("proj.budget_session_usd")}
+            value={settings.budget?.maxSessionUsd ?? null}
             step="0.5"
-            placeholder={t("proj.budget_unlimited")}
-            value={settings.budget?.maxSessionUsd ?? ""}
-            onChange={(e) => {
-              const raw = e.target.value.trim();
-              const val = raw === "" ? null : Number(raw);
-              if (val !== null && (!Number.isFinite(val) || val < 0)) return;
-              onPatch((now) => {
-                const next = {
-                  maxTurnUsd: now.budget?.maxTurnUsd ?? null,
-                  maxSessionUsd: val,
-                  maxTurnTokens: now.budget?.maxTurnTokens ?? null,
-                  maxSessionTokens: now.budget?.maxSessionTokens ?? null,
-                };
-                const empty =
-                  next.maxTurnUsd === null &&
-                  next.maxSessionUsd === null &&
-                  next.maxTurnTokens === null &&
-                  next.maxSessionTokens === null;
-                return { ...now, budget: empty ? undefined : next };
-              });
-            }}
+            prefix="$"
+            onCommit={(raw) => commitBudget("maxSessionUsd", false, raw)}
           />
-        </div>
-        <div className="set-row">
-          <div className="set-row-text">
-            <div className="set-row-name">{t("proj.budget_turn_tokens")}</div>
-          </div>
-          <input
-            className="prov-input prov-input-mono"
-            type="number"
-            min="0"
+          <BudgetField
+            label={t("proj.budget_turn_tokens")}
+            value={settings.budget?.maxTurnTokens ?? null}
             step="10000"
-            placeholder={t("proj.budget_unlimited")}
-            value={settings.budget?.maxTurnTokens ?? ""}
-            onChange={(e) => {
-              const raw = e.target.value.trim();
-              const val = raw === "" ? null : Math.floor(Number(raw));
-              if (val !== null && (!Number.isFinite(val) || val < 0)) return;
-              onPatch((now) => {
-                const next = {
-                  maxTurnUsd: now.budget?.maxTurnUsd ?? null,
-                  maxSessionUsd: now.budget?.maxSessionUsd ?? null,
-                  maxTurnTokens: val,
-                  maxSessionTokens: now.budget?.maxSessionTokens ?? null,
-                };
-                const empty =
-                  next.maxTurnUsd === null &&
-                  next.maxSessionUsd === null &&
-                  next.maxTurnTokens === null &&
-                  next.maxSessionTokens === null;
-                return { ...now, budget: empty ? undefined : next };
-              });
-            }}
+            suffix={t("prov.tokens_unit")}
+            onCommit={(raw) => commitBudget("maxTurnTokens", true, raw)}
           />
-        </div>
-        <div className="set-row">
-          <div className="set-row-text">
-            <div className="set-row-name">{t("proj.budget_session_tokens")}</div>
-          </div>
-          <input
-            className="prov-input prov-input-mono"
-            type="number"
-            min="0"
+          <BudgetField
+            label={t("proj.budget_session_tokens")}
+            value={settings.budget?.maxSessionTokens ?? null}
             step="50000"
-            placeholder={t("proj.budget_unlimited")}
-            value={settings.budget?.maxSessionTokens ?? ""}
-            onChange={(e) => {
-              const raw = e.target.value.trim();
-              const val = raw === "" ? null : Math.floor(Number(raw));
-              if (val !== null && (!Number.isFinite(val) || val < 0)) return;
-              onPatch((now) => {
-                const next = {
-                  maxTurnUsd: now.budget?.maxTurnUsd ?? null,
-                  maxSessionUsd: now.budget?.maxSessionUsd ?? null,
-                  maxTurnTokens: now.budget?.maxTurnTokens ?? null,
-                  maxSessionTokens: val,
-                };
-                const empty =
-                  next.maxTurnUsd === null &&
-                  next.maxSessionUsd === null &&
-                  next.maxTurnTokens === null &&
-                  next.maxSessionTokens === null;
-                return { ...now, budget: empty ? undefined : next };
-              });
-            }}
+            suffix={t("prov.tokens_unit")}
+            onCommit={(raw) => commitBudget("maxSessionTokens", true, raw)}
           />
         </div>
-      </div>
-
+      </SettingsSection>
     </>
+  );
+}
+
+function BudgetField({
+  label,
+  value,
+  step,
+  prefix,
+  suffix,
+  onCommit,
+}: {
+  label: string;
+  value: number | null;
+  step: string;
+  prefix?: string;
+  suffix?: string;
+  onCommit: (raw: string) => boolean;
+}) {
+  const [draft, setDraft] = useState(value === null ? "" : String(value));
+  const inputId = useId();
+
+  useEffect(() => {
+    setDraft(value === null ? "" : String(value));
+  }, [value]);
+
+  const commit = () => {
+    const ok = onCommit(draft);
+    if (!ok) setDraft(value === null ? "" : String(value));
+  };
+
+  return (
+    <Row name={<label htmlFor={inputId}>{label}</label>}>
+      <div className="prov-input-with-tag set-budget-control">
+        {prefix && <span className="prov-symbol" aria-hidden="true">{prefix}</span>}
+        <input
+          id={inputId}
+          className="prov-input prov-input-mono prov-input-dense"
+          type="number"
+          min="0"
+          step={step}
+          placeholder={t("proj.budget_unlimited")}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.currentTarget.blur();
+            } else if (e.key === "Escape") {
+              setDraft(value === null ? "" : String(value));
+            }
+          }}
+        />
+        {suffix && <span className="prov-unit" aria-hidden="true">{suffix}</span>}
+      </div>
+    </Row>
   );
 }

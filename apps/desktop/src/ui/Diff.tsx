@@ -103,7 +103,7 @@ export function Diff({
   const digits = useMemo(() => {
     const shown = body ? body.lines : (diff?.hunks.flatMap((hunk) => hunk.lines) ?? []);
     const top = shown.reduce((max, line) => Math.max(max, line.newLine ?? 0, line.oldLine ?? 0), 0);
-    return String(top).length;
+    return Math.max(2, String(top).length);
   }, [diff, body]);
 
   const box = useRef<HTMLDivElement>(null);
@@ -153,8 +153,8 @@ export function Diff({
       // windowed keeps single lines and scrolls sideways.
       className={[
         soft
-          ? `diff diff-soft${windowed ? "" : " diff-wrap"}${body ? " diff-read" : " diff-dual"}`
-          : `diff diff-whole${diff ? " diff-dual" : ""}`,
+          ? `diff diff-soft${windowed ? "" : " diff-wrap"}${body ? " diff-read" : " diff-single"}`
+          : `diff diff-whole${diff ? " diff-single" : ""}`,
         diagnostics.length > 0 && "diff-has-diagnostics",
       ].filter(Boolean).join(" ")}
       style={{ "--digits": digits } as CSSProperties}
@@ -215,7 +215,7 @@ function rows(
     for (const [at, line] of hunk.lines.entries()) {
       const issues = line.kind === "del" ? [] : diagnostics.filter((item) => item.line === line.newLine);
       out.push(<Line key={`h${index}l${at}`} line={line} highlight={highlight}
-        diagnostics={issues} diagnosticGutter={diagnostics.length > 0} dualGutter />);
+        diagnostics={issues} diagnosticGutter={diagnostics.length > 0} />);
     }
   }
 

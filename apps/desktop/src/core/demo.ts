@@ -281,6 +281,21 @@ export const demoScript: AgentEvent[] = [
     callId: "c2",
     meta: { lines: 3, items: 3, truncated: false, durationMs: 41 },
   },
+  call("c2b", "Bash", "git status --short", "Checked repository status"),
+  {
+    type: "toolCallReviewed",
+    callId: "c2b",
+  },
+  {
+    type: "toolCallProgress",
+    callId: "c2b",
+    chunk: "M src/segments.ts\n",
+  },
+  {
+    type: "toolCallFinished",
+    callId: "c2b",
+    meta: { lines: 1, items: null, truncated: false, durationMs: 32 },
+  },
   // Three subagents sent together, one in each state the plate and the
   // agents panel draw: reported, still at work, and ended without a report.
   {
@@ -450,6 +465,12 @@ export const demoScript: AgentEvent[] = [
     callId: "c5",
     reason: "src/segments.test.ts has not been read in this session",
   },
+  call("c_todo", "TodoWrite", "", null),
+  {
+    type: "toolCallFinished",
+    callId: "c_todo",
+    meta: { lines: 1, items: null, truncated: false, durationMs: 4 },
+  },
   {
     type: "todosUpdated",
     items: [
@@ -457,6 +478,51 @@ export const demoScript: AgentEvent[] = [
       { content: "Fix parseSegment", status: "inProgress" },
       { content: "Run the tests", status: "pending" },
     ],
+  },
+  {
+    type: "questionAsked",
+    request: {
+      id: "ques_demo_settled",
+      callId: "c2",
+      question: "Which test runner should I use for the date parser?",
+      options: [
+        { label: "Vitest", description: "Fast unit run in watch or single-pass mode", recommended: true },
+        { label: "Node test", description: "Built-in runner with zero config" },
+      ],
+      allowOther: true,
+      multiSelect: false,
+    },
+  },
+  {
+    type: "questionResolved",
+    requestId: "ques_demo_settled",
+    reply: { type: "answered", selected: [0], other: null },
+  },
+  {
+    type: "questionAsked",
+    request: {
+      id: "ques_demo_open",
+      callId: "c6",
+      question: "Which verification scope should run after fixing the timezone offset?",
+      options: [
+        {
+          label: "Segment tests + typecheck",
+          description: "Fast check covering date parsing and TypeScript types",
+          recommended: true,
+        },
+        {
+          label: "Full desktop suite",
+          description: "Runs every Vitest file across UI and core reducers",
+        },
+        {
+          label: "Build bundle too",
+          description: "Also verifies Vite production bundling",
+        },
+      ],
+      allowOther: true,
+      multiSelect: true,
+      otherPlaceholder: "e.g., also run cargo test -p yaca-core",
+    },
   },
   {
     type: "textDelta",
@@ -508,6 +574,16 @@ export const demoScript: AgentEvent[] = [
     },
   },
   {
+    type: "toolCallPreparing",
+    turnId: "t1",
+    callId: "c_plan_prep",
+    tool: "ExitPlanMode",
+    description: null,
+    target: null,
+    input: {},
+    parent: null,
+  },
+  {
     type: "usageUpdated",
     usage: {
       last: { input: 24_000, output: 800, cacheWrite: 0, cacheRead: 0 },
@@ -522,10 +598,18 @@ export const demoScript: AgentEvent[] = [
         tools: 6_200,
         mcpTools: 0,
         mcpNotes: 0,
-        messages: 14_800,
+        subagents: 1_200,
+        decision: 200,
+        messages: 13_400,
         reserved: 157_600,
       },
       costUsd: 0.31,
+      spend: {
+        main: { tokens: { input: 19_000, output: 600, cacheWrite: 0, cacheRead: 0 }, costUsd: 0.25 },
+        subagents: { tokens: { input: 4_500, output: 180, cacheWrite: 0, cacheRead: 0 }, costUsd: 0.05 },
+        decision: { tokens: { input: 500, output: 20, cacheWrite: 0, cacheRead: 0 }, costUsd: 0.01 },
+        other: { tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 }, costUsd: 0 },
+      },
     },
   },
 ];
@@ -565,6 +649,11 @@ export function demoFinish(): AgentEvent[] {
       type: "toolCallFinished",
       callId: "c6",
       meta: { lines: 1, items: null, truncated: false, durationMs: 3_200 },
+    },
+    {
+      type: "toolCallFinished",
+      callId: "c_plan_prep",
+      meta: { lines: 1, items: null, truncated: false, durationMs: 900 },
     },
     { type: "textDelta", turnId: "t1", blockId: "b3", text: "Tests pass: 12 of 12." },
     state({ busy: false }),

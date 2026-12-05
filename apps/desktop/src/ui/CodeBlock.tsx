@@ -20,7 +20,13 @@
  * thousand elements.
  */
 
-import { Check, Copy } from "@phosphor-icons/react";
+import {
+  ArrowsInSimple,
+  ArrowsOutSimple,
+  Check,
+  Copy,
+  TextAlignLeft,
+} from "@phosphor-icons/react";
 import { Fragment, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 
@@ -38,6 +44,7 @@ export function CodeBlock({
   info,
   error = false,
   plain = false,
+  hideCopy = false,
 }: {
   text: string;
   /** The language from the fence — "ts", "rust"… An output block has no fence. */
@@ -45,9 +52,12 @@ export function CodeBlock({
   error?: boolean;
   /** No well and no frame: the text sits on the page (a command's output). */
   plain?: boolean;
+  hideCopy?: boolean;
 }) {
   const { copied, copy } = useCopy();
   const [expanded, setExpanded] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [wrapped, setWrapped] = useState(false);
   const label = t(copied ? "feed.copied" : "feed.copy");
   const highlight = useHighlight(fenceOf(info ?? ""));
 
@@ -65,35 +75,92 @@ export function CodeBlock({
   const visibleSplit = collapsible && !expanded ? split.slice(0, COLLAPSE_LINES) : split;
   const visibleLines = collapsible && !expanded ? lines.slice(0, COLLAPSE_LINES) : lines;
 
-  return (
-    <div className="code-wrap">
-      <pre
-        className={["output", error && "output-error", plain && "output-plain"]
-          .filter(Boolean)
-          .join(" ")}
-      >
-        {shown(visibleSplit, visibleLines)}
-      </pre>
-      {collapsible && (
-        <button
-          type="button"
-          className="code-toggle"
-          onClick={() => setExpanded(!expanded)}
+  if (plain) {
+    return (
+      <div className="code-wrap">
+        <pre
+          className={["output", error && "output-error", "output-plain"]
+            .filter(Boolean)
+            .join(" ")}
         >
-          {expanded ? t("row.show_less") : t("row.show_more", { n: split.length - COLLAPSE_LINES })}
-        </button>
+          {shown(visibleSplit, visibleLines)}
+        </pre>
+        {collapsible && (
+          <button
+            type="button"
+            className="code-toggle"
+            onClick={() => setExpanded(!expanded)}
+          >
+            {expanded ? t("row.show_less") : t("row.show_more", { n: split.length - COLLAPSE_LINES })}
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className={collapsed ? "code-wrap code-card code-card-collapsed" : "code-wrap code-card"}>
+      <div className="code-head">
+        <span className="code-head-lang">{info || "text"}</span>
+        <div className="code-head-actions">
+          <button
+            type="button"
+            className="code-act"
+            aria-pressed={wrapped}
+            onClick={() => setWrapped((now) => !now)}
+          >
+            <TextAlignLeft size={13} aria-hidden="true" />
+            <span>{t("code.wrap")}</span>
+          </button>
+          <button
+            type="button"
+            className="code-act"
+            aria-expanded={!collapsed}
+            onClick={() => setCollapsed((now) => !now)}
+          >
+            {collapsed ? (
+              <ArrowsOutSimple size={13} aria-hidden="true" />
+            ) : (
+              <ArrowsInSimple size={13} aria-hidden="true" />
+            )}
+            <span>{t(collapsed ? "code.expand" : "row.show_less")}</span>
+          </button>
+          {!hideCopy && (
+            <button
+              type="button"
+              className="code-act"
+              onClick={() => copy(text)}
+            >
+              {copied ? (
+                <Check size={13} weight="bold" aria-hidden="true" />
+              ) : (
+                <Copy size={13} aria-hidden="true" />
+              )}
+              <span>{label}</span>
+            </button>
+          )}
+        </div>
+      </div>
+      {!collapsed && (
+        <>
+          <pre
+            className={["output", error && "output-error", wrapped && "output-wrapped"]
+              .filter(Boolean)
+              .join(" ")}
+          >
+            {shown(visibleSplit, visibleLines)}
+          </pre>
+          {collapsible && (
+            <button
+              type="button"
+              className="code-toggle"
+              onClick={() => setExpanded(!expanded)}
+            >
+              {expanded ? t("row.show_less") : t("row.show_more", { n: split.length - COLLAPSE_LINES })}
+            </button>
+          )}
+        </>
       )}
-      {info && <span className="code-lang">{info}</span>}
-      {/* An icon without a caption, so it needs a name (§14); `title` gives the
-          same to the mouse. */}
-      <button
-        className="block-act"
-        aria-label={label}
-        title={label}
-        onClick={() => copy(text)}
-      >
-        {copied ? <Check size={13} weight="bold" /> : <Copy size={13} />}
-      </button>
     </div>
   );
 }

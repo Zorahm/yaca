@@ -15,7 +15,7 @@
   position: relative;
   /* After the browser's column, which is empty while it is closed. */
   grid-column: 4;
-  grid-row: 1;
+  grid-row: 2;
   min-width: 0;
   height: 100%;
   padding: 8px;
@@ -55,6 +55,7 @@
 /* A file opened wide covers the feed column whole, top bar included. */
 .panel-dock-full {
   grid-column: 2 / -1;
+  grid-row: 1 / -1;
   z-index: 30;
   padding: 0;
 }
@@ -64,24 +65,28 @@
   border-radius: 0;
 }
 
-/* The header is the strip of tabs: the open one is the teal wash, like the
-   current chat in the sidebar. */
+/* The header is the strip of tabs: active tab uses the teal wash, and a
+   closable file/artifact/plan tab reveals its × on hover or focus. */
 .panel-head {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 4px;
-  /* Its rule continues the top bar's across the gap: the bar's height less
-     the card's inset and border. */
-  height: var(--h-top);
-  padding: 0 8px;
+  gap: 6px;
+  height: 40px;
+  padding: 0 8px 0 10px;
+  background: var(--surface);
   border-bottom: 1px solid var(--line);
+}
+
+.panel-dock-full .panel-head {
+  height: var(--h-top);
 }
 
 .panel-tabs {
   display: flex;
   flex: 1;
-  gap: 2px;
+  align-items: center;
+  gap: 3px;
   min-width: 0;
   /* A narrow panel scrolls its tabs sideways before it cuts one off. */
   overflow-x: auto;
@@ -112,16 +117,36 @@
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 5px;
-  height: var(--h-small-button);
-  padding: 0 6px;
-  border-radius: var(--radius-s);
-  font-size: 12px;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--radius-m);
+  font-size: 12.5px;
+  font-weight: 500;
   color: var(--muted);
   white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease;
 }
 
 .panel-tab:hover {
+  background: var(--sunk);
+  color: var(--ink);
+}
+
+.panel-tab-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 72px;
+  max-width: 190px;
+  height: 28px;
+  border-radius: var(--radius-m);
+  color: var(--muted);
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.panel-tab-wrap:hover:not(.panel-tab-on) {
+  background: var(--sunk);
   color: var(--ink);
 }
 
@@ -131,20 +156,101 @@
   font-weight: 600;
 }
 
-/* The one tab named by its content, so the one that gives way. */
-.panel-tab-file {
-  flex: 0 1 auto;
-  min-width: 56px;
+.panel-tab-on:hover {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.panel-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font: 600 10.5px/1 var(--mono);
 }
 
 .panel-tab-file svg {
   flex: none;
 }
 
+.panel-tab-file-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0 2px 0 8px;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font-size: 12.5px;
+  font-weight: inherit;
+  white-space: nowrap;
+}
+
 .panel-tab-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.panel-tab-close {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0 4px 0 2px;
+  border-radius: var(--radius-s);
+  color: currentColor;
+  opacity: 0;
+  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.panel-tab-wrap:hover .panel-tab-close,
+.panel-tab-wrap:focus-within .panel-tab-close {
+  opacity: 0.85;
+}
+
+.panel-tab-close:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+  color: var(--ink);
+}
+
+.panel-tab-on .panel-tab-close:hover {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: var(--accent-ink);
+}
+
+@media (hover: none), (pointer: coarse) {
+  .panel-tab-close {
+    opacity: 0.8;
+  }
+}
+
+.panel-head-close {
+  flex: none;
+}
+
+.panel-bar-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--sunk);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font: 500 11px/1 var(--mono);
 }
 
 .panel-body {
@@ -156,9 +262,13 @@
 }
 
 .panel-empty {
-  padding: 24px 18px;
+  margin: auto;
+  max-width: 30ch;
+  padding: 32px 24px;
+  text-align: center;
   color: var(--muted);
   font-size: 13px;
+  line-height: 1.55;
 }
 
 .panel-error {
@@ -175,16 +285,16 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 2px;
-  height: var(--h-bar);
-  padding: 0 8px 0 12px;
-  gap: 4px;
+  gap: 6px;
+  min-height: 40px;
+  padding: 6px 10px 6px 12px;
+  background: var(--bg);
   border-bottom: 1px solid var(--line);
 }
 
 .file-back {
   flex: none;
-  margin-right: 4px;
+  margin-right: 2px;
 }
 
 .file-nav {
@@ -192,15 +302,15 @@
   flex: none;
   align-items: center;
   gap: 2px;
-  margin-right: 4px;
+  margin-right: 2px;
 }
 
 .file-path {
   flex: 1;
   min-width: 0;
-  margin-right: 8px;
-  color: var(--muted);
-  font: 400 12px var(--mono);
+  margin-right: 6px;
+  color: var(--ink);
+  font: 500 12px var(--mono);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -211,21 +321,22 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 4px;
-  padding: 6px 10px 6px 18px;
+  gap: 6px;
+  padding: 8px 10px 8px 12px;
+  background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
 
 .file-search-input {
   flex: 1;
   min-width: 0;
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-s);
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-m);
   background: var(--surface);
   color: var(--ink);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 .file-search-input:focus {
@@ -292,36 +403,78 @@
 
 /* --- processes panel --------------------------------------------------- */
 
+.proc-bar,
+.ckpt-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 12px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+
+.proc-bar {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+
+.proc-bar-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--sunk);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.proc-bar-run {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
 .proc-list {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .proc {
   flex: none;
   min-width: 0;
   border: 1px solid var(--line);
-  border-radius: var(--radius-l);
+  border-radius: var(--radius-xl);
   background: var(--surface);
   overflow: hidden;
+  transition: border-color 140ms ease;
+}
+
+.proc:hover {
+  border-color: var(--line-strong);
 }
 
 .proc-info {
-  padding: 14px 14px 10px;
+  padding: 14px 14px 12px;
 }
 .proc-heading {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
+  align-items: center;
+  gap: 8px;
   margin-bottom: 8px;
 }
 .proc-title {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   color: var(--ink);
   font-size: 13px;
@@ -330,13 +483,17 @@
 }
 .proc-num {
   margin-left: auto;
-  font: 400 11px var(--mono);
+  font: 500 11px var(--mono);
   color: var(--muted);
 }
 .proc-cmd {
   display: block;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--sunk);
   color: var(--ink);
-  font: 400 12px/1.65 var(--mono);
+  font: 400 12px/1.6 var(--mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
@@ -351,24 +508,31 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 12px;
-  margin-top: 12px;
+  gap: 8px 10px;
+  margin-top: 10px;
   min-height: 24px;
 }
 .proc-state {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: var(--radius-s);
+  background: var(--sunk);
+  font-size: 11px;
+  font-weight: 500;
   color: var(--muted);
 }
 .proc-state-run {
+  background: var(--accent-soft);
   color: var(--accent-ink);
 }
 .proc-state-ok {
+  background: var(--add);
   color: var(--ok);
 }
 .proc-state-fail {
+  background: var(--err-soft);
   color: var(--err);
 }
 .proc-time {
@@ -387,7 +551,9 @@
   text-align: left;
   border-top: 1px solid var(--line);
   font-size: 12px;
+  font-weight: 500;
   color: var(--muted);
+  transition: background 120ms ease, color 120ms ease;
 }
 .proc-toggle:hover {
   color: var(--ink);
@@ -400,7 +566,9 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 10px;
+  padding: 7px 12px;
+  background: var(--sunk);
+  border-bottom: 1px solid var(--line);
 }
 .proc-dropped {
   font: 400 11px var(--mono);
@@ -425,24 +593,29 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 .ckpt-order {
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12px;
+  font-weight: 500;
 }
 .ckpt {
   flex: none;
   border: 1px solid var(--line);
-  border-radius: var(--radius-l);
+  border-radius: var(--radius-xl);
   background: var(--surface);
   overflow: hidden;
+  transition: border-color 140ms ease;
+}
+.ckpt:hover {
+  border-color: var(--line-strong);
 }
 .ckpt-open {
-  border-color: var(--line-strong);
+  border-color: var(--accent);
 }
 .ckpt-info {
   padding: 14px;
@@ -453,6 +626,16 @@
   gap: 8px;
   color: var(--muted);
 }
+.ckpt-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-m);
+  background: var(--sunk);
+  color: var(--muted);
+}
 .ckpt-title {
   color: var(--ink);
   font-size: 13px;
@@ -461,21 +644,29 @@
 }
 .ckpt-latest {
   margin-left: auto;
-  color: var(--muted);
+  padding: 2px 7px;
+  border-radius: var(--radius-s);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
   font-size: 10.5px;
+  font-weight: 600;
   white-space: nowrap;
 }
 .ckpt-time {
   display: block;
-  margin-top: 5px;
+  margin-top: 6px;
   color: var(--muted);
-  font: 400 11.5px/1.6 var(--mono);
+  font: 400 11.5px/1.5 var(--mono);
 }
 .ckpt-command {
   display: block;
   margin-top: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--sunk);
   color: var(--ink);
-  font: 400 12px/1.65 var(--mono);
+  font: 400 12px/1.6 var(--mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
@@ -485,14 +676,14 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  margin-top: 10px;
+  margin-top: 8px;
   color: var(--ink);
   font-size: 12.5px;
-  line-height: 1.6;
+  line-height: 1.55;
   overflow-wrap: anywhere;
 }
 .ckpt-meta {
-  margin-top: 10px;
+  margin-top: 8px;
   color: var(--muted);
   font-size: 11.5px;
 }
@@ -506,6 +697,8 @@
   border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: 12px;
+  font-weight: 500;
+  transition: background 120ms ease, color 120ms ease;
 }
 .ckpt-toggle:hover {
   background: var(--sunk);
@@ -519,9 +712,11 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 10px;
-  padding: 12px 14px 8px;
+  padding: 10px 14px 8px;
   font-size: 12px;
   color: var(--muted);
+  background: var(--sunk);
+  border-bottom: 1px solid var(--line);
 }
 .ckpt-files {
   max-height: 260px;
@@ -566,15 +761,16 @@
 .ckpt-restore {
   padding: 12px 14px 14px;
   border-top: 1px solid var(--line);
+  background: var(--sunk);
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 12px;
+  gap: 10px;
 }
 .ckpt-restore-question {
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 1.55;
 }
 .ckpt-no-changes {
   padding: 14px;
@@ -591,12 +787,17 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 14px;
+  min-height: 36px;
+  padding: 6px 12px;
+  background: var(--bg);
   border-bottom: 1px solid var(--line);
 }
 
 .mcp-bar-title {
-  font-size: var(--text-sm);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--muted);
 }
@@ -605,28 +806,33 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .mcp-server {
   display: flex;
   flex: none;
   flex-direction: column;
-  gap: 4px;
+  gap: 8px;
   padding: 14px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-l);
+  border-radius: var(--radius-xl);
   background: var(--surface);
   min-width: 0;
+  transition: border-color 140ms ease;
+}
+
+.mcp-server:hover {
+  border-color: var(--line-strong);
 }
 
 .mcp-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-height: var(--h-small-button);
 }
 
@@ -635,23 +841,35 @@
   color: var(--ink);
 }
 
-/* State is a word, as for a process: live is ink, a failure is red, the rest is grey. */
 .mcp-status {
-  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--radius-s);
+  background: var(--sunk);
+  font-size: 11px;
+  font-weight: 500;
   color: var(--muted);
 }
 
 .mcp-status-live {
+  background: var(--add);
   color: var(--ok);
 }
 
 .mcp-status-fail {
+  background: var(--err-soft);
   color: var(--err);
 }
 
 /* Not clipped: for a server waiting for approval, this is exactly what gets approved. */
 .mcp-target {
-  font: 400 12px/18px var(--mono);
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--sunk);
+  font: 400 12px/1.55 var(--mono);
   color: var(--ink);
   overflow-wrap: anywhere;
   user-select: text;
@@ -660,12 +878,12 @@
 .mcp-meta,
 .mcp-note {
   font-size: 11.5px;
-  line-height: 17px;
+  line-height: 1.5;
   color: var(--muted);
 }
 
 .mcp-note {
-  margin-top: 4px;
+  margin-top: 2px;
 }
 
 /* The login page's address, for when the browser did not open by itself. */
@@ -674,16 +892,20 @@
   border: 0;
   background: none;
   font: inherit;
-  color: var(--accent);
+  color: var(--accent-ink);
   text-decoration: underline;
   cursor: pointer;
 }
 
 .mcp-reason {
-  margin: 4px 0 0;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--err) 35%, var(--line));
+  border-radius: var(--radius-m);
+  background: var(--err-soft);
   max-height: 180px;
   overflow: auto;
-  font: 400 11.5px/17px var(--mono);
+  font: 400 11.5px/1.6 var(--mono);
   color: var(--err);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -691,13 +913,16 @@
 }
 
 .mcp-tools {
-  margin-top: 4px;
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
   font-size: 12px;
   color: var(--muted);
 }
 
 .mcp-tools summary {
   cursor: pointer;
+  font-weight: 500;
 }
 
 .mcp-tools summary:hover,
@@ -706,7 +931,7 @@
 }
 
 .mcp-tools ul {
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   padding: 0;
   list-style: none;
 }
@@ -715,18 +940,22 @@
   display: flex;
   align-items: baseline;
   gap: 8px;
-  padding: 2px 0;
+  padding: 3px 0;
 }
 
 .mcp-tool-name {
   flex: none;
-  font: 400 12px var(--mono);
+  font: 500 11.5px var(--mono);
   color: var(--ink);
 }
 
 .mcp-tool-kind {
   flex: none;
-  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: var(--radius-s);
+  background: var(--sunk);
+  font-size: 10.5px;
+  color: var(--muted);
 }
 
 .mcp-tool-about {
@@ -738,14 +967,15 @@
 
 /* --- Markdown preview of the file panel ---------------------------------- */
 
-/* The Code / Preview switch: two segments in the file bar. */
+/* The Code / Preview / Diff segmented switch matching Settings capsules. */
 .file-view {
-  display: flex;
+  display: inline-flex;
   flex: none;
   gap: 2px;
-  margin-right: 6px;
+  margin-right: 4px;
   padding: 2px;
-  border-radius: var(--radius-s);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
   background: var(--sunk);
 }
 
@@ -755,12 +985,14 @@
   gap: 5px;
   height: 24px;
   padding: 0 9px;
-  border: 0;
-  border-radius: calc(var(--radius-s) - 2px);
+  border: 1px solid transparent;
+  border-radius: var(--radius-s);
   background: transparent;
   color: var(--muted);
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
 }
 
 .file-view-btn:hover {
@@ -769,8 +1001,10 @@
 
 .file-view-btn[aria-pressed="true"] {
   background: var(--surface);
+  border-color: var(--line);
   color: var(--ink);
-  box-shadow: 0 0 0 1px var(--line);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(27 32 36 / 0.06);
 }
 
 .md-scroll {
@@ -976,6 +1210,7 @@
    does on Android, and Back takes it away (`ui/back`). */
 @media (max-width: 679.98px) {
   .panel-dock-over {
+    grid-row: 1 / -1;
     --from: translateX(100%);
     --from-opacity: 1;
     padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
@@ -990,7 +1225,8 @@
 }
 
 @media (pointer: coarse) {
-  .panel-tab {
+  .panel-tab,
+  .panel-tab-wrap {
     height: 36px;
   }
 }
@@ -1009,7 +1245,7 @@
 
 .file-hunk-card {
   border: 1px solid var(--line);
-  border-radius: var(--radius-l);
+  border-radius: var(--radius-xl);
   background: var(--surface);
   overflow: hidden;
   flex: none;
@@ -1019,7 +1255,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 6px 10px;
+  padding: 8px 12px;
   background: var(--sunk);
   border-bottom: 1px solid var(--line);
 }
@@ -1037,4 +1273,42 @@
 
 .file-hunk-revert {
   margin-left: auto;
+}
+
+/* --- proposed plan panel ------------------------------------------------ */
+
+.plan-panel-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.plan-panel-doc {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 20px;
+}
+
+.plan-panel-editor {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  box-sizing: border-box;
+  border: 0;
+  padding: 16px 20px;
+  background: var(--sunk);
+  color: var(--ink);
+  font: 400 var(--text-sm)/1.6 var(--mono);
+  resize: none;
+  outline: none;
+}
+
+.plan-panel-foot {
+  flex: none;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
 }

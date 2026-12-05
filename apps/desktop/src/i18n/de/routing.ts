@@ -32,4 +32,6 @@ export const routing = {
   "routing.wizard_pick": "Modell wählen",
   "routing.decision_hint":
     "Das Entscheidungsmodell nimmt man am besten vom Anbieter „Decision“ oben: Adresse eintragen, lokal oder in der Cloud, und die Modelle abfragen.",
+  "routing.wizard_overwrite": "Inhalt ersetzen?",
+  "routing.decision_only_hint": "Es sind nur Decision-Modelle verbunden. Fügen Sie einen Chat-Anbieter für Standard- und starke Modelle hinzu.",
 } satisfies Record<keyof typeof source, string>;

@@ -8,8 +8,9 @@
 import { describe, expect, it } from "vitest";
 
 import type { ContextBreakdown } from "../core/bindings/ContextBreakdown";
+import type { SpendBreakdown } from "../core/bindings/SpendBreakdown";
 import type { UsageSnapshot } from "../core/client";
-import { partsOf, shareOf } from "./contextParts";
+import { partsOf, shareOf, spendRowsOf } from "./contextParts";
 
 const NOTHING: ContextBreakdown = {
   systemPrompt: 0,
@@ -19,14 +20,24 @@ const NOTHING: ContextBreakdown = {
   tools: 0,
   mcpTools: 0,
   mcpNotes: 0,
+  subagents: 0,
+  decision: 0,
   messages: 0,
   reserved: 0,
+};
+
+const NO_SPEND: SpendBreakdown = {
+  main: { tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 }, costUsd: 0 },
+  subagents: { tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 }, costUsd: 0 },
+  decision: { tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 }, costUsd: 0 },
+  other: { tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 }, costUsd: 0 },
 };
 
 function usage(
   contextUsed: number,
   contextMax: number,
   breakdown: Partial<ContextBreakdown> = {},
+  spend: Partial<SpendBreakdown> = {},
 ): UsageSnapshot {
   const counts = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 };
   return {
@@ -36,6 +47,7 @@ function usage(
     contextMax,
     breakdown: { ...NOTHING, ...breakdown },
     costUsd: 0,
+    spend: { ...NO_SPEND, ...spend },
   };
 }
 
@@ -81,8 +93,46 @@ describe("context window rows", () => {
     ]);
   });
 
+  it("includes subagents and Decision model in the context window rows", () => {
+    const parts = partsOf(
+      usage(20_000, 100_000, {
+        messages: 12_000,
+        subagents: 5_000,
+        decision: 3_000,
+      }),
+    );
+    expect(parts).toEqual([
+      { kind: "messages", tokens: 12_000 },
+      { kind: "subagents", tokens: 5_000 },
+      { kind: "decision", tokens: 3_000 },
+      { kind: "free", tokens: 80_000 },
+    ]);
+  });
+
   it("is all free before anything is measured", () => {
     expect(partsOf(usage(0, 100_000))).toEqual([{ kind: "free", tokens: 100_000 }]);
+  });
+});
+
+describe("session spend breakdown", () => {
+  it("stays hidden when only the main model has spent tokens", () => {
+    const u = usage(10_000, 100_000, {}, {
+      main: { tokens: { input: 10_000, output: 500, cacheWrite: 0, cacheRead: 0 }, costUsd: 0.05 },
+    });
+    expect(spendRowsOf(u)).toEqual([]);
+  });
+
+  it("lists main, subagents, and Decision model once auxiliary spend exists", () => {
+    const u = usage(10_000, 100_000, {}, {
+      main: { tokens: { input: 10_000, output: 500, cacheWrite: 0, cacheRead: 0 }, costUsd: 0.05 },
+      subagents: { tokens: { input: 4_000, output: 800, cacheWrite: 0, cacheRead: 0 }, costUsd: 0.02 },
+      decision: { tokens: { input: 600, output: 40, cacheWrite: 0, cacheRead: 0 }, costUsd: 0.001 },
+    });
+    expect(spendRowsOf(u)).toEqual([
+      { kind: "main", tokens: 10_500, costUsd: 0.05 },
+      { kind: "subagents", tokens: 4_800, costUsd: 0.02 },
+      { kind: "decision", tokens: 640, costUsd: 0.001 },
+    ]);
   });
 });
 

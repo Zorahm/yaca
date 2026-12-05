@@ -58,6 +58,13 @@ export const panels = {
   "agents.waiting_background": "Aguardando um comando em segundo plano",
   "agents.prompt_more": "Mostrar tudo",
   "agents.prompt_less": "Recolher",
+  "agents.lead_message": "Mensagem do agente principal",
+  "agents.subagent_label": "Subagente",
+  "agents.open_chat": "Abrir chat",
+  "agents.back_to_list": "Todos os agentes",
+  "agents.messages.one": "{n} mensagem",
+  "agents.messages.few": "{n} mensagens",
+  "agents.messages.many": "{n} mensagens",
 
   "ckpt.empty": "Nenhum checkpoint ainda",
   "ckpt.order": "Mais recentes primeiro",
@@ -222,4 +229,9 @@ export const panels = {
   "proj.budget_turn_tokens": "Máx. tokens por turno",
   "proj.budget_session_tokens": "Máx. tokens por sessão",
   "proj.budget_unlimited": "Ilimitado",
+  "proj.exclude_dup": "A exclusão “{name}” já está na lista.",
+  "proj.budget_error_order": "O limite por turno não pode exceder o limite da sessão.",
+  "proj.memory_error_name": "Informe um nome de arquivo válido sem / ou ..",
+  "proj.memory_overwrite": "A nota “{name}” já existe — salvar irá sobrescrevê-la.",
+  "panel.close_tab": "Fechar aba",
 } satisfies Record<keyof typeof source, string>;

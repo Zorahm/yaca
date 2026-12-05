@@ -142,55 +142,7 @@ export function ShownText({
 const MARKDOWN = new Set(["md", "markdown"]);
 
 /** §5.6: updated in place, no new block is created. */
-export function Todos({ items }: { items: { content: string; status: string }[] }) {
-  const [open, setOpen] = useState(true);
-  const completed = items.filter((item) => item.status === "completed").length;
-
-  return (
-    <div className="todos">
-      <button
-        type="button"
-        className="todos-head"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-      >
-        <span className="todos-title">{t("todo.title")}</span>
-        <span className="todos-count">
-          {completed}/{items.length}
-        </span>
-        <span className="caret">{open ? <CaretDown size={12} /> : <CaretRight size={12} />}</span>
-      </button>
-      {open && (
-        <div className="todos-list">
-          {items.map((item, index) => {
-            const cls =
-              item.status === "completed"
-                ? "todo todo-done"
-                : item.status === "inProgress"
-                  ? "todo todo-now"
-                  : "todo todo-next";
-            const mark =
-              item.status === "completed" ? (
-                <Check size={12} weight="bold" />
-              ) : item.status === "inProgress" ? (
-                <Circle size={11} weight="fill" />
-              ) : (
-                <Circle size={11} />
-              );
-            return (
-              <div className={cls} key={index}>
-                <span className={item.status === "inProgress" ? "todo-mark pulse" : "todo-mark"}>
-                  {mark}
-                </span>
-                <span className="todo-text">{item.content}</span>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
+export { Todos } from "./Todos";
 
 /** §5.8: a thin divider line with an offer to roll back. */
 export function Checkpoint({

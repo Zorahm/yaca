@@ -41,6 +41,7 @@ const QUESTION: Record<PermissionKind, Key> = {
   readFile: "ask.read_file",
   fetchUrl: "ask.fetch_url",
   mcpWrite: "ask.mcp_write",
+  computerUse: "ask.computer_use",
 };
 
 

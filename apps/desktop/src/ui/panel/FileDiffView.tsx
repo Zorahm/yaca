@@ -7,19 +7,17 @@
 
 import { ArrowCounterClockwise } from "@phosphor-icons/react";
 
-import type { FileFact, Hunk, ViewSegment } from "../../core/client";
+import type { Hunk, ViewSegment } from "../../core/client";
 import { t } from "../../i18n";
 import { Diff } from "../Diff";
 
 export function FileDiffView({
   path,
-  fact,
   segments,
   truncated,
   onRevertHunk,
 }: {
   path: string;
-  fact: FileFact;
   segments: ViewSegment[];
   truncated: boolean;
   onRevertHunk?: (hunkIndex: number) => void;
@@ -60,7 +58,7 @@ export function FileDiffView({
               )}
             </div>
             <Diff
-              diff={{ fact, hunks: [hunk], truncated: false }}
+              diff={{ hunks: [hunk], added, removed, truncated: false }}
               path={path}
             />
           </section>

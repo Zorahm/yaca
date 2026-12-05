@@ -158,4 +158,9 @@ export const providers = {
   "prov.unasked": "todavía no consultado",
   "prov.unasked_note":
     "Un círculo vacío significa que el proveedor nunca respondió con una lista de modelos. No aparecerá en el selector de modelo: la sesión no tendría con qué enviar la petición.",
+  "prov.done": "Listo",
+  "prov.add_model_error_id": "Introduce un ID de modelo",
+  "prov.add_model_error_dup": "El modelo {id} ya está en la lista",
+  "prov.error_url_invalid": "Introduce una URL válida (http:// o https://)",
+  "prov.models_filtered_empty": "Ningún modelo coincide con estos filtros.",
 } satisfies Record<keyof typeof source, string>;

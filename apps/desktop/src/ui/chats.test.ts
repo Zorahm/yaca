@@ -69,6 +69,7 @@ describe("a chat taken back from the shell", () => {
       effort: "medium",
       busy: true,
       bypass: false,
+      autoCompact: true,
     } as const;
     const chat = chatOf(
       attached(

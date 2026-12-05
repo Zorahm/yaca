@@ -34,11 +34,29 @@
   grid-row: 1;
 }
 
+.shell-chat {
+  grid-template-rows: var(--h-top) minmax(0, 1fr);
+}
+
+.shell-chat > .side {
+  grid-row: 1 / -1;
+}
+
+.shell-chat > .top {
+  grid-column: 2 / -1;
+  grid-row: 1;
+  min-width: 0;
+}
+
+.shell-chat > .app {
+  grid-row: 2;
+}
+
 .app {
   display: grid;
   /* The band and composer rows are `auto`, so a band appearing does not
      jerk the height of the feed. */
-  grid-template-rows: var(--h-top) 1fr auto auto;
+  grid-template-rows: 1fr auto auto;
   /* One column, never wider than the window: an `auto` track grew to the
      top bar's whole unwrapped title and pushed every row past the right
      edge of a phone. */
@@ -440,9 +458,8 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 8px;
-  padding-top: 6px;
-  border-top: 1px solid var(--line);
+  margin-top: 6px;
+  padding-top: 2px;
 }
 
 .composer-working {
@@ -572,6 +589,7 @@
   background: var(--surface);
   box-shadow: inset 0 0 0 1px var(--line-strong);
   color: var(--ink);
+  transition: background 120ms ease, color 120ms ease;
 }
 
 .send-stop:hover {
@@ -579,21 +597,25 @@
 }
 
 .send-stop-compact {
-  color: var(--muted);
-}
-
-.send-stop-compact:hover {
+  background: var(--sunk);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
   color: var(--ink);
 }
 
+.send-stop-compact:hover {
+  background: var(--err);
+  box-shadow: none;
+  color: var(--on-accent);
+}
+
 .send-stop-active {
-  background: var(--err-soft);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--err) 40%, transparent);
-  color: var(--err);
+  background: var(--err);
+  box-shadow: none;
+  color: var(--on-accent);
 }
 
 .send-stop-active:hover {
-  background: color-mix(in srgb, var(--err) 18%, transparent);
+  background: color-mix(in srgb, var(--err) 86%, var(--ink));
 }
 
 .send-queue {
@@ -732,17 +754,32 @@
 [data-part="instructions"] { background: var(--ctx-instructions); }
 [data-part="memory"] { background: var(--ctx-memory); }
 [data-part="skills"] { background: var(--ctx-skills); }
+[data-part="subagents"] { background: var(--ctx-subagents); }
+[data-part="decision"] { background: var(--ctx-decision); }
+[data-part="main"] { background: var(--ctx-messages); }
+[data-part="other"] { background: var(--ctx-system); }
 /* A figure that came without a split has no category to take a hue from. */
 [data-part="used"] { background: var(--ink); }
 /* Kept back and left over: no hue, because neither is anything yet. */
 [data-part="reserved"] { background: var(--line-strong); }
 [data-part="free"] { background: var(--line); }
 
+.ctx-spend {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.ctx-spend-head {
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .ctx-foot {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  flex-direction: column;
+  gap: 8px;
   margin-top: 12px;
   padding-top: 10px;
   border-top: 1px solid var(--line);
@@ -750,10 +787,19 @@
   color: var(--muted);
 }
 
+.ctx-foot-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 .ctx-foot-actions {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .ctx-cost {
@@ -1146,6 +1192,11 @@
 
   .composer {
     padding-left: 14px;
+  }
+
+  .composer-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
   }
 
   /* Never wider than the screen, whichever edge the chip hangs it from. The

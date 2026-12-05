@@ -39,6 +39,20 @@ import type { TodoItem } from "./bindings/TodoItem";
 import type { TokenCounts } from "./bindings/TokenCounts";
 import type { ToolMeta } from "./bindings/ToolMeta";
 import type { UsageSnapshot } from "./bindings/UsageSnapshot";
+import {
+  applySubagentCallEnded,
+  applySubagentCallFinished,
+  applySubagentFileChanged,
+  applySubagentMessage,
+  applySubagentTextDelta,
+  applySubagentThinkingDelta,
+  applySubagentToolPatch,
+  applySubagentToolStart,
+  applySubagentUsage,
+  cancelSubagentState,
+  emptySubagentState,
+  type SubagentState,
+} from "./subagentFeed";
 
 /** How an action ended. `running` is the `●` dot and the present tense. */
 export type ActionState = "running" | "done" | "failed" | "rejected" | "denied" | "stopped";
@@ -64,6 +78,8 @@ export type ActionRow = {
   state: ActionState;
   /** Arguments are still being composed; execution has not started yet. */
   preparing?: boolean;
+  /** Approved by Auto's typed Decision reviewer (`SystemOne`), never chat LLM fallback. */
+  decisionReviewed?: boolean;
   /** The reason for a failure, a broken invariant or a refusal by the human. */
   message: string | null;
   meta: ToolMeta | null;
@@ -228,6 +244,8 @@ export type Feed = {
    * counts from it; `null` between turns.
    */
   turn: { startedAt: number; blockStart: number } | null;
+  /** Persistent subagent conversations for the read-only side chat. */
+  subagents: SubagentState;
 };
 
 export const emptyFeed: Feed = {
@@ -248,6 +266,7 @@ export const emptyFeed: Feed = {
   queued: [],
   found: null,
   turn: null,
+  subagents: emptySubagentState,
 };
 
 /** A batch of events — one snapshot of the feed. */
@@ -297,7 +316,20 @@ function apply(feed: Feed, event: AgentEvent): void {
         input: event.input,
         preparing,
         state: "running",
-      }))) return;
+      }))) {
+        if (event.parent != null) {
+          feed.subagents = applySubagentToolPatch(feed.subagents, event.callId, (row) => ({
+            ...row,
+            tool: event.tool,
+            description: event.description,
+            target: event.target,
+            input: event.input,
+            preparing,
+            state: "running",
+          }));
+        }
+        return;
+      }
       const row: ActionRow = {
         callId: event.callId,
         tool: event.tool,
@@ -306,6 +338,7 @@ function apply(feed: Feed, event: AgentEvent): void {
         input: event.input,
         state: "running",
         preparing,
+        decisionReviewed: false,
         message: null,
         meta: null,
         output: "",
@@ -324,18 +357,49 @@ function apply(feed: Feed, event: AgentEvent): void {
           ...task,
           children: [...task.children, row],
         }));
+      if (parent != null) {
+        feed.subagents = applySubagentToolStart(feed.subagents, parent, row);
+      }
       if (!nested) startCall(feed, row);
       return;
     }
 
     case "subagentUsage":
       patchRow(feed, event.callId, (row) => ({ ...row, tokens: event.tokens }));
+      feed.subagents = applySubagentUsage(feed.subagents, event.callId, event.tokens);
+      return;
+
+    case "subagentMessage":
+      feed.subagents = applySubagentMessage(feed.subagents, event);
+      return;
+
+    case "subagentTextDelta":
+      feed.subagents = applySubagentTextDelta(feed.subagents, event);
+      return;
+
+    case "subagentThinkingDelta":
+      feed.subagents = applySubagentThinkingDelta(feed.subagents, event);
       return;
 
     case "toolCallProgress":
       patchRow(feed, event.callId, (row) => ({
         ...row,
         output: row.output + event.chunk,
+      }));
+      feed.subagents = applySubagentToolPatch(feed.subagents, event.callId, (row) => ({
+        ...row,
+        output: row.output + event.chunk,
+      }));
+      return;
+
+    case "toolCallReviewed":
+      patchRow(feed, event.callId, (row) => ({
+        ...row,
+        decisionReviewed: true,
+      }));
+      feed.subagents = applySubagentToolPatch(feed.subagents, event.callId, (row) => ({
+        ...row,
+        decisionReviewed: true,
       }));
       return;
 
@@ -345,6 +409,12 @@ function apply(feed: Feed, event: AgentEvent): void {
         state: "done",
         meta: event.meta,
       }));
+      feed.subagents = applySubagentToolPatch(feed.subagents, event.callId, (row) => ({
+        ...cancelled(row, true),
+        state: "done",
+        meta: event.meta,
+      }));
+      feed.subagents = applySubagentCallFinished(feed.subagents, event.callId, event.meta);
       return;
 
     case "toolCallFailed":
@@ -353,6 +423,12 @@ function apply(feed: Feed, event: AgentEvent): void {
         state: "failed",
         message: event.message,
       }));
+      feed.subagents = applySubagentToolPatch(feed.subagents, event.callId, (row) => ({
+        ...cancelled(row, true),
+        state: "failed",
+        message: event.message,
+      }));
+      feed.subagents = applySubagentCallEnded(feed.subagents, event.callId, "failed", event.message);
       return;
 
     case "toolCallRejected":
@@ -361,6 +437,12 @@ function apply(feed: Feed, event: AgentEvent): void {
         state: "rejected",
         message: event.reason,
       }));
+      feed.subagents = applySubagentToolPatch(feed.subagents, event.callId, (row) => ({
+        ...cancelled(row, true),
+        state: "rejected",
+        message: event.reason,
+      }));
+      feed.subagents = applySubagentCallEnded(feed.subagents, event.callId, "rejected", event.reason);
       return;
 
     case "toolCallDenied":
@@ -371,6 +453,17 @@ function apply(feed: Feed, event: AgentEvent): void {
         state: event.stopped ? "stopped" : "denied",
         message: event.reason,
       }));
+      feed.subagents = applySubagentToolPatch(feed.subagents, event.callId, (row) => ({
+        ...cancelled(row, true),
+        state: event.stopped ? "stopped" : "denied",
+        message: event.reason,
+      }));
+      feed.subagents = applySubagentCallEnded(
+        feed.subagents,
+        event.callId,
+        event.stopped ? "stopped" : "denied",
+        event.reason,
+      );
       return;
 
     case "fileChanged":
@@ -382,6 +475,13 @@ function apply(feed: Feed, event: AgentEvent): void {
         MULTI_FILE_TOOLS.has(row.tool)
           ? { ...row, children: withFile(row, event.fact, event.diff) }
           : { ...row, fact: event.fact, diff: event.diff },
+      );
+      feed.subagents = applySubagentFileChanged(
+        feed.subagents,
+        event.callId,
+        event.fact,
+        event.diff,
+        MULTI_FILE_TOOLS,
       );
       return;
 
@@ -594,6 +694,7 @@ function apply(feed: Feed, event: AgentEvent): void {
     case "turnCancelled":
       // Unfinished tools get "cancelled"; the feed gets a line.
       cancelRunning(feed);
+      feed.subagents = cancelSubagentState(feed.subagents, false);
       feed.blocks.push({ kind: "stopped", key: key("stop") });
       endTurn(feed, event.at);
       return;
@@ -662,6 +763,7 @@ function apply(feed: Feed, event: AgentEvent): void {
       // A broken provider stream may end before a preview reaches execution.
       // Background calls that really started keep their running state.
       cancelRunning(feed, true);
+      feed.subagents = cancelSubagentState(feed.subagents, true);
       if (feed.turn) {
         const code = missingOutcome(feed.blocks.slice(feed.turn.blockStart), event.stopReason === "failed");
         if (code) feed.blocks.push({ kind: "error", key: key("err"), code, message: "", retryable: true });

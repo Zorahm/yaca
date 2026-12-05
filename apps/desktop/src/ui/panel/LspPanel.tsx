@@ -18,14 +18,16 @@ export function LspPanel({ servers, onRestart, onEnable, onInstall }: {
   onInstall: (server: string) => void;
 }) {
   return <Panel>
-    <div className="lsp-list">
+    <div className="lsp-bar">
       <p className="lsp-note">{t("lsp.autostart")}</p>
-      {servers === null ? <div className="lsp-note">{t("lsp.loading")}</div>
-        : servers.length === 0 ? <div className="lsp-note">{t("lsp.panel_empty")}</div>
-        : servers.map((server) => <Server key={server.name} server={server}
+    </div>
+    {servers === null ? <div className="panel-empty">{t("lsp.loading")}</div>
+      : servers.length === 0 ? <div className="panel-empty">{t("lsp.panel_empty")}</div>
+      : <div className="lsp-list">
+        {servers.map((server) => <Server key={server.name} server={server}
           onRestart={() => onRestart(server.name)} onEnable={(enabled) => onEnable(server.name, enabled)}
           onInstall={() => onInstall(server.name)} />)}
-    </div>
+      </div>}
   </Panel>;
 }
 

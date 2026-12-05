@@ -157,4 +157,9 @@ export const providers = {
   "prov.unasked": "не опрошен",
   "prov.unasked_note":
     "Пустой кружок — провайдер не ответил списком моделей. В выборе модели он не появится: сессии нечем отправить запрос.",
+  "prov.done": "Готово",
+  "prov.add_model_error_id": "Укажите идентификатор модели",
+  "prov.add_model_error_dup": "Модель {id} уже есть в списке",
+  "prov.error_url_invalid": "Укажите корректный URL (http:// или https://)",
+  "prov.models_filtered_empty": "По фильтрам ничего не найдено.",
 } as const;

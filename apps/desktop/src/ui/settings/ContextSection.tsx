@@ -1,7 +1,7 @@
-/** Project context layers: pinned instructions summary + segmented tabs for skills, commands, instructions, and diagnostics. */
+/** Project context layers: pinned instructions summary + segmented tabs for skills, commands, memory, instructions, and diagnostics. */
 
-import { Check, Copy, MagnifyingGlass, X } from "@phosphor-icons/react";
-import { useEffect, useState } from "react";
+import { ArrowClockwise, Check, Copy } from "@phosphor-icons/react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   openProjectInstructions,
@@ -17,6 +17,13 @@ import {
 import { t, tp, type Key } from "../../i18n";
 import { useCopy } from "../useCopy";
 import {
+  Badge,
+  FilterPills,
+  SearchInput,
+  SettingsHeader,
+  SettingsTabs,
+} from "./Primitives";
+import {
   countByScope,
   countLines,
   filterSkills,
@@ -25,7 +32,7 @@ import {
   type ContextTab,
   type SkillScopeFilter,
 } from "./contextFilter";
-import { MemoryTab } from "./MemoryTab";
+import { MemoryTab, type MemoryEditorState } from "./MemoryTab";
 import { compactPluginPath } from "./pluginPresentation";
 import "./context.css";
 
@@ -37,7 +44,13 @@ const SCOPE_LABEL: Record<SkillInfo["scope"], Key> = {
 
 const SCOPE_ORDER: SkillScopeFilter[] = ["all", "project", "user", "plugin"];
 
-export function ContextSection({ project }: { project: string }) {
+export function ContextSection({
+  project,
+  onRegisterEscape,
+}: {
+  project: string;
+  onRegisterEscape?: (fn: (() => boolean) | null) => void;
+}) {
   const [loading, setLoading] = useState(true);
   const [instructions, setInstructions] = useState<string | null>(null);
   const [text, setText] = useState("");
@@ -49,20 +62,21 @@ export function ContextSection({ project }: { project: string }) {
   const [scope, setScope] = useState<SkillScopeFilter>("all");
   const [query, setQuery] = useState("");
   const [expandedCmd, setExpandedCmd] = useState<string | null>(null);
-
-  const reloadMemories = () => {
-    void projectMemoryList(project).then(setMemories, (e: unknown) => setError(String(e)));
-  };
+  const [memoryEditing, setMemoryEditing] = useState<MemoryEditorState | null>(null);
+  const mounted = useRef(true);
+  const loadSeq = useRef(0);
 
   useEffect(() => {
-    let live = true;
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const reloadAll = useCallback(() => {
+    const seq = ++loadSeq.current;
     setLoading(true);
-    setInstructions(null);
-    setText("");
     setError(null);
-    setScope("all");
-    setQuery("");
-    setExpandedCmd(null);
 
     void Promise.allSettled([
       projectInstructionsPreview(project),
@@ -70,7 +84,7 @@ export function ContextSection({ project }: { project: string }) {
       projectSkills(project),
       projectMemoryList(project),
     ]).then(([instRes, cmdRes, skillRes, memRes]) => {
-      if (!live) return;
+      if (!mounted.current || seq !== loadSeq.current) return;
       const errors: string[] = [];
 
       if (instRes.status === "fulfilled") {
@@ -107,14 +121,33 @@ export function ContextSection({ project }: { project: string }) {
       if (errors.length > 0) setError(errors.join("\n"));
       setLoading(false);
     });
-
-    return () => {
-      live = false;
-    };
   }, [project]);
 
+  useEffect(() => {
+    setInstructions(null);
+    setText("");
+    setScope("all");
+    setQuery("");
+    setExpandedCmd(null);
+    setMemoryEditing(null);
+    reloadAll();
+  }, [project, reloadAll]);
+
+  const reloadMemories = () => {
+    void projectMemoryList(project).then(
+      (list) => {
+        if (mounted.current) setMemories(list);
+      },
+      (e: unknown) => {
+        if (mounted.current) setError(String(e));
+      },
+    );
+  };
+
   const openEditor = () => {
-    void openProjectInstructions(project).catch((e: unknown) => setError(String(e)));
+    void openProjectInstructions(project).catch((e: unknown) => {
+      if (mounted.current) setError(String(e));
+    });
   };
 
   const lines = countLines(text);
@@ -126,12 +159,21 @@ export function ContextSection({ project }: { project: string }) {
 
   return (
     <div className="ctx-page">
-      <div className="set-head">
-        <div>
-          <h1 className="set-title">{t("settings.context")}</h1>
-          <p className="set-lede">{t("proj.context_lede")}</p>
-        </div>
-      </div>
+      <SettingsHeader
+        title={t("settings.context")}
+        lede={t("proj.context_lede")}
+        actions={
+          <button
+            type="button"
+            className="btn btn-small"
+            disabled={loading}
+            onClick={reloadAll}
+          >
+            <ArrowClockwise size={14} className={loading ? "spin" : undefined} aria-hidden="true" />
+            {t("mcp.refresh")}
+          </button>
+        }
+      />
 
       {error !== null && (
         <div className="set-error" role="alert">
@@ -155,16 +197,16 @@ export function ContextSection({ project }: { project: string }) {
                 {instructions !== null ? (
                   <>
                     <span className="ctx-pinned-file">{instructions}</span>
-                    <span className="ctx-pinned-badge">
+                    <Badge tone="ok">
                       {t("proj.instructions_active")} · {tp("proj.instructions_lines", lines)}
-                    </span>
+                    </Badge>
                   </>
                 ) : (
                   <span className="ctx-pinned-name">{t("proj.instructions")}</span>
                 )}
               </div>
               <div className="ctx-pinned-sub">
-                {instructions !== null ? excerpt || instructions : t("proj.instructions_none")}
+                {instructions !== null ? (excerpt || t("proj.instructions")) : t("proj.instructions_none")}
               </div>
             </div>
             {instructions !== null && (
@@ -185,61 +227,27 @@ export function ContextSection({ project }: { project: string }) {
             )}
           </div>
 
-          <div className="segments ctx-tabs" role="tablist" aria-label={t("proj.context_tabs")}>
-            <button
-              type="button"
-              role="tab"
-              className="segment"
-              aria-selected={visibleTab === "skills"}
-              aria-pressed={visibleTab === "skills"}
-              onClick={() => setTab("skills")}
-            >
-              {t("proj.skills")} · {skills.skills.length}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              className="segment"
-              aria-selected={visibleTab === "commands"}
-              aria-pressed={visibleTab === "commands"}
-              onClick={() => setTab("commands")}
-            >
-              {t("proj.commands")} · {commands.length}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              className="segment"
-              aria-selected={visibleTab === "memory"}
-              aria-pressed={visibleTab === "memory"}
-              onClick={() => setTab("memory")}
-            >
-              {t("proj.memory")} · {memories.length}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              className="segment"
-              aria-selected={visibleTab === "instructions"}
-              aria-pressed={visibleTab === "instructions"}
-              onClick={() => setTab("instructions")}
-            >
-              {t("proj.instructions")}
-            </button>
-            {problemCount > 0 && (
-              <button
-                type="button"
-                role="tab"
-                className="segment"
-                aria-selected={visibleTab === "problems"}
-                aria-pressed={visibleTab === "problems"}
-                onClick={() => setTab("problems")}
-              >
-                {t("proj.problems_tab")}
-                <span className="ctx-err-pill">{problemCount}</span>
-              </button>
-            )}
-          </div>
+          <SettingsTabs<ContextTab>
+            label={t("proj.context_tabs")}
+            value={visibleTab}
+            onChange={setTab}
+            tabs={[
+              { value: "skills", label: t("proj.skills"), badge: skills.skills.length },
+              { value: "commands", label: t("proj.commands"), badge: commands.length },
+              { value: "memory", label: t("proj.memory"), badge: memories.length },
+              { value: "instructions", label: t("proj.instructions") },
+              ...(problemCount > 0
+                ? [
+                    {
+                      value: "problems" as const,
+                      label: t("proj.problems_tab"),
+                      badge: problemCount,
+                      badgeTone: "err" as const,
+                    },
+                  ]
+                : []),
+            ]}
+          />
 
           {visibleTab === "skills" && (
             <div role="tabpanel" aria-label={t("proj.skills")}>
@@ -249,46 +257,22 @@ export function ContextSection({ project }: { project: string }) {
               ) : (
                 <>
                   <div className="ctx-filter-bar">
-                    <div className="ctx-filter-search">
-                      <span className="ctx-filter-icon" aria-hidden="true">
-                        <MagnifyingGlass size={14} />
-                      </span>
-                      <input
-                        type="search"
-                        className="ctx-filter-input"
-                        value={query}
-                        aria-label={t("proj.skills_filter_placeholder")}
-                        placeholder={t("proj.skills_filter_placeholder")}
-                        onChange={(e) => setQuery(e.target.value)}
-                      />
-                      {query !== "" && (
-                        <button
-                          type="button"
-                          className="ctx-filter-clear"
-                          aria-label={t("proj.filter_reset")}
-                          onClick={() => setQuery("")}
-                        >
-                          <X size={12} />
-                        </button>
-                      )}
-                    </div>
-                    <div className="ctx-scope-pills" role="group" aria-label={t("proj.skills")}>
-                      {SCOPE_ORDER.map((key) => {
-                        const label =
-                          key === "all" ? t("agents.filter_all") : t(SCOPE_LABEL[key]);
-                        return (
-                          <button
-                            key={key}
-                            type="button"
-                            className="ctx-pill"
-                            aria-pressed={scope === key}
-                            onClick={() => setScope(key)}
-                          >
-                            {label} · {scopeCounts[key]}
-                          </button>
-                        );
-                      })}
-                    </div>
+                    <SearchInput
+                      value={query}
+                      onChange={setQuery}
+                      placeholder={t("proj.skills_filter_placeholder")}
+                      label={t("proj.skills_filter_placeholder")}
+                      clearLabel={t("proj.filter_reset")}
+                    />
+                    <FilterPills<SkillScopeFilter>
+                      label={t("proj.skills")}
+                      value={scope}
+                      onChange={setScope}
+                      options={SCOPE_ORDER.map((key) => ({
+                        value: key,
+                        label: `${key === "all" ? t("agents.filter_all") : t(SCOPE_LABEL[key])} · ${scopeCounts[key]}`,
+                      }))}
+                    />
                   </div>
 
                   {filteredSkills.length === 0 ? (
@@ -308,7 +292,10 @@ export function ContextSection({ project }: { project: string }) {
                   ) : (
                     <div className="ctx-cards-grid">
                       {filteredSkills.map((skill) => (
-                        <SkillCard key={`${skill.scope}:${skill.path}:${skill.name}`} skill={skill} />
+                        <SkillCard
+                          key={`${skill.scope}:${skill.path}:${skill.name}`}
+                          skill={skill}
+                        />
                       ))}
                     </div>
                   )}
@@ -338,7 +325,7 @@ export function ContextSection({ project }: { project: string }) {
                           {command.body.trim() !== "" && (
                             <button
                               type="button"
-                              className="btn btn-row"
+                              className="btn btn-small"
                               aria-expanded={open}
                               onClick={() => setExpandedCmd(open ? null : command.name)}
                             >
@@ -359,8 +346,11 @@ export function ContextSection({ project }: { project: string }) {
             <MemoryTab
               project={project}
               notes={memories}
+              editing={memoryEditing}
+              onEditingChange={setMemoryEditing}
               onChanged={reloadMemories}
               onError={setError}
+              onRegisterEscape={onRegisterEscape}
             />
           )}
 
@@ -371,23 +361,23 @@ export function ContextSection({ project }: { project: string }) {
           {visibleTab === "problems" && (
             <div role="tabpanel" aria-label={t("proj.skills_problems")}>
               <p className="ctx-layer-hint">{t("proj.skills_problems")}</p>
-              {skills.diagnostics.length === 0 ? (
-                <div className="set-empty">{t("proj.problems_none")}</div>
-              ) : (
-                <div className="set-list">
-                  {skills.diagnostics.map((d, at) => (
-                    <div key={`${d.path}-${at}`} className="diag" data-skipped={d.skipped || undefined}>
-                      <span className="diag-message">
-                        <span className="diag-kind">
-                          {d.skipped ? t("proj.skills_skipped") : t("proj.skills_warning")}
-                        </span>{" "}
-                        {d.message}
-                      </span>
-                      <span className="diag-path">{d.path}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <div className="set-list">
+                {skills.diagnostics.map((d, at) => (
+                  <div
+                    key={`${d.path}-${at}`}
+                    className="diag"
+                    data-skipped={d.skipped || undefined}
+                  >
+                    <span className="diag-message">
+                      <span className="diag-kind">
+                        {d.skipped ? t("proj.skills_skipped") : t("proj.skills_warning")}
+                      </span>{" "}
+                      {d.message}
+                    </span>
+                    <span className="diag-path">{d.path}</span>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </>
@@ -403,7 +393,7 @@ function SkillCard({ skill }: { skill: SkillInfo }) {
     <article className="ctx-skill-card" aria-label={skill.name}>
       <div className="ctx-skill-head">
         <span className="ctx-skill-title">{skill.name}</span>
-        <span className="ctx-skill-scope">{t(SCOPE_LABEL[skill.scope])}</span>
+        <Badge tone="neutral">{t(SCOPE_LABEL[skill.scope])}</Badge>
       </div>
       <p className="ctx-skill-desc">{skill.description}</p>
       <div className="ctx-skill-foot">
@@ -449,8 +439,8 @@ function InstructionsTab({
           <span className="ctx-instructions-meta">
             {t("proj.instructions_found", { path: instructions })}
           </span>
-          <button type="button" className="btn btn-row" onClick={() => copy(text)}>
-            {copied ? <Check size={12} weight="bold" /> : <Copy size={12} />}
+          <button type="button" className="btn btn-small" onClick={() => copy(text)}>
+            {copied ? <Check size={12} weight="bold" aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
             {copied ? t("feed.copied") : t("feed.copy")}
           </button>
         </div>

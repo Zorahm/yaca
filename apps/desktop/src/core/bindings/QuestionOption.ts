@@ -11,4 +11,8 @@ label: string,
 /**
  * One line under the label, saying what picking it means.
  */
-description: string | null, };
+description: string | null, 
+/**
+ * Marks the option as the recommended default without auto-selecting it.
+ */
+recommended?: boolean, };

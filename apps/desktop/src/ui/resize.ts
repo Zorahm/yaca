@@ -37,6 +37,9 @@ export const PANEL = { min: 320, initial: 380 } as const;
 /** A file is opened to be read, so its first width is a share of the window. */
 export const FILE_SHARE = 0.55;
 
+/** A subagent side chat mirrors the main conversation and starts comfortably wide. */
+export const SUBAGENT_SHARE = 0.45;
+
 /** The browser: narrow enough to sit beside the feed, wide enough for a page. */
 export const BROWSER = { min: 360 } as const;
 

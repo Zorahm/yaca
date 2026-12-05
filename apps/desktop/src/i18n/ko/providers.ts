@@ -158,4 +158,9 @@ export const providers = {
   "prov.unasked": "아직 조회하지 않음",
   "prov.unasked_note":
     "빈 원은 프로바이더가 모델 목록으로 응답하지 않았다는 뜻입니다. 모델 선택 목록에 나타나지 않습니다. 세션이 요청을 보낼 방법이 없기 때문입니다.",
+  "prov.done": "완료",
+  "prov.add_model_error_id": "모델 ID를 입력하세요",
+  "prov.add_model_error_dup": "모델 {id}가 이미 목록에 있습니다",
+  "prov.error_url_invalid": "유효한 URL(http:// 또는 https://)을 입력하세요",
+  "prov.models_filtered_empty": "필터와 일치하는 모델이 없습니다.",
 } satisfies Record<keyof typeof source, string>;

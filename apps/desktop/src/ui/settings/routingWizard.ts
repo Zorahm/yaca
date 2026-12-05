@@ -1,44 +1,22 @@
 /**
  * The quick setup of the router (§10): three models, one ready configuration.
- *
- * It writes into the editor and not to the disk. The text still goes through
- * the core's check on Save, and an existing file is not replaced behind the
- * person's back by a button that looks like "fill in the form".
- *
- * The configuration is deliberately one question and one rule. That covers the
- * case the router exists for — a strong model for what needs it, a cheap one
- * for the rest — and anything more is the editor's, where the whole language is.
  */
 
 import type { ModelInfo } from "../../core/client";
 import { modelKey } from "../modelSearch";
 
-/** The "not chosen" value of a list: `Select` does not take an empty string. */
 export const NO_MODEL = "-";
 
-/** What the person picked, as `modelKey`s. */
 export type Picks = {
-  /** Answers the questions about each message: small and fast. */
   decider: string;
-  /** Takes everything no rule claimed, and every message when routing fails. */
   fallback: string;
-  /** Takes what the question says is hard. */
   strong: string;
 };
 
 export const emptyPicks: Picks = { decider: NO_MODEL, fallback: NO_MODEL, strong: NO_MODEL };
 
-/**
- * How long the decision model has to answer. A hosted small model needs more
- * than the core's default second to start, and a timeout is silent: every
- * message would go to the fallback and the router would look like it worked.
- */
 const TIMEOUT_MS = 3000;
 
-/**
- * The configuration text for the picks, or `null` while one is missing or names
- * a model the list no longer has.
- */
 export function configText(models: ModelInfo[], picks: Picks): string | null {
   const find = (key: string) => models.find((m) => modelKey(m) === key);
   const decider = find(picks.decider);
@@ -74,4 +52,33 @@ export function configText(models: ModelInfo[], picks: Picks): string | null {
     null,
     2,
   );
+}
+
+type ModelRef = { provider?: unknown; model?: unknown };
+
+function matchRef(models: ModelInfo[], ref: unknown): string {
+  if (!ref || typeof ref !== "object") return NO_MODEL;
+  const { provider, model } = ref as ModelRef;
+  if (typeof provider !== "string" || typeof model !== "string") return NO_MODEL;
+  const found = models.find((m) => m.providerId === provider && m.id === model);
+  return found ? modelKey(found) : NO_MODEL;
+}
+
+/** Hydrates quick-setup picks from a parseable `routing.json` when possible. */
+export function picksFromConfigText(models: ModelInfo[], text: string): Picks {
+  try {
+    const parsed = JSON.parse(text) as {
+      decisionModel?: unknown;
+      default?: unknown;
+      decisions?: Array<{ model?: unknown }>;
+    };
+    if (!parsed || typeof parsed !== "object") return emptyPicks;
+    return {
+      decider: matchRef(models, parsed.decisionModel),
+      fallback: matchRef(models, parsed.default),
+      strong: matchRef(models, parsed.decisions?.[0]?.model),
+    };
+  } catch {
+    return emptyPicks;
+  }
 }

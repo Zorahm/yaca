@@ -1,7 +1,7 @@
 .browser-dock {
   position: relative;
   grid-column: 3;
-  grid-row: 1;
+  grid-row: 2;
   min-width: 0;
   min-height: 0;
   height: 100%;
@@ -487,6 +487,7 @@
 
 @media (max-width: 679.98px) {
   .browser-dock-over {
+    grid-row: 1 / -1;
     --from: translateX(100%);
     --from-opacity: 1;
     padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);

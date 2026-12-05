@@ -21,6 +21,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   bottomGap,
+  canScroll,
   followTarget,
   shouldHold,
   shouldStick,
@@ -37,6 +38,13 @@ function state(offset: number, scrollSize: number) {
 }
 
 describe("shouldStick", () => {
+  it("reports whether the viewport actually overflows", () => {
+    expect(canScroll(state(0, 0))).toBe(false);
+    expect(canScroll(state(0, VIEWPORT))).toBe(false);
+    expect(canScroll(state(0, VIEWPORT + 1))).toBe(false);
+    expect(canScroll(state(0, VIEWPORT + 2))).toBe(true);
+  });
+
   it("holds when the viewport sits at the very bottom", () => {
     expect(shouldStick(state(400, 1000))).toBe(true);
   });

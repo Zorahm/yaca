@@ -3,4 +3,4 @@
 /**
  * What is being asked for. The feed maps this onto the wording table in §5.7.
  */
-export type PermissionKind = "runCommand" | "deleteFile" | "deleteDirectory" | "moveFile" | "editFile" | "readFile" | "fetchUrl" | "mcpWrite";
+export type PermissionKind = "runCommand" | "deleteFile" | "deleteDirectory" | "moveFile" | "editFile" | "readFile" | "fetchUrl" | "mcpWrite" | "computerUse";

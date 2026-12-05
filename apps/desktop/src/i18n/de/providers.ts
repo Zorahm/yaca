@@ -158,4 +158,9 @@ export const providers = {
   "prov.unasked": "noch nicht abgefragt",
   "prov.unasked_note":
     "Ein leerer Kreis bedeutet, dass der Anbieter nie eine Modellliste geliefert hat. Er erscheint nicht bei der Modellauswahl: Einer Sitzung fehlte dann alles, womit sie eine Anfrage senden könnte.",
+  "prov.done": "Fertig",
+  "prov.add_model_error_id": "Modell-ID eingeben",
+  "prov.add_model_error_dup": "Modell {id} ist bereits aufgeführt",
+  "prov.error_url_invalid": "Gültige URL eingeben (http:// oder https://)",
+  "prov.models_filtered_empty": "Keine Modelle entsprechen diesen Filtern.",
 } satisfies Record<keyof typeof source, string>;

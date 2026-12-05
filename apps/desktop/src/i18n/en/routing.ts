@@ -32,4 +32,7 @@ export const routing = {
   "routing.wizard_pick": "Choose a model",
   "routing.decision_hint":
     "The decision model is best taken from the Decision provider above: set its address, local or cloud, and ask it for models.",
+  "routing.wizard_overwrite": "Replace contents?",
+  "routing.decision_only_hint":
+    "Only decision models are connected. Add a chat provider for default and strong models.",
 } satisfies Record<keyof typeof source, string>;

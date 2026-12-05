@@ -7,7 +7,7 @@
  * same fact, whichever of them started the check or the download.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   canInstallUpdates,
@@ -68,8 +68,10 @@ export function useUpdate(): UpdateView {
   const [error, setError] = useState<string | null>(null);
   const [checkedAt, setCheckedAt] = useState<Date | null>(null);
   const [progress, setProgress] = useState<UpdateInstall>(IDLE);
+  const mounted = useRef(true);
 
   useEffect(() => {
+    mounted.current = true;
     let live = true;
     let off: (() => void) | null = null;
     let offInstall: (() => void) | null = null;
@@ -105,6 +107,7 @@ export function useUpdate(): UpdateView {
     });
 
     return () => {
+      mounted.current = false;
       live = false;
       off?.();
       offInstall?.();
@@ -116,11 +119,13 @@ export function useUpdate(): UpdateView {
     setError(null);
     checkForUpdates().then(
       (answer) => {
+        if (!mounted.current) return;
         setCheck(answer);
         setCheckedAt(new Date());
         setChecking(false);
       },
       (e: unknown) => {
+        if (!mounted.current) return;
         setError(typeof e === "string" ? e : "offline");
         setChecking(false);
       },
@@ -129,6 +134,7 @@ export function useUpdate(): UpdateView {
 
   const install = useCallback((force = false) => {
     void installAppUpdate(force).catch((e: unknown) => {
+      if (!mounted.current) return;
       // The shell publishes its refusals as well; this keeps the words on
       // screen even if that message crossed the window's reload.
       setProgress((now) => ({

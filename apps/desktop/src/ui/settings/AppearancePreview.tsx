@@ -1,20 +1,80 @@
+import { Rows, TextAlignLeft } from "@phosphor-icons/react";
 import type { Preferences } from "../../core/client";
 import { t } from "../../i18n";
+import { OptionCards } from "./Primitives";
 
-export function AppearancePreview({ prefs }: { prefs: Preferences }) {
-  const lines = ["export const greeting = () => {", '-  return "Hello";', '+  return "Hello, world!";', "};"];
-  return <figure className="set-preview">
-    <figcaption>{t("settings.preview")}</figcaption>
-    <div className="set-preview-window">
-      <div className="set-preview-bar"><span>{t("settings.preview_chat")}</span><span>example.ts</span></div>
-      <p className="set-preview-message">{t("settings.preview_message")}</p>
-      <div className="set-preview-diff" style={{ lineHeight: prefs.compact ? "20px" : "22px" }}>
-        {lines.map((line, index) => <div key={line} data-change={line[0] === "+" ? "add" : line[0] === "-" ? "del" : undefined}>
-          {prefs.lineNumbers && <span className="set-preview-number">{index + 1}</span>}
-          <code>{line}</code>
-        </div>)}
+const SAMPLE_LINES = [
+  { kind: "ctx", text: "export function greet(name: string) {" },
+  { kind: "del", text: '-  return "Hello";' },
+  { kind: "add", text: '+  return `Hello, ${name}!`;' },
+  { kind: "ctx", text: "}" },
+] as const;
+
+type DiffDensity = "compact" | "full";
+
+export function AppearancePreview({
+  prefs,
+  onSelectCompact,
+}: {
+  prefs: Preferences;
+  onSelectCompact: (compact: boolean) => void;
+}) {
+  return (
+    <OptionCards<DiffDensity>
+      label={t("look.diff_layout")}
+      value={prefs.compact ? "compact" : "full"}
+      columns={2}
+      onChange={(next) => onSelectCompact(next === "compact")}
+      options={[
+        {
+          value: "compact",
+          title: t("look.compact"),
+          hint: t("look.compact_hint"),
+          icon: <Rows size={16} />,
+          preview: <DiffPreview compact lineNumbers={prefs.lineNumbers} />,
+        },
+        {
+          value: "full",
+          title: t("look.full"),
+          hint: t("look.full_hint"),
+          icon: <TextAlignLeft size={16} />,
+          preview: <DiffPreview compact={false} lineNumbers={prefs.lineNumbers} />,
+        },
+      ]}
+    />
+  );
+}
+
+function DiffPreview({
+  compact,
+  lineNumbers,
+}: {
+  compact: boolean;
+  lineNumbers: boolean;
+}) {
+  return (
+    <div className="set-diff-preview" aria-hidden="true">
+      <div className="set-preview-bar">
+        <span>{t("settings.preview_chat")}</span>
+        <span>example.ts</span>
       </div>
-      {prefs.notifications && <div className="set-preview-toast">{t("settings.preview_toast")}</div>}
+      <div
+        className={
+          compact
+            ? "set-preview-diff set-preview-diff-compact"
+            : "set-preview-diff set-preview-diff-full"
+        }
+      >
+        {SAMPLE_LINES.map((line, index) => (
+          <div
+            key={line.text}
+            data-change={line.kind === "add" ? "add" : line.kind === "del" ? "del" : undefined}
+          >
+            {lineNumbers && <span className="set-preview-number">{index + 1}</span>}
+            <code>{line.text}</code>
+          </div>
+        ))}
+      </div>
     </div>
-  </figure>;
+  );
 }

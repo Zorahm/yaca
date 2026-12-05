@@ -35,12 +35,13 @@
   padding-right: 144px;
 }
 
-.window-framed .settings-overlay .set-up {
-  padding-right: 144px;
+.window-framed:has(.title-controls-overlay) .settings-overlay .set-up {
+  padding-right: 150px;
 }
 
-.window-framed .settings-overlay .settings:not(.settings-section) .set-scroll {
-  padding-top: var(--h-top);
+.window-framed:has(.title-controls-overlay) .settings-overlay .set-topbar {
+  height: var(--h-top);
+  padding-right: 150px;
 }
 
 .window-framed .viewer-head,

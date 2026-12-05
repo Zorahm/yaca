@@ -35,6 +35,7 @@ import type {
   ModelInfo,
   PluginSummary,
   Profile,
+  ProjectEntry,
   UsageSnapshot,
 } from "../core/client";
 import type { Feed } from "../core/feed";
@@ -44,6 +45,7 @@ import { EffortMenu } from "./EffortMenu";
 import { effectiveEffort, effortLevels } from "../core/reasoning";
 import { ModeMenu, MODE_KEY } from "./ModeMenu";
 import { ModelMenu } from "./ModelMenu";
+import { ProjectMenu } from "./projects/ProjectMenu";
 import { MentionMenu, useMentions } from "./MentionMenu";
 import { withoutMention, type Mention } from "./mention";
 import { QueuedChip } from "./QueuedChip";
@@ -157,6 +159,14 @@ export type ComposerDraft = {
   append: (text: string) => void;
 };
 
+export type ComposerProjectPicker = {
+  selected: string | null;
+  entry: ProjectEntry | null;
+  projects: ProjectEntry[];
+  onSelect: (path: string | null) => void;
+  onCreate: () => void;
+};
+
 export function Composer({
   settings,
   busy,
@@ -166,6 +176,7 @@ export function Composer({
   queued,
   found,
   actions,
+  projectPicker,
   mcp = null,
   disabled = false,
   draftKey,
@@ -182,6 +193,8 @@ export function Composer({
   /** The last `@` search reply (§7.2); shown only if the query is the same. */
   found: Feed["found"];
   actions: ComposerActions;
+  /** Shown on the Home screen in Code mode so a project (or No Project) can be picked inline. */
+  projectPicker?: ComposerProjectPicker;
   /**
    * This chat's MCP servers, as the core last listed them. `null` — none to offer:
    * the home screen has no session, so no server has been started there.
@@ -198,7 +211,7 @@ export function Composer({
 }) {
   const [text, setText] = useState(() => localStorage.getItem(draftKey) ?? "");
   const [menu, setMenu] = useState<
-    "attach" | "mode" | "model" | "effort" | "context" | null
+    "attach" | "mode" | "project" | "model" | "effort" | "context" | null
   >(null);
 
   // The plugin list is read when the `＋` menu opens, not kept: the settings
@@ -616,6 +629,28 @@ export function Composer({
               />
             )}
           </div>
+
+          {projectPicker && (
+            <ProjectMenu
+              selected={projectPicker.selected}
+              entry={projectPicker.entry}
+              projects={projectPicker.projects}
+              open={menu === "project"}
+              onToggle={() => {
+                setMenu(menu === "project" ? null : "project");
+                if (menu === "project") field.current?.focus();
+              }}
+              onSelect={(path) => {
+                projectPicker.onSelect(path);
+                setMenu(null);
+                field.current?.focus();
+              }}
+              onCreate={() => {
+                setMenu(null);
+                projectPicker.onCreate();
+              }}
+            />
+          )}
 
           {busy && !hasText && (
             <span className="composer-working" role="status">

@@ -1,12 +1,9 @@
 /**
  * Project memory notes tab (`.yaca/memory/*.md`) inside Settings -> Context.
- *
- * Lists all notes, lets the user inspect, create, edit, and delete notes, and
- * keeps `MEMORY.md` rebuilt automatically via the core store.
  */
 
-import { PencilSimple, Plus, Trash, X } from "@phosphor-icons/react";
-import { useState } from "react";
+import { PencilSimple, Plus, X } from "@phosphor-icons/react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   projectMemoryDelete,
@@ -14,8 +11,9 @@ import {
   type MemoryNote,
 } from "../../core/client";
 import { t } from "../../i18n";
+import { Badge, InlineConfirm } from "./Primitives";
 
-type EditorState = {
+export type MemoryEditorState = {
   creating: boolean;
   name: string;
   title: string;
@@ -23,28 +21,67 @@ type EditorState = {
   body: string;
 };
 
+function normalizeMemoryName(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed === "" || trimmed === ".md") return null;
+  if (/[\\/\0]/.test(trimmed) || trimmed.includes("..")) return null;
+  const stem = trimmed.endsWith(".md") ? trimmed.slice(0, -3).trim() : trimmed;
+  if (stem === "" || stem === "." || stem === "..") return null;
+  return `${stem}.md`;
+}
+
 export function MemoryTab({
   project,
   notes,
+  editing,
+  onEditingChange,
   onChanged,
   onError,
+  onRegisterEscape,
 }: {
   project: string;
   notes: MemoryNote[];
+  editing: MemoryEditorState | null;
+  onEditingChange: (next: MemoryEditorState | null) => void;
   onChanged: () => void;
   onError: (msg: string | null) => void;
+  onRegisterEscape?: (fn: (() => boolean) | null) => void;
 }) {
-  const [editing, setEditing] = useState<EditorState | null>(null);
   const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [expandedNote, setExpandedNote] = useState<string | null>(null);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!onRegisterEscape) return;
+    if (editing !== null) {
+      onRegisterEscape(() => {
+        if (!busy) onEditingChange(null);
+        return true;
+      });
+    } else {
+      onRegisterEscape(null);
+    }
+    return () => onRegisterEscape(null);
+  }, [editing, busy, onEditingChange, onRegisterEscape]);
 
   const openNew = () => {
     onError(null);
-    setEditing({ creating: true, name: "", title: "", hook: "", body: "" });
+    setFormError(null);
+    onEditingChange({ creating: true, name: "", title: "", hook: "", body: "" });
   };
 
   const openEdit = (note: MemoryNote) => {
     onError(null);
-    setEditing({
+    setFormError(null);
+    onEditingChange({
       creating: false,
       name: note.name,
       title: note.title,
@@ -53,11 +90,22 @@ export function MemoryTab({
     });
   };
 
+  const normalizedDraftName = editing ? normalizeMemoryName(editing.name) : null;
+  const willOverwrite =
+    editing !== null &&
+    editing.creating &&
+    normalizedDraftName !== null &&
+    notes.some((n) => n.name.toLowerCase() === normalizedDraftName.toLowerCase());
+
   const save = () => {
-    if (!editing) return;
-    const rawName = editing.name.trim();
-    const normalizedName = rawName.endsWith(".md") ? rawName : `${rawName}.md`;
+    if (!editing || busy) return;
+    const normalizedName = normalizeMemoryName(editing.name);
+    if (normalizedName === null) {
+      setFormError(t("proj.memory_error_name"));
+      return;
+    }
     setBusy(true);
+    setFormError(null);
     onError(null);
     void projectMemorySave(
       project,
@@ -67,23 +115,34 @@ export function MemoryTab({
       editing.body,
     )
       .then(() => {
-        setEditing(null);
+        if (!mounted.current) return;
+        onEditingChange(null);
         onChanged();
       })
-      .catch((e: unknown) => onError(String(e)))
-      .finally(() => setBusy(false));
+      .catch((e: unknown) => {
+        if (mounted.current) setFormError(String(e));
+      })
+      .finally(() => {
+        if (mounted.current) setBusy(false);
+      });
   };
 
   const remove = (name: string) => {
+    if (busy) return;
     setBusy(true);
     onError(null);
     void projectMemoryDelete(project, name)
       .then(() => {
-        if (editing?.name === name) setEditing(null);
+        if (!mounted.current) return;
+        if (editing?.name === name) onEditingChange(null);
         onChanged();
       })
-      .catch((e: unknown) => onError(String(e)))
-      .finally(() => setBusy(false));
+      .catch((e: unknown) => {
+        if (mounted.current) onError(String(e));
+      })
+      .finally(() => {
+        if (mounted.current) setBusy(false);
+      });
   };
 
   return (
@@ -92,13 +151,19 @@ export function MemoryTab({
         <p className="ctx-layer-hint">{t("proj.memory_hint")}</p>
         {editing === null && (
           <button type="button" className="btn btn-small" onClick={openNew}>
-            <Plus size={13} /> {t("proj.memory_add")}
+            <Plus size={13} aria-hidden="true" /> {t("proj.memory_add")}
           </button>
         )}
       </div>
 
       {editing !== null && (
-        <div className="ctx-memory-form">
+        <form
+          className="ctx-memory-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save();
+          }}
+        >
           <div className="ctx-memory-form-head">
             <span className="set-subname">
               {editing.creating ? t("proj.memory_new") : editing.name}
@@ -106,10 +171,11 @@ export function MemoryTab({
             <button
               type="button"
               className="btn btn-row"
+              disabled={busy}
               aria-label={t("plan.cancel")}
-              onClick={() => setEditing(null)}
+              onClick={() => onEditingChange(null)}
             >
-              <X size={13} />
+              <X size={13} aria-hidden="true" />
             </button>
           </div>
           {editing.creating && (
@@ -120,9 +186,17 @@ export function MemoryTab({
                 value={editing.name}
                 placeholder="architecture-notes.md"
                 spellCheck={false}
-                onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+                onChange={(e) => {
+                  setFormError(null);
+                  onEditingChange({ ...editing, name: e.target.value });
+                }}
               />
             </label>
+          )}
+          {willOverwrite && normalizedDraftName !== null && (
+            <div className="plugin-warning" role="status">
+              {t("proj.memory_overwrite", { name: normalizedDraftName })}
+            </div>
           )}
           <label className="ctx-memory-field">
             <span>{t("proj.memory_title")}</span>
@@ -130,7 +204,7 @@ export function MemoryTab({
               className="prov-input"
               value={editing.title}
               placeholder={t("proj.memory_title_placeholder")}
-              onChange={(e) => setEditing({ ...editing, title: e.target.value })}
+              onChange={(e) => onEditingChange({ ...editing, title: e.target.value })}
             />
           </label>
           <label className="ctx-memory-field">
@@ -139,71 +213,93 @@ export function MemoryTab({
               className="prov-input"
               value={editing.hook}
               placeholder={t("proj.memory_hook_placeholder")}
-              onChange={(e) => setEditing({ ...editing, hook: e.target.value })}
+              onChange={(e) => onEditingChange({ ...editing, hook: e.target.value })}
             />
           </label>
           <label className="ctx-memory-field">
             <span>{t("proj.memory_body")}</span>
             <textarea
-              className="prov-input ctx-memory-textarea"
+              className="prov-input set-textarea ctx-memory-textarea"
               rows={8}
               value={editing.body}
-              onChange={(e) => setEditing({ ...editing, body: e.target.value })}
+              onChange={(e) => onEditingChange({ ...editing, body: e.target.value })}
             />
           </label>
+          {formError !== null && (
+            <div className="set-error" role="alert">
+              {formError}
+            </div>
+          )}
           <div className="ctx-memory-actions">
-            <button type="button" className="btn btn-small" onClick={() => setEditing(null)}>
+            <button
+              type="button"
+              className="btn btn-small"
+              disabled={busy}
+              onClick={() => onEditingChange(null)}
+            >
               {t("plan.cancel")}
             </button>
             <button
-              type="button"
+              type="submit"
               className="btn btn-small btn-accent"
               disabled={busy || editing.name.trim() === "" || editing.hook.trim() === ""}
-              onClick={save}
             >
               {t("proj.memory_save")}
             </button>
           </div>
-        </div>
+        </form>
       )}
 
       {notes.length === 0 ? (
         <div className="set-empty">{t("proj.memory_none")}</div>
       ) : (
         <div className="set-rows">
-          {notes.map((note) => (
-            <div key={note.name} className="ctx-cmd-row">
-              <div className="ctx-cmd-head">
-                <div className="ctx-cmd-main">
-                  <span className="ctx-cmd-name">{note.title}</span>
-                  <span className="ctx-skill-scope">{note.name}</span>
-                  {note.hook !== "" && <span className="ctx-cmd-desc">{note.hook}</span>}
+          {notes.map((note) => {
+            const open = expandedNote === note.name;
+            return (
+              <div key={note.name} className="ctx-cmd-row">
+                <div className="ctx-cmd-head">
+                  <div className="ctx-cmd-main">
+                    <div className="ctx-memory-title-line">
+                      <span className="ctx-memory-title">{note.title || note.name}</span>
+                      <Badge tone="neutral">{note.name}</Badge>
+                    </div>
+                    {note.hook !== "" && <span className="ctx-cmd-desc">{note.hook}</span>}
+                  </div>
+                  <div className="ctx-memory-row-actions">
+                    {note.body.trim() !== "" && (
+                      <button
+                        type="button"
+                        className="btn btn-small"
+                        aria-expanded={open}
+                        onClick={() => setExpandedNote(open ? null : note.name)}
+                      >
+                        {open ? t("proj.commands_hide_body") : t("proj.commands_show_body")}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-small"
+                      disabled={busy}
+                      onClick={() => openEdit(note)}
+                    >
+                      <PencilSimple size={13} aria-hidden="true" /> {t("proj.memory_edit")}
+                    </button>
+                    <InlineConfirm
+                      triggerLabel={t("mcp.delete")}
+                      confirmLabel={t("mcp.delete_confirm")}
+                      cancelLabel={t("prov.form_cancel")}
+                      disabled={busy}
+                      onConfirm={() => remove(note.name)}
+                    />
+                  </div>
                 </div>
-                <div className="ctx-memory-row-actions">
-                  <button
-                    type="button"
-                    className="btn btn-row"
-                    disabled={busy}
-                    onClick={() => openEdit(note)}
-                  >
-                    <PencilSimple size={13} /> {t("proj.memory_edit")}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-row btn-danger"
-                    disabled={busy}
-                    aria-label={t("proj.memory_delete")}
-                    onClick={() => remove(note.name)}
-                  >
-                    <Trash size={13} />
-                  </button>
-                </div>
+                {open && note.body.trim() !== "" && (
+                  <pre className="ctx-cmd-body">{note.body}</pre>
+                )}
               </div>
-              {note.body.trim() !== "" && (
-                <pre className="ctx-cmd-body">{note.body}</pre>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

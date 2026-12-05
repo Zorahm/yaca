@@ -29,4 +29,6 @@ export const routing = {
   "routing.wizard_pick": "选择模型",
   "routing.decision_hint":
     "决策模型最好使用上方的 Decision 提供商：填写其地址（本地或云端），并查询模型。",
+  "routing.wizard_overwrite": "替换当前内容？",
+  "routing.decision_only_hint": "目前仅连接了决策模型。请为默认模型和强模型添加一个对话提供商。",
 } satisfies Record<keyof typeof source, string>;

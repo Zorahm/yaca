@@ -41,3 +41,111 @@
 .project-error { color: var(--err); font-size: 12px; overflow-wrap: anywhere; margin-top: 12px; }
 .side-project-count { flex: none; color: var(--muted); font: 11px var(--mono); }
 .side-projects-heading { display: flex; align-items: center; justify-content: space-between; }
+
+/* --- Composer project picker chip & searchable popover --- */
+
+.chip-project {
+  max-width: 210px;
+}
+
+.chip-project > svg {
+  flex: none;
+}
+
+.chip-project-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.menu-projects {
+  left: 0;
+  right: auto;
+  display: flex;
+  flex-direction: column;
+  width: 280px;
+  max-width: calc(100vw - 24px);
+  padding: 0;
+  overflow: hidden;
+}
+
+.menu-project-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.menu-project-search-icon {
+  flex: none;
+  color: var(--muted);
+}
+
+.menu-project-search .menu-search {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border-bottom: 0;
+}
+
+.menu-project-list {
+  max-height: min(280px, 44vh);
+  padding: 4px;
+  overflow-y: auto;
+}
+
+.menu-project-foot {
+  padding: 4px;
+  border-top: 1px solid var(--line);
+}
+
+.menu-project-item {
+  align-items: center;
+  gap: 9px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-m);
+}
+
+.menu-project-item:disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.menu-project-icon {
+  flex: none;
+  color: var(--muted);
+}
+
+.menu-project-item[aria-selected="true"] .menu-project-icon {
+  color: var(--accent-ink);
+}
+
+.menu-project-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.menu-project-empty {
+  padding: 10px;
+}
+
+@media (max-width: 679.98px) {
+  .chip-project {
+    max-width: 140px;
+  }
+}
+
+@media (pointer: coarse) {
+  .menu-project-item {
+    height: auto;
+    min-height: 40px;
+  }
+}

@@ -11,6 +11,8 @@ describe("plugin presentation", () => {
     expect(newerPluginVersion("0.6.0", "0.7.0")).toBe(true);
     expect(newerPluginVersion("0.7.0", "0.6.0")).toBe(false);
     expect(newerPluginVersion("1.0.0-beta", "1.0.0")).toBe(true);
+    expect(newerPluginVersion("1.0.0+build-1", "1.0.0")).toBe(false);
+    expect(newerPluginVersion("1.0.0-alpha.1", "1.0.0-alpha.2")).toBe(true);
     expect(newerPluginVersion("abcdef", "123456")).toBe(false);
   });
   it("uses browser URLs for repositories and paths for local sources", () => {

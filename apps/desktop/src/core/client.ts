@@ -87,7 +87,11 @@ import type { Span } from "./bindings/Span";
 import type { Protocol } from "./bindings/Protocol";
 import type { ProviderSpec } from "./bindings/ProviderSpec";
 import type { Providers } from "./bindings/Providers";
+import type { GlowBrightness } from "./bindings/GlowBrightness";
+import type { GlowStyle } from "./bindings/GlowStyle";
 import type { Language } from "./bindings/Language";
+import type { OverlayBarDock } from "./bindings/OverlayBarDock";
+import type { OverlayLabels } from "./bindings/OverlayLabels";
 import type { Preferences } from "./bindings/Preferences";
 import type { Theme } from "./bindings/Theme";
 import type { Refusal } from "./bindings/Refusal";
@@ -97,6 +101,7 @@ import type { ProjectTrustSummary } from "./bindings/ProjectTrustSummary";
 import type { Settings } from "./bindings/Settings";
 import type { Startup } from "./bindings/Startup";
 import type { TodoItem } from "./bindings/TodoItem";
+import type { TodoStatus } from "./bindings/TodoStatus";
 import type { ToolMeta } from "./bindings/ToolMeta";
 import type { UsageSnapshot } from "./bindings/UsageSnapshot";
 import type { ReleaseInfo } from "./bindings/ReleaseInfo";
@@ -112,7 +117,11 @@ export type {
   AttachmentLook,
   ShellChoice,
   AgentEvent,
+  GlowBrightness,
+  GlowStyle,
   Language,
+  OverlayBarDock,
+  OverlayLabels,
   Preferences,
   Theme,
   Refusal,
@@ -178,6 +187,7 @@ export type {
   Span,
   Startup,
   TodoItem,
+  TodoStatus,
   ToolMeta,
   UsageSnapshot,
   ReleaseInfo,
@@ -249,6 +259,11 @@ export function projects(): Promise<string[]> {
 /** The application-owned home for projectless conversations. */
 export function chatRoot(): Promise<string> {
   return inTauri ? invoke<string>("chat_root") : Promise.resolve("/yaca/conversations");
+}
+
+/** The application-owned home for Code conversations started without a project. */
+export function scratchRoot(): Promise<string> {
+  return inTauri ? invoke<string>("scratch_root") : Promise.resolve("/yaca/scratch");
 }
 
 /** Adds a project to the list without starting a chat (§9.1). Returns the whole list. */
@@ -1033,6 +1048,18 @@ function answerInDemo(session: SessionId, command: Command): void {
     window.setTimeout(() => demoHandler?.({ session, epoch: 0, events }), 0);
     return;
   }
+  if (command.type === "answerQuestion") {
+    const events: AgentEvent[] = [
+      { type: "questionResolved", requestId: command.requestId, reply: command.answer },
+    ];
+    window.setTimeout(() => demoHandler?.({ session, epoch: 0, events }), 0);
+    return;
+  }
+  if (command.type === "updateTodos") {
+    const events: AgentEvent[] = [{ type: "todosUpdated", items: command.items }];
+    window.setTimeout(() => demoHandler?.({ session, epoch: 0, events }), 0);
+    return;
+  }
   if (command.type === "readFileView") {
     const events: AgentEvent[] = [
       { type: "fileViewLoaded", path: command.path, view: demoFileView(command.path) ?? demoAgentFileView(command.path) },
@@ -1174,6 +1201,7 @@ export const commands = {
   }),
   compact: (): Command => ({ type: "compact" }),
   editSummary: (text: string): Command => ({ type: "editSummary", text }),
+  updateTodos: (items: TodoItem[]): Command => ({ type: "updateTodos", items }),
 };
 
 // --- updates -------------------------------------------------------------
@@ -1316,7 +1344,52 @@ export const DEFAULT_PREFS: Preferences = {
   checkUpdates: true,
   autoCompact: true,
   sandbox: false,
+  computerUse: true,
+  computerUseGlow: true,
+  computerUseGlowBrightness: "soft",
+  computerUseGlowStyle: "aurora",
+  computerUseBar: true,
+  computerUseBarDock: "top-center",
+  computerUseBarX: null,
+  computerUseBarY: null,
+  computerUseClickRipple: true,
+  computerUseShowInRecordings: false,
+  editableTodos: false,
 };
+
+/** Whether this OS build renders the native Computer Use glow & floating bar overlay. */
+export function computerOverlaySupported(): Promise<boolean> {
+  return inTauri ? invoke<boolean>("computer_overlay_supported") : Promise.resolve(false);
+}
+
+/** Pushes localized strings to the native Computer Use floating bar and quick-settings menu. */
+export function setComputerOverlayLabels(labels: OverlayLabels): Promise<void> {
+  return inTauri ? invoke<void>("set_computer_overlay_labels", { labels }) : Promise.resolve();
+}
+
+/** Toggles live preview of the Computer Use glow and floating bar around Yaca's window. */
+export function computerOverlayPreview(active: boolean): Promise<boolean> {
+  return inTauri ? invoke<boolean>("computer_overlay_preview", { active }) : Promise.resolve(false);
+}
+
+/** Returns whether Computer Use overlay preview mode is currently active. */
+export function computerOverlayPreviewActive(): Promise<boolean> {
+  return inTauri ? invoke<boolean>("computer_overlay_preview_active") : Promise.resolve(false);
+}
+
+/** Fires when the native overlay stops preview mode (e.g. via physical Esc or Stop button). */
+export function onComputerOverlayPreview(
+  handler: (active: boolean) => void,
+): Promise<UnlistenFn> {
+  if (!inTauri) return Promise.resolve(() => undefined);
+  return listen<boolean>("yaca://computer-overlay-preview", (e) => handler(e.payload));
+}
+
+/** Fires when a native surface (e.g. the floating HUD menu) requests opening Settings. */
+export function onOpenSettings(handler: (section: string) => void): Promise<UnlistenFn> {
+  if (!inTauri) return Promise.resolve(() => undefined);
+  return listen<string>("yaca://open-settings", (e) => handler(e.payload));
+}
 
 /**
  * Shells that can be chosen on this machine (§10), except "auto".

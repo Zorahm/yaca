@@ -37,7 +37,6 @@ import { imageActions } from "./images";
 import { hasOpenModal, inComposer } from "./keyboard";
 import { MODES } from "./ModeMenu";
 import { YakMascot } from "./YakMascot";
-import { HomeProject } from "./projects/HomeProject";
 import { PanelLeft } from "./yaca-icons";
 import type { Profile } from "../core/client";
 
@@ -46,6 +45,7 @@ export function Home({
   commands,
   onRefreshCommands,
   project,
+  selectedProject,
   projectEntry,
   projects,
   profile,
@@ -63,8 +63,10 @@ export function Home({
   /** The project's slash commands §7.3 — the same composer, the same menu. */
   commands: MenuCommand[];
   onRefreshCommands: () => void;
-  /** The project picked in the window: the session list beside it reads the same one (§9.1). */
+  /** The directory the session will start in: a project, `scratchRoot`, or `chatRoot`. */
   project: string | null;
+  /** The user-picked project path in Code mode, or `null` when No Project is selected. */
+  selectedProject: string | null;
   projectEntry: import("../core/client").ProjectEntry | null;
   projects: import("../core/client").ProjectEntry[];
   profile: Profile;
@@ -76,7 +78,7 @@ export function Home({
     startup: Startup,
     attachments: string[],
   ) => void;
-  onSelectProject: (path: string) => void;
+  onSelectProject: (path: string | null) => void;
   onCreateProject: () => void;
   /** The "Set up a provider" button leads to the settings window §10. */
   onOpenSettings: () => void;
@@ -247,14 +249,6 @@ export function Home({
             </div>
           </div>
 
-          {profile === "code" && <HomeProject
-            project={project}
-            entry={projectEntry}
-            projects={projects}
-            onSelect={onSelectProject}
-            onCreate={onCreateProject}
-          />}
-
           {/* Before the first message a provider may be missing, and that is
               said here, not discovered by a refused send (§9.1, §10). */}
           {!configured && (
@@ -271,7 +265,7 @@ export function Home({
           {shown !== null && <div className="home-error">{shown}</div>}
 
           <Composer
-            key={project ?? "none"}
+            key={`home:${profile}`}
             settings={settings}
             busy={false}
             usage={null}
@@ -280,8 +274,19 @@ export function Home({
             queued={[]}
             found={null}
             actions={actions}
+            projectPicker={
+              profile === "code"
+                ? {
+                    selected: selectedProject,
+                    entry: projectEntry,
+                    projects,
+                    onSelect: onSelectProject,
+                    onCreate: onCreateProject,
+                  }
+                : undefined
+            }
             disabled={!ready}
-            draftKey={`yaca.draft.${project ?? "none"}`}
+            draftKey={`yaca.draft.home.${profile}`}
           />
 
         </div>

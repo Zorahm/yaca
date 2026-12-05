@@ -64,6 +64,8 @@
   --ctx-instructions: #6b638f;
   --ctx-memory: #4a6d8c;
   --ctx-skills: #945d74;
+  --ctx-subagents: #507885;
+  --ctx-decision: #a06647;
 
   /* Syntax: graphite with teal and amber, nothing louder. Class
      mapping lives in syntax.css. */
@@ -76,6 +78,18 @@
   --syntax-comment: var(--faint);
   --syntax-tag: #0a5c5a;
   --syntax-property: #47535c;
+
+  /* Theme preview swatches (used by Appearance theme option cards). */
+  --preview-light-bg: #f2f4f2;
+  --preview-light-surface: #ffffff;
+  --preview-light-line: rgb(27 32 36 / 0.14);
+  --preview-light-ink: rgb(27 32 36 / 0.25);
+  --preview-light-accent: #0d7a77;
+  --preview-dark-bg: #131619;
+  --preview-dark-surface: #191d22;
+  --preview-dark-line: rgb(255 255 255 / 0.12);
+  --preview-dark-ink: rgb(231 235 233 / 0.26);
+  --preview-dark-accent: #229690;
 
   /* --- type ----------------------------------------------------------- */
 
@@ -190,6 +204,8 @@
   --ctx-instructions: #9589bd;
   --ctx-memory: #719bc2;
   --ctx-skills: #bd809b;
+  --ctx-subagents: #6ba5b8;
+  --ctx-decision: #cf8c68;
 
   --syntax-keyword: #6ee7df;
   --syntax-type: #8fb3c9;
@@ -416,9 +432,27 @@ textarea {
   }
 }
 
+/* Monochrome luminance pulse for a live work summary or running step.
+   Uses opacity only so it stays on the GPU compositor without per-frame
+   main-thread text repaints or WebView2 background-clip tearing. */
+@keyframes yacaShimmer {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pulse {
     animation: none;
     opacity: 0.7;
+  }
+
+  .shimmer {
+    animation: none;
+    opacity: 1;
   }
 }

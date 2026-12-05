@@ -57,6 +57,13 @@ export const panels = {
   "agents.waiting_background": "Ждёт фоновую команду",
   "agents.prompt_more": "Показать целиком",
   "agents.prompt_less": "Свернуть",
+  "agents.lead_message": "Сообщение от главного агента",
+  "agents.subagent_label": "Субагент",
+  "agents.open_chat": "Открыть чат",
+  "agents.back_to_list": "Ко всем агентам",
+  "agents.messages.one": "{n} сообщение",
+  "agents.messages.few": "{n} сообщения",
+  "agents.messages.many": "{n} сообщений",
 
   // --- checkpoint ------------------------------------------------------
   "ckpt.empty": "Точек отката пока нет",
@@ -198,6 +205,7 @@ export const panels = {
   "viewer.retry": "Повторить",
 
   "panel.back_to_agents": "К агентам",
+  "panel.close_tab": "Закрыть вкладку",
   "panel.prev_file": "Предыдущий файл",
   "panel.next_file": "Следующий файл",
   "mcp.loading": "Загрузка серверов MCP…",
@@ -226,4 +234,8 @@ export const panels = {
   "proj.budget_turn_tokens": "Максимум токенов за ход",
   "proj.budget_session_tokens": "Максимум токенов за сессию",
   "proj.budget_unlimited": "Без лимита",
+  "proj.exclude_dup": "Исключение «{name}» уже есть в списке.",
+  "proj.budget_error_order": "Лимит за ход не может превышать лимит за сессию.",
+  "proj.memory_error_name": "Укажите корректное имя файла без / и ..",
+  "proj.memory_overwrite": "Заметка «{name}» уже существует — сохранение перезапишет её.",
 } as const;

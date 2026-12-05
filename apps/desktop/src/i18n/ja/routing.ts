@@ -31,4 +31,6 @@ export const routing = {
   "routing.wizard_pick": "モデルを選択",
   "routing.decision_hint":
     "判定モデルは上の「Decision」プロバイダーから選ぶのがおすすめです。ローカルまたはクラウドのアドレスを設定し、モデルを取得してください。",
+  "routing.wizard_overwrite": "内容を置き換えますか？",
+  "routing.decision_only_hint": "判定モデルのみ接続されています。標準モデルと高性能モデル用にチャットプロバイダーを追加してください。",
 } satisfies Record<keyof typeof source, string>;

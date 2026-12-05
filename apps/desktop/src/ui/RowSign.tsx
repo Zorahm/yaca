@@ -15,6 +15,7 @@ import {
   FileText,
   Globe,
   MagnifyingGlass,
+  Monitor,
   PencilSimple,
   Terminal,
   Trash,
@@ -47,6 +48,10 @@ function iconFor(tool: string) {
     case "WebFetch":
     case "WebSearch":
       return Globe;
+    case "ComputerObserve":
+    case "ComputerAct":
+    case "ComputerWindow":
+      return Monitor;
     default:
       return Wrench;
   }

@@ -158,4 +158,9 @@ export const providers = {
   "prov.unasked": "まだ問い合わせていません",
   "prov.unasked_note":
     "空の丸は、プロバイダーがモデル一覧に応答しなかったことを示します。モデル選択には表示されません: セッションはリクエストを送る先がないためです。",
+  "prov.done": "完了",
+  "prov.add_model_error_id": "モデル ID を入力してください",
+  "prov.add_model_error_dup": "モデル {id} は既に登録されています",
+  "prov.error_url_invalid": "有効な URL（http:// または https://）を入力してください",
+  "prov.models_filtered_empty": "条件に一致するモデルがありません。",
 } satisfies Record<keyof typeof source, string>;

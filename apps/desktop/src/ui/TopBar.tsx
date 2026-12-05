@@ -31,6 +31,7 @@ import { PanelLeft, PanelRight } from "./yaca-icons";
 export function TopBar({
   title,
   projectRoot,
+  noProject = false,
   projectEntry,
   folders,
   canGoBack,
@@ -50,6 +51,7 @@ export function TopBar({
 }: {
   title: string;
   projectRoot: string | null;
+  noProject?: boolean;
   projectEntry?: import("../core/client").ProjectEntry | null;
   folders?: string[];
   canGoBack: boolean;
@@ -177,10 +179,14 @@ export function TopBar({
         />
       )}
 
-      {projectRoot !== null && <span className="top-project" title={(folders ?? [projectRoot]).map(plainPath).join("\n")}>
-        {projectEntry?.name ?? baseName(projectRoot)}
-        {folders && folders.length > 1 && <span className="side-project-count"> · {folders.length}</span>}
-      </span>}
+      {noProject ? (
+        <span className="top-project">{t("project.none")}</span>
+      ) : projectRoot !== null && (
+        <span className="top-project" title={(folders ?? [projectRoot]).map(plainPath).join("\n")}>
+          {projectEntry?.name ?? baseName(projectRoot)}
+          {folders && folders.length > 1 && <span className="side-project-count"> · {folders.length}</span>}
+        </span>
+      )}
 
       <div className="top-gap" data-tauri-drag-region />
 

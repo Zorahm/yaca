@@ -98,14 +98,30 @@ export function getModelPriceStatus(model: ModelInfo, isLocal = false): PriceSta
     return { kind: "variable" };
   }
 
+  const hasManualPrice =
+    model.pricingByHand ||
+    model.overrides?.inputPrice !== undefined ||
+    model.overrides?.outputPrice !== undefined ||
+    model.overrides?.pricing !== undefined;
   const legacy = model.overrides?.pricing;
-  const inputKnown = model.overrides?.inputPrice !== undefined || legacy !== undefined ||
-    model.fetched?.inputPrice !== undefined || model.fetched?.pricing !== undefined ||
-    (model.pricingByHand && model.overrides?.outputPrice === undefined) || model.pricing.input > 0;
-  const outputKnown = model.overrides?.outputPrice !== undefined || legacy !== undefined ||
-    model.fetched?.outputPrice !== undefined || model.fetched?.pricing !== undefined ||
-    (model.pricingByHand && model.overrides?.inputPrice === undefined) || model.pricing.output > 0;
-  if (isLocal || model.id.includes(":free") || (inputKnown && outputKnown && model.pricing.input === 0 && model.pricing.output === 0)) {
+  const inputKnown =
+    model.overrides?.inputPrice !== undefined ||
+    legacy !== undefined ||
+    model.fetched?.inputPrice !== undefined ||
+    model.fetched?.pricing !== undefined ||
+    (model.pricingByHand && model.overrides?.outputPrice === undefined) ||
+    model.pricing.input > 0;
+  const outputKnown =
+    model.overrides?.outputPrice !== undefined ||
+    legacy !== undefined ||
+    model.fetched?.outputPrice !== undefined ||
+    model.fetched?.pricing !== undefined ||
+    (model.pricingByHand && model.overrides?.inputPrice === undefined) ||
+    model.pricing.output > 0;
+  if (
+    (!hasManualPrice && (isLocal || model.id.includes(":free"))) ||
+    (inputKnown && outputKnown && model.pricing.input === 0 && model.pricing.output === 0)
+  ) {
     return { kind: "free" };
   }
   if (inputKnown || outputKnown) {
@@ -548,7 +564,19 @@ function validate(
   const problems: Array<Problem> = [];
 
   if (!draft.displayName.trim()) problems.push({ key: "prov.error_name" });
-  if (!draft.baseUrl.trim()) problems.push({ key: "prov.error_url" });
+  const baseUrl = draft.baseUrl.trim();
+  if (!baseUrl) {
+    problems.push({ key: "prov.error_url" });
+  } else {
+    try {
+      const parsed = new URL(baseUrl);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        problems.push({ key: "prov.error_url_invalid" });
+      }
+    } catch {
+      problems.push({ key: "prov.error_url_invalid" });
+    }
+  }
   for (const model of draft.models) {
     if ([model.pricing.input, model.pricing.output].some((price) => !Number.isFinite(price) || (price < 0 && price !== -1))) {
       problems.push({ key: "prov.error_price", params: { name: model.displayName } });
@@ -565,10 +593,11 @@ function validate(
       problems.push({ key: "prov.error_header_name", params: { n: index + 1 } });
       return;
     }
-    if (names.has(name)) {
+    const lower = name.toLowerCase();
+    if (names.has(lower)) {
       problems.push({ key: "prov.error_header_dup", params: { name } });
     }
-    names.add(name);
+    names.add(lower);
   });
 
   return {

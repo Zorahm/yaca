@@ -15,18 +15,18 @@
  * in settings must reach the feed, or the window lies about its state (§0).
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { DEFAULT_PREFS, onPreferences, preferences, type Preferences } from "../core/client";
 import { setLocale } from "../i18n";
 import type { Locale } from "../i18n";
-import { syncTrayLabels } from "../core/tray";
+import { syncComputerOverlayLabels, syncTrayLabels } from "../core/tray";
 
 /** The media query that asks the system for the theme. */
 const DARK = "(prefers-color-scheme: dark)";
 
 function prefersLight(): boolean {
-  return typeof matchMedia === "function" ? !matchMedia(DARK).matches : false;
+  return typeof matchMedia === "function" ? !matchMedia(DARK).matches : true;
 }
 
 /** Whether the theme is light under these preferences. */
@@ -83,7 +83,12 @@ export async function bootPrefs(): Promise<Preferences> {
     console.error("could not read app preferences", e);
   }
   setLocale(localeOf(prefs));
-  await syncTrayLabels();
+  try {
+    await syncTrayLabels();
+    await syncComputerOverlayLabels();
+  } catch (e) {
+    console.error("could not sync tray labels", e);
+  }
   applyPrefs(prefs);
   return prefs;
 }
@@ -101,6 +106,8 @@ export async function bootPrefs(): Promise<Preferences> {
  */
 export function usePreferences(initial: Preferences): Preferences {
   const [prefs, setPrefs] = useState(initial);
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
 
   useEffect(() => {
     let live = true;
@@ -108,6 +115,7 @@ export function usePreferences(initial: Preferences): Preferences {
       if (!live) return;
       setLocale(localeOf(next));
       void syncTrayLabels();
+      void syncComputerOverlayLabels();
       applyPrefs(next);
       setPrefs(next);
     });
@@ -121,10 +129,10 @@ export function usePreferences(initial: Preferences): Preferences {
   useEffect(() => {
     if (prefs.theme !== "system" || typeof matchMedia !== "function") return;
     const query = matchMedia(DARK);
-    const react = () => applyPrefs(prefs);
+    const react = () => applyPrefs(prefsRef.current);
     query.addEventListener("change", react);
     return () => query.removeEventListener("change", react);
-  }, [prefs]);
+  }, [prefs.theme]);
 
   return prefs;
 }

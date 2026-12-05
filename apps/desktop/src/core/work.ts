@@ -24,6 +24,7 @@
 import { isAgent } from "./agents";
 import { inProcessesPanel } from "./backgroundCommands";
 import type { ActionRow, FeedBlock } from "./feed";
+import type { SubagentBlock } from "./subagentFeed";
 
 /** One line of the work item, in the order it happened. */
 export type WorkStep =
@@ -43,6 +44,38 @@ export type FeedItem =
   | WorkItem
   | AgentsItem;
 
+/** What the subagent side chat draws: reasoning and actions fold into work items too. */
+export type SubagentFeedItem =
+  | Exclude<SubagentBlock, { kind: "reasoning" | "actions" }>
+  | WorkItem;
+
+/** Folds stretches of reasoning and tool calls inside a subagent thread into `WorkItem`s. */
+export function foldSubagentBlocks(blocks: SubagentBlock[]): SubagentFeedItem[] {
+  const out: SubagentFeedItem[] = [];
+  let steps: WorkStep[] = [];
+  const flush = () => {
+    if (steps.length > 0) {
+      out.push({ kind: "work", key: `subwork_${steps[0].key}`, steps });
+      steps = [];
+    }
+  };
+  for (const block of blocks) {
+    if (block.kind === "reasoning") {
+      steps.push({ kind: "thought", key: block.key, text: block.text });
+    } else if (block.kind === "actions") {
+      for (const row of block.rows) {
+        if (inProcessesPanel(row)) continue;
+        steps.push({ kind: "action", key: row.callId, row });
+      }
+    } else {
+      flush();
+      out.push(block);
+    }
+  }
+  flush();
+  return out;
+}
+
 /** Blocks a stretch of work may run through without being cut in two. */
 const IN_RUN = new Set<FeedBlock["kind"]>([
   "reasoning",
@@ -51,8 +84,34 @@ const IN_RUN = new Set<FeedBlock["kind"]>([
   "checkpoint",
 ]);
 
+/** Tools whose finished outcome already renders as its own dedicated feed block. */
+const FEED_BACKED_TOOLS = new Set(["ExitPlanMode", "TodoWrite", "AskUser"]);
+
+/** Whether a call's row is superseded by a dedicated UI surface and should stay out of `Work`. */
+export function isFeedBackedTool(
+  row: ActionRow,
+  questionCallIds?: ReadonlySet<string>,
+): boolean {
+  if (inProcessesPanel(row)) return true;
+  if (row.tool === "ExitPlanMode" || row.tool === "TodoWrite") {
+    return row.state === "done";
+  }
+  if (row.tool === "AskUser") {
+    return (
+      row.state === "done" ||
+      (row.state === "running" && (questionCallIds?.has(row.callId) ?? false))
+    );
+  }
+  // If a custom UI block failed before creation, keep the failure visible;
+  // otherwise finished system tools stay out of the work trace.
+  return FEED_BACKED_TOOLS.has(row.tool) && row.state === "done";
+}
+
 /** Folds every stretch of agent work into one item; the rest passes through. */
 export function fold(blocks: FeedBlock[]): FeedItem[] {
+  const questionCallIds = new Set(
+    blocks.flatMap((block) => (block.kind === "question" ? [block.request.callId] : [])),
+  );
   const out: FeedItem[] = [];
   let at = 0;
   while (at < blocks.length) {
@@ -63,13 +122,17 @@ export function fold(blocks: FeedBlock[]): FeedItem[] {
       at += 1;
       continue;
     }
-    foldRun(out, blocks.slice(at, end));
+    foldRun(out, blocks.slice(at, end), questionCallIds);
     at = end;
   }
   return out;
 }
 
-function foldRun(out: FeedItem[], run: FeedBlock[]): void {
+function foldRun(
+  out: FeedItem[],
+  run: FeedBlock[],
+  questionCallIds: ReadonlySet<string>,
+): void {
   // A checkpoint or the todo list at either end is not inside the work.
   const first = run.findIndex(isWork);
   if (first === -1) {
@@ -115,7 +178,7 @@ function foldRun(out: FeedItem[], run: FeedBlock[]): void {
         break;
       case "actions":
         for (const row of block.rows) {
-          if (inProcessesPanel(row)) continue;
+          if (isFeedBackedTool(row, questionCallIds)) continue;
           if (isAgent(row)) {
             flushSteps();
             agents.push(row);

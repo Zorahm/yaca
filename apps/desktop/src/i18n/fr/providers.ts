@@ -158,4 +158,9 @@ export const providers = {
   "prov.unasked": "pas encore interrogé",
   "prov.unasked_note":
     "Un point vide signifie que le fournisseur n'a jamais répondu par une liste de modèles. Il n'apparaîtra pas dans le sélecteur de modèle : une session n'aurait rien pour envoyer sa requête.",
+  "prov.done": "Terminé",
+  "prov.add_model_error_id": "Saisissez un identifiant de modèle",
+  "prov.add_model_error_dup": "Le modèle {id} est déjà dans la liste",
+  "prov.error_url_invalid": "Saisissez une URL valide (http:// ou https://)",
+  "prov.models_filtered_empty": "Aucun modèle ne correspond à ces filtres.",
 } satisfies Record<keyof typeof source, string>;

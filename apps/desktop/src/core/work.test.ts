@@ -254,3 +254,73 @@ describe("replyText", () => {
     expect(replyText(feed, feed.length - 1)).toBe("Here it is:\n\nThat is all.");
   });
 });
+
+describe("feed-backed system tools in work", () => {
+  const prep = (callId: string, tool: string): AgentEvent => ({
+    type: "toolCallPreparing",
+    turnId: "t1",
+    callId,
+    tool,
+    description: null,
+    target: null,
+    input: {},
+    parent: null,
+  });
+  const done = (callId: string): AgentEvent => ({
+    type: "toolCallFinished",
+    callId,
+    meta: { lines: 1, items: null, truncated: false, durationMs: 5 },
+  });
+
+  it("shows running ExitPlanMode and TodoWrite, then hides them once finished", () => {
+    const preparing = items(prep("e1", "ExitPlanMode"));
+    expect(preparing.map((item) => item.kind)).toEqual(["work"]);
+
+    const finishedPlan = items(
+      prep("e1", "ExitPlanMode"),
+      done("e1"),
+      { type: "planProposed", plan: "1. Step one" },
+    );
+    expect(finishedPlan.map((item) => item.kind)).toEqual(["plan"]);
+
+    const runningTodo = items(prep("t1", "TodoWrite"));
+    expect(runningTodo.map((item) => item.kind)).toEqual(["work"]);
+
+    const finishedTodo = items(
+      prep("t1", "TodoWrite"),
+      done("t1"),
+      { type: "todosUpdated", items: [{ content: "Step", status: "inProgress" }] },
+    );
+    expect(finishedTodo.map((item) => item.kind)).toEqual(["todos"]);
+  });
+
+  it("hides AskUser from work once the Question block opens, while keeping failures visible", () => {
+    const preparingAsk = items(prep("a1", "AskUser"));
+    expect(preparingAsk.map((item) => item.kind)).toEqual(["work"]);
+
+    const openQuestion = items(
+      prep("a1", "AskUser"),
+      {
+        type: "questionAsked",
+        request: {
+          id: "q1",
+          callId: "a1",
+          question: "Which mode?",
+          options: [
+            { label: "Fast", description: null, recommended: true },
+            { label: "Safe", description: null, recommended: false },
+          ],
+          allowOther: false,
+          multiSelect: false,
+        },
+      },
+    );
+    expect(openQuestion.map((item) => item.kind)).toEqual(["question"]);
+
+    const failedPlan = items(
+      prep("e2", "ExitPlanMode"),
+      { type: "toolCallFailed", callId: "e2", message: "missing plan parameter" },
+    );
+    expect(failedPlan.map((item) => item.kind)).toEqual(["work"]);
+  });
+});

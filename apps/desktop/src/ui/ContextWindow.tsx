@@ -8,7 +8,7 @@
 
 import type { UsageSnapshot } from "../core/client";
 import { t, type Key } from "../i18n";
-import { partsOf, shareOf, type PartKind } from "./contextParts";
+import { partsOf, shareOf, spendRowsOf, type PartKind, type SpendRowKind } from "./contextParts";
 import { money, percent, tokens } from "./format";
 
 const LABEL: Record<PartKind, Key> = {
@@ -20,9 +20,18 @@ const LABEL: Record<PartKind, Key> = {
   instructions: "ctx.instructions",
   memory: "ctx.memory",
   skills: "ctx.skills",
+  subagents: "ctx.subagents",
+  decision: "ctx.decision",
   used: "ctx.used",
   reserved: "ctx.reserved",
   free: "ctx.free",
+};
+
+const SPEND_LABEL: Record<SpendRowKind, Key> = {
+  main: "ctx.spend_main",
+  subagents: "ctx.subagents",
+  decision: "ctx.decision",
+  other: "ctx.spend_other",
 };
 
 export function ContextWindow({
@@ -37,6 +46,7 @@ export function ContextWindow({
   onCompact?: () => void;
 }) {
   const parts = partsOf(usage);
+  const spendRows = spendRowsOf(usage);
   const max = usage.contextMax;
   const of = (n: number) => (max > 0 ? n / max : 0);
   const usedParts = parts.filter((part) => part.kind !== "reserved" && part.kind !== "free");
@@ -87,28 +97,50 @@ export function ContextWindow({
         ))}
       </ul>
 
+      {spendRows.length > 0 && (
+        <div className="ctx-spend">
+          <div className="ctx-spend-head">{t("ctx.spend_title")}</div>
+          <ul className="ctx-list">
+            {spendRows.map((row) => (
+              <li key={row.kind} className="ctx-row">
+                <span className="ctx-swatch" data-part={row.kind} />
+                <span className="ctx-label">{t(SPEND_LABEL[row.kind])}</span>
+                <span className="ctx-num">{tokens(row.tokens)}</span>
+                <span className="ctx-num ctx-share">
+                  {row.costUsd > 0 ? `$${money(row.costUsd)}` : "—"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="ctx-foot">
-        <span>{t("ctx.estimate")}</span>
-        <span className="ctx-foot-actions">
+        <div className="ctx-foot-meta">
+          <span>{t("ctx.estimate")}</span>
           {usage.costUsd > 0 && (
             <span className="ctx-cost">{t("ctx.cost", { cost: money(usage.costUsd) })}</span>
           )}
-          {onToggleAutoCompact && (
-            <button
-              type="button"
-              className="btn btn-row"
-              aria-pressed={autoCompact}
-              onClick={() => onToggleAutoCompact(!autoCompact)}
-            >
-              {t(autoCompact ? "ctx.auto_compact_on" : "ctx.auto_compact_off")}
-            </button>
-          )}
-          {onCompact && (
-            <button type="button" className="btn btn-row" onClick={onCompact}>
-              {t("notice.compact")}
-            </button>
-          )}
-        </span>
+        </div>
+        {(onToggleAutoCompact || onCompact) && (
+          <div className="ctx-foot-actions">
+            {onToggleAutoCompact && (
+              <button
+                type="button"
+                className="btn btn-row"
+                aria-pressed={autoCompact}
+                onClick={() => onToggleAutoCompact(!autoCompact)}
+              >
+                {t(autoCompact ? "ctx.auto_compact_on" : "ctx.auto_compact_off")}
+              </button>
+            )}
+            {onCompact && (
+              <button type="button" className="btn btn-row" onClick={onCompact}>
+                {t("notice.compact")}
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

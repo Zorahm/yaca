@@ -16,7 +16,7 @@
  * dragged.
  */
 
-import { FileText, X } from "@phosphor-icons/react";
+import { Article, FileText, ListChecks, Robot, X } from "@phosphor-icons/react";
 import {
   createContext,
   useCallback,
@@ -34,7 +34,7 @@ import type { Bounds } from "../resize";
 import { Splitter } from "../Splitter";
 import { useBrowserCover } from "../browser/cover";
 
-export type PanelKind = "checkpoints" | "processes" | "mcp" | "lsp" | "agents" | "file";
+export type PanelKind = "checkpoints" | "processes" | "mcp" | "lsp" | "agents" | "subagent" | "file";
 
 export type PanelFrame = {
   current: PanelKind;
@@ -43,9 +43,22 @@ export type PanelFrame = {
    * one: a tab with nothing behind it would be a button that does nothing.
    */
   filePath: string | null;
+  /** Distinguishes workspace files, sent artifacts, and proposed plans on the tab. */
+  fileKind?: "file" | "artifact" | "plan";
+  /** Closes the open file / artifact / plan tab without forcing the whole panel shut if another tab was active. */
+  onCloseFile?: () => void;
+  /** Title of the subagent side chat tab when one is open. */
+  subagentTitle?: string | null;
+  /** Whether the subagent in the open side chat tab is currently working. */
+  subagentRunning?: boolean;
+  /** Closes the subagent side chat tab without forcing the whole panel shut. */
+  onCloseSubagent?: () => void;
   /** The conversation has sent subagents: only then is there an `agents` tab. */
   hasAgents: boolean;
   agentsStatus?: { running: number; failed: number };
+  runningProcesses?: number;
+  mcpError?: boolean;
+  lspError?: boolean;
   onSwitch: (kind: PanelKind) => void;
   onClose: () => void;
   width: number;
@@ -60,7 +73,7 @@ export type PanelFrame = {
 
 export const PanelFrameContext = createContext<PanelFrame | null>(null);
 
-const TABS: { kind: Exclude<PanelKind, "file">; label: Key }[] = [
+const TABS: { kind: Exclude<PanelKind, "file" | "subagent">; label: Key }[] = [
   { kind: "checkpoints", label: "top.checkpoints" },
   { kind: "processes", label: "top.processes" },
   { kind: "mcp", label: "panel.tab_mcp" },
@@ -102,7 +115,7 @@ export function Panel({
     const observer = new ResizeObserver(updateFade);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [frame?.current, frame?.filePath, frame?.hasAgents, frame?.width, updateFade]);
+  }, [frame?.current, frame?.filePath, frame?.subagentTitle, frame?.hasAgents, frame?.width, updateFade]);
   // A file opened wide covers the browser's column too.
   useBrowserCover(full);
   // A panel is only ever drawn by the window, which provides the frame.
@@ -112,28 +125,39 @@ export function Panel({
   const name =
     frame.current === "file"
       ? (fileName ?? "")
-      : t(TABS.find((tab) => tab.kind === frame.current)?.label ?? "top.processes");
+      : frame.current === "subagent"
+        ? (frame.subagentTitle ?? t("panel.tab_agents"))
+        : t(TABS.find((tab) => tab.kind === frame.current)?.label ?? "top.processes");
 
-  const tab = (kind: PanelKind, label: ReactNode, title?: string) => (
+  const tab = (kind: Exclude<PanelKind, "file" | "subagent">, label: string) => (
     <button
       key={kind}
+      type="button"
       role="tab"
       aria-selected={kind === frame.current}
-      className={
-        (kind === frame.current ? "panel-tab panel-tab-on" : "panel-tab") +
-        (kind === "file" ? " panel-tab-file" : "")
-      }
-      title={title}
+      className={kind === frame.current ? "panel-tab panel-tab-on" : "panel-tab"}
       aria-label={kind === "agents" ? [label, frame.agentsStatus?.running ? tp("agents.running", frame.agentsStatus.running) : "", frame.agentsStatus?.failed ? tp("agents.failed", frame.agentsStatus.failed) : ""].filter(Boolean).join(" · ") : undefined}
       onClick={() => kind !== frame.current && frame.onSwitch(kind)}
     >
-      {label}
+      <span className="panel-tab-label">{label}</span>
+      {kind === "processes" && (frame.runningProcesses ?? 0) > 0 && (
+        <span className="panel-tab-count" aria-hidden="true">{frame.runningProcesses}</span>
+      )}
+      {kind === "mcp" && frame.mcpError && <span className="panel-agent-error" aria-hidden="true" />}
+      {kind === "lsp" && frame.lspError && <span className="panel-agent-error" aria-hidden="true" />}
       {kind === "agents" && frame.agentsStatus && <>
         {frame.agentsStatus.running > 0 && <span className="spinner panel-agent-spinner" aria-hidden="true" />}
         {frame.agentsStatus.failed > 0 && <span className="panel-agent-error" aria-hidden="true" />}
       </>}
     </button>
   );
+
+  const FileTabIcon =
+    frame.fileKind === "artifact"
+      ? Article
+      : frame.fileKind === "plan"
+        ? ListChecks
+        : FileText;
 
   return (
     <aside
@@ -169,14 +193,14 @@ export function Panel({
       )}
       <div className="panel">
         <header
-          className={frame.reserveWindowControls ? "panel-head win-pad" : "panel-head"}
-          data-tauri-drag-region
+          className={frame.reserveWindowControls && full ? "panel-head win-pad" : "panel-head"}
+          data-tauri-drag-region={full || undefined}
         >
           <div
             className="panel-tabs"
             role="tablist"
             ref={tabs}
-            data-tauri-drag-region
+            data-tauri-drag-region={full || undefined}
             data-fade-left={fade.left || undefined}
             data-fade-right={fade.right || undefined}
             onScroll={updateFade}
@@ -186,19 +210,98 @@ export function Panel({
               // chat was switched to, and the panel says so itself.
               ({ kind }) => kind !== "agents" || frame.hasAgents || frame.current === "agents",
             ).map(({ kind, label }) => tab(kind, t(label)))}
-            {fileName !== null &&
-              frame.filePath !== null &&
-              tab(
-                "file",
-                <>
-                  <FileText size={14} />
+            {frame.subagentTitle && (
+              <div
+                key="subagent"
+                className={
+                  frame.current === "subagent"
+                    ? "panel-tab-wrap panel-tab-file panel-tab-on"
+                    : "panel-tab-wrap panel-tab-file"
+                }
+                onAuxClick={(event) => {
+                  if (event.button === 1 && frame.onCloseSubagent) {
+                    event.preventDefault();
+                    frame.onCloseSubagent();
+                  }
+                }}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={frame.current === "subagent"}
+                  className="panel-tab-file-btn"
+                  title={frame.subagentTitle}
+                  onClick={() => frame.current !== "subagent" && frame.onSwitch("subagent")}
+                >
+                  {frame.subagentRunning ? (
+                    <span className="spinner panel-agent-spinner" aria-hidden="true" />
+                  ) : (
+                    <Robot size={14} aria-hidden="true" />
+                  )}
+                  <span className="panel-tab-name">{frame.subagentTitle}</span>
+                </button>
+                {frame.onCloseSubagent && (
+                  <button
+                    type="button"
+                    className="panel-tab-close"
+                    aria-label={t("panel.close_tab")}
+                    title={t("panel.close_tab")}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      frame.onCloseSubagent?.();
+                    }}
+                  >
+                    <X size={11} weight="bold" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            )}
+            {fileName !== null && frame.filePath !== null && (
+              <div
+                key="file"
+                className={
+                  frame.current === "file"
+                    ? "panel-tab-wrap panel-tab-file panel-tab-on"
+                    : "panel-tab-wrap panel-tab-file"
+                }
+                onAuxClick={(event) => {
+                  if (event.button === 1 && frame.onCloseFile) {
+                    event.preventDefault();
+                    frame.onCloseFile();
+                  }
+                }}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={frame.current === "file"}
+                  className="panel-tab-file-btn"
+                  title={frame.filePath}
+                  onClick={() => frame.current !== "file" && frame.onSwitch("file")}
+                >
+                  <FileTabIcon size={14} aria-hidden="true" />
                   <span className="panel-tab-name">{fileName}</span>
-                </>,
-                frame.filePath,
-              )}
+                </button>
+                {frame.onCloseFile && (
+                  <button
+                    type="button"
+                    className="panel-tab-close"
+                    aria-label={t("panel.close_tab")}
+                    title={t("panel.close_tab")}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      frame.onCloseFile?.();
+                    }}
+                  >
+                    <X size={11} weight="bold" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            )}
           </div>
           <button
-            className="top-icon"
+            type="button"
+            className="top-icon panel-head-close"
             aria-label={t("common.close")}
             title={t("common.close")}
             onClick={frame.onClose}

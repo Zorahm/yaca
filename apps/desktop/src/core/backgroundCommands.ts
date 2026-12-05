@@ -24,3 +24,17 @@ export function processTitles(feed: Feed): Map<number, string> {
   }
   return titles;
 }
+
+/** Background process ids whose launch command was approved by the typed Decision reviewer. */
+export function processDecisionReviewed(feed: Feed): Set<number> {
+  const reviewed = new Set<number>();
+  for (const block of feed.blocks) {
+    if (block.kind !== "actions") continue;
+    for (const row of flatRows(block.rows)) {
+      if (!row.decisionReviewed) continue;
+      const id = backgroundProcessId(row);
+      if (id !== null) reviewed.add(id);
+    }
+  }
+  return reviewed;
+}

@@ -8,6 +8,7 @@
  */
 
 import type { ContextBreakdown } from "../core/bindings/ContextBreakdown";
+import type { SpendPart } from "../core/bindings/SpendPart";
 import type { UsageSnapshot } from "../core/client";
 
 /** A part of what is occupied. `used` stands in when the core sent no split. */
@@ -16,6 +17,10 @@ export type Occupied = Exclude<keyof ContextBreakdown, "reserved"> | "used";
 export type PartKind = Occupied | "reserved" | "free";
 
 export type Part = { kind: PartKind; tokens: number };
+
+export type SpendRowKind = "main" | "subagents" | "decision" | "other";
+
+export type SpendRow = { kind: SpendRowKind; tokens: number; costUsd: number };
 
 const OCCUPIED: Exclude<Occupied, "used">[] = [
   "messages",
@@ -26,6 +31,8 @@ const OCCUPIED: Exclude<Occupied, "used">[] = [
   "instructions",
   "memory",
   "skills",
+  "subagents",
+  "decision",
 ];
 
 /**
@@ -68,4 +75,29 @@ export const FULL_RATIO = 0.8;
 export function shareOf(usage: UsageSnapshot | null): number {
   if (usage === null || usage.contextMax <= 0) return 0;
   return Math.min(1, usage.contextUsed / usage.contextMax);
+}
+
+function spendTokens(part: SpendPart | undefined): number {
+  if (!part) return 0;
+  const { input, output, cacheWrite, cacheRead } = part.tokens;
+  return input + output + cacheWrite + cacheRead;
+}
+
+/**
+ * Per-source session spend rows (main model, subagents, Decision model, other).
+ * Returns an empty list until at least one auxiliary source (subagents, Decision
+ * model, or other) has recorded tokens or cost, so single-model sessions stay quiet.
+ */
+export function spendRowsOf(usage: UsageSnapshot): SpendRow[] {
+  const spend = usage.spend;
+  if (!spend) return [];
+  const rows: SpendRow[] = (["main", "subagents", "decision", "other"] as const)
+    .map((kind) => ({
+      kind,
+      tokens: spendTokens(spend[kind]),
+      costUsd: spend[kind]?.costUsd ?? 0,
+    }))
+    .filter((row) => row.tokens > 0 || row.costUsd > 0);
+  const hasAux = rows.some((row) => row.kind !== "main");
+  return hasAux ? rows : [];
 }

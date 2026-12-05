@@ -62,7 +62,7 @@ export function HeadersEditor({
             title={t("prov.form_remove_header")}
             onClick={() => onRemove(index)}
           >
-            <X size={14} />
+            <X size={14} aria-hidden="true" />
           </button>
         </div>
       ))}

@@ -31,7 +31,7 @@ import { YacaLockup } from "../Logo";
 import { SIDE, type Bounds } from "../resize";
 import { Segments } from "../settings/Row";
 import { Splitter } from "../Splitter";
-import { ProjectGroup } from "./ProjectGroup";
+import { NoProjectGroup, ProjectGroup } from "./ProjectGroup";
 import { SessionList } from "./SessionList";
 import { PROFILE_KEY } from "../ProfileMenu";
 import { useSwipeShut } from "./useSwipeShut";
@@ -50,6 +50,7 @@ export function Sidebar({
   profile,
   onProfile,
   chatRoot,
+  scratchRoot,
   chats,
   activeId,
   current,
@@ -79,6 +80,7 @@ export function Sidebar({
   profile: Profile;
   onProfile: (profile: Profile) => void;
   chatRoot: string | null;
+  scratchRoot: string | null;
   /** Every chat open in the window, in any project. */
   chats: Chat[];
   activeId: SessionId | null;
@@ -230,6 +232,20 @@ export function Sidebar({
           <span>{t("side.projects")}</span>
           <button type="button" className="side-project-act" disabled={!hasFileDialogs} onClick={onAddProject} aria-label={t("project.create")} title={t("project.create")}><Plus size={14} /></button>
         </div>
+        {scratchRoot !== null && (
+          <NoProjectGroup
+            project={scratchRoot}
+            chats={chats.filter((chat) => chat.project === scratchRoot)}
+            activeId={activeId}
+            query={query}
+            reload={reload}
+            expanded={expanded.has(scratchRoot) || query !== ""}
+            onToggle={() => toggle(scratchRoot)}
+            onNewChat={() => onNewChat(scratchRoot)}
+            onOpen={(id) => onOpenSession(scratchRoot, id)}
+            onClose={onCloseChat}
+          />
+        )}
         {projects.length === 0 ? (
           <div className="side-empty">{t("side.no_projects")}</div>
         ) : (

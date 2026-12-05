@@ -39,6 +39,14 @@ mcpTools: number,
  */
 mcpNotes: number, 
 /**
+ * Named subagent catalog, `Task` tool schema, and `Task` calls/reports in history.
+ */
+subagents: number, 
+/**
+ * `Decision` tool schema and `Decision` calls/answers in history.
+ */
+decision: number, 
+/**
  * The conversation: messages, calls and their results.
  */
 messages: number, 

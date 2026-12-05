@@ -31,4 +31,6 @@ export const routing = {
   "routing.wizard_pick": "모델 선택",
   "routing.decision_hint":
     "결정 모델은 위의 “Decision” 공급자에서 고르는 것이 좋습니다. 로컬 또는 클라우드 주소를 지정하고 모델을 조회하세요.",
+  "routing.wizard_overwrite": "내용을 바꾸시겠습니까?",
+  "routing.decision_only_hint": "결정 모델만 연결되어 있습니다. 기본 및 고성능 모델용 채팅 공급자를 추가하세요.",
 } satisfies Record<keyof typeof source, string>;

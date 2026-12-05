@@ -42,7 +42,7 @@ export const shell = {
   "home.pick_title": "Projet",
   "home.not_chosen": "non choisi",
   "home.lead":
-    "Choisissez un projet ou créez-en un avec des dossiers liés. Le mode, le modèle et l’effort peuvent être modifiés avant le premier message.",
+    "Choisissez un projet, créez-en un ou commencez sans projet. Le mode, le modèle et l’effort peuvent être modifiés avant le premier message.",
    "home.lead_chat":
      "Écrivez ce qu'il vous faut, et l'agent lance la conversation. Le mode, le modèle et l'effort peuvent être changés avant le premier message.",
   "home.no_provider": "Aucun fournisseur.",

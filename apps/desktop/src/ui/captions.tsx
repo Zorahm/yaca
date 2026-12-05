@@ -35,6 +35,66 @@ const FILE_TOOLS: Record<string, Key> = {
 };
 
 /**
+ * Human-readable status captions for system tools and for regular tools while
+ * their arguments (`description`/`target`) are still streaming.
+ */
+const TOOL_STATUS_KEYS: Record<string, { running: Key; done: Key }> = {
+  ExitPlanMode: { running: "tool.exit_plan_running", done: "tool.exit_plan_done" },
+  TodoWrite: { running: "tool.todo_running", done: "tool.todo_done" },
+  AskUser: { running: "tool.ask_running", done: "tool.ask_done" },
+  Decision: { running: "tool.decision_running", done: "tool.decision_done" },
+  Skill: { running: "tool.skill_running", done: "tool.skill_done" },
+  Memory: { running: "tool.memory_running", done: "tool.memory_done" },
+  Task: { running: "tool.task_running", done: "tool.task_done" },
+  SetTitle: { running: "tool.set_title_running", done: "tool.set_title_done" },
+  SendText: { running: "tool.send_text_running", done: "tool.send_text_done" },
+  Bash: { running: "tool.bash_running", done: "tool.bash_done" },
+  BashOutput: { running: "tool.bash_output_running", done: "tool.bash_output_done" },
+  BashWait: { running: "tool.bash_wait_running", done: "tool.bash_wait_done" },
+  BashKill: { running: "tool.bash_kill_running", done: "tool.bash_kill_done" },
+  BashRestart: { running: "tool.bash_restart_running", done: "tool.bash_restart_done" },
+  Glob: { running: "tool.glob_running", done: "tool.glob_done" },
+  Grep: { running: "tool.grep_running", done: "tool.grep_done" },
+  Lsp: { running: "tool.lsp_running", done: "tool.lsp_done" },
+  WebFetch: { running: "tool.web_fetch_running", done: "tool.web_fetch_done" },
+  WebSearch: { running: "tool.web_search_running", done: "tool.web_search_done" },
+  SearchMessage: { running: "tool.search_message_running", done: "tool.search_message_done" },
+  ExtractMessage: { running: "tool.extract_message_running", done: "tool.extract_message_done" },
+  ExtractImages: { running: "tool.extract_images_running", done: "tool.extract_images_done" },
+  ReadImage: { running: "tool.read_image_running", done: "tool.read_image_done" },
+  Rename: { running: "tool.rename_running", done: "tool.rename_done" },
+  Read: { running: "tool.read_running", done: "tool.read_done" },
+  Write: { running: "tool.write_running", done: "tool.write_done" },
+  Edit: { running: "tool.edit_running", done: "tool.edit_done" },
+  NotebookEdit: { running: "tool.edit_running", done: "tool.edit_done" },
+  Delete: { running: "tool.delete_running", done: "tool.delete_done" },
+  DeleteDir: { running: "tool.delete_dir_running", done: "tool.delete_dir_done" },
+  Move: { running: "tool.move_running", done: "tool.move_done" },
+  Send: { running: "tool.send_running", done: "tool.send_done" },
+  ComputerObserve: { running: "tool.computer_observe_running", done: "tool.computer_observe_done" },
+  ComputerAct: { running: "tool.computer_act_running", done: "tool.computer_act_done" },
+  ComputerWindow: { running: "tool.computer_window_running", done: "tool.computer_window_done" },
+};
+
+/** System tools whose live status always uses the friendly dictionary caption rather than raw target/tool. */
+const SYSTEM_CAPTION_TOOLS = new Set(["ExitPlanMode", "TodoWrite", "AskUser", "SetTitle", "SendText"]);
+
+/** System tools that transition into dedicated feed cards and should not inflate "called N tools". */
+const FEED_BACKED_TOOLS = new Set(["ExitPlanMode", "TodoWrite", "AskUser"]);
+
+/** Returns the live status label for the latest active system tool in `rows`, if any. */
+export function liveSystemStatus(rows: ActionRow[]): string | null {
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const row = rows[i];
+    if (row.state === "running" && FEED_BACKED_TOOLS.has(row.tool)) {
+      const entry = TOOL_STATUS_KEYS[row.tool];
+      if (entry) return t(entry.running);
+    }
+  }
+  return null;
+}
+
+/**
  * A directory has no `FileFact`: its row is one action over many files, and
  * a fact names one. The caption comes from the tool and the path, the count
  * from how many files went (§5.5).
@@ -118,10 +178,17 @@ function present(row: ActionRow, onOpenFile?: (path: string) => void, displayNam
   const name = displayName ?? fileName(row);
   if (form && name) return withName(form, name, onOpenFile, filePath(row) ?? undefined);
 
+  const toolStatus = TOOL_STATUS_KEYS[row.tool];
+  if (SYSTEM_CAPTION_TOOLS.has(row.tool) && toolStatus) {
+    return <span className="row-verb">{t(toolStatus.running)}</span>;
+  }
+
   // The model writes its caption in the past tense (§5.4.1). Rewriting its
   // words into the present tense would invent text for it, so show as-is.
   if (row.description) return row.description;
-  return <span className="mono-target">{row.target ?? row.tool}</span>;
+  if (row.target) return <span className="mono-target">{row.target}</span>;
+  if (toolStatus) return <span className="row-verb">{t(toolStatus.running)}</span>;
+  return <span className="mono-target">{row.tool}</span>;
 }
 
 function past(row: ActionRow, onOpenFile?: (path: string) => void, displayName?: string): ReactNode {
@@ -150,8 +217,14 @@ function past(row: ActionRow, onOpenFile?: (path: string) => void, displayName?:
     return withName("act.read", displayName ?? baseName(row.target), onOpenFile, row.target);
   }
 
+  const toolStatus = TOOL_STATUS_KEYS[row.tool];
+  if (SYSTEM_CAPTION_TOOLS.has(row.tool) && toolStatus) {
+    return <span className="row-verb">{t(toolStatus.done)}</span>;
+  }
   if (row.description) return row.description;
-  return <span className="mono-target">{row.target ?? row.tool}</span>;
+  if (row.target) return <span className="mono-target">{row.target}</span>;
+  if (toolStatus) return <span className="row-verb">{t(toolStatus.done)}</span>;
+  return <span className="mono-target">{row.tool}</span>;
 }
 
 /**
@@ -312,6 +385,8 @@ export function summary(rows: ActionRow[]): Summary {
 
   for (const row of flatRows(rows)) {
     const bad = actionFailed(row);
+    // System tools that render their own UI block don't count under generic tool calls unless they failed.
+    if (!bad && FEED_BACKED_TOOLS.has(row.tool)) continue;
     // A rename that changed files is counted by its files, the rows under it.
     if (!bad && fileChildren(row).length > 0) continue;
     if (bad) failed += 1;

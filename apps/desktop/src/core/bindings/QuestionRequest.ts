@@ -19,4 +19,8 @@ allowOther: boolean,
 /**
  * Several options may be picked at once.
  */
-multiSelect: boolean, };
+multiSelect: boolean, 
+/**
+ * Optional domain-specific placeholder for the custom answer field.
+ */
+otherPlaceholder?: string, };

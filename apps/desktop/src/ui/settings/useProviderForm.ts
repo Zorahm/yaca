@@ -1,28 +1,5 @@
 /**
- * Draft state and command calls behind `ProviderForm`.
- *
- * The form is presentation; everything mutable lives here. The key handling
- * follows §0 literally: the key field is write-only, the value goes to the
- * keychain under the provider's id and is never kept in the draft, in an
- * error message or anywhere else.
- *
- * Whether the key section exists at all is computed locally from the draft
- * (`needsKey`, the same rule the core applies to the saved spec): a provider
- * whose headers never mention `{key}` gets neither a required key field nor
- * a warning about a missing key (§10).
- *
- * Models are asked for, not typed. The shell asks on its own the moment a key
- * is stored (`set_api_key`) and when a provider is saved without a list
- * (`save_provider`). This hook asks too, with the draft, whenever an edit
- * changes how the provider is reached — address, protocol, headers — once the
- * typing settles, and after a key is stored or forgotten under a draft the
- * shell has not seen. The list on screen stays until the new answer arrives,
- * and only the newest question's answer is taken: an older one that lands
- * late describes an address that is no longer in the form.
- *
- * A new provider has no id until it is saved (`newProviderId`), so it has
- * nothing to keep a key under and nothing to be asked as. Its key travels
- * with the save, and the shell asks it then.
+ * Draft state and command calls behind `ProviderForm` and `ModelCatalog`.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -46,14 +23,8 @@ import {
   type ProviderDraft,
 } from "./provider";
 
-/** How long the draft must stay still before an edit of it is asked about. */
 const SETTLE_MS = 700;
 
-/**
- * Everything in the draft that decides where a lookup goes and what it says.
- * Two drafts with the same reach get the same answer, so an edit that keeps it
- * (the display name) asks nobody.
- */
 function reachOf(draft: ProviderDraft): string {
   return JSON.stringify([
     draft.protocol,
@@ -62,7 +33,6 @@ function reachOf(draft: ProviderDraft): string {
   ]);
 }
 
-/** The provider's models in what the shell answered, or `null` if it is not there. */
 function modelsIn(asked: Asked, id: string): Array<ModelInfo> | null {
   return asked.providers.list.find((p) => p.id === id)?.models ?? null;
 }
@@ -74,49 +44,74 @@ export function useProviderForm({
   onSave,
   onSaved,
   checkedAt,
+  autoAsk = true,
 }: {
   draft: ProviderDraft;
-  /** A new provider is not in the registry, so the shell cannot be asked about its key yet. */
   isNew: boolean;
-  /** The ids already in the list: a new provider's own must not land on one. */
   taken: ReadonlyArray<string>;
-  /** Returns whether the spec was saved; the form closes only on success. */
   onSave: (spec: ProviderSpec) => Promise<boolean>;
   onSaved: () => void;
   checkedAt?: number;
+  /** Disable background `discoverModels` polling inside the edit form so it
+      never autosaves or mutates models until the user submits. */
+  autoAsk?: boolean;
 }) {
   const [draft, setDraft] = useState<ProviderDraft>(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [modelsSaveState, setModelsSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const pendingModels = useRef<ModelInfo[] | null>(null);
+  const rollbackModels = useRef<ModelInfo[] | null>(null);
   const savingModels = useRef<Promise<void> | null>(null);
+  const mounted = useRef(true);
 
-  // Serialize writes and coalesce edits arriving while the previous write is
-  // in flight. The queue continues when the form closes, so navigating away
-  // immediately after typing cannot discard the last edit.
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const latest = useRef(draft);
+  latest.current = draft;
+
   function flushModels(): Promise<void> {
     if (savingModels.current) return savingModels.current;
     const run = async () => {
       while (pendingModels.current !== null) {
         const models = pendingModels.current;
         pendingModels.current = null;
-        setModelsSaveState("saving");
+        if (mounted.current) setModelsSaveState("saving");
         const spec = draftToSpec({ ...initial, models }, taken);
         if (spec === null || !(await onSave(spec))) {
-          setModelsSaveState("error");
+          pendingModels.current = null;
+          if (mounted.current) {
+            if (rollbackModels.current !== null) {
+              const prev = rollbackModels.current;
+              setDraft((now) => ({ ...now, models: prev }));
+            }
+            setModelsSaveState("error");
+          }
+          rollbackModels.current = null;
           return;
         }
+        rollbackModels.current = models;
       }
-      setModelsSaveState("saved");
+      rollbackModels.current = null;
+      if (mounted.current) setModelsSaveState("saved");
     };
-    savingModels.current = run().finally(() => { savingModels.current = null; });
+    savingModels.current = run().finally(() => {
+      savingModels.current = null;
+    });
     return savingModels.current;
   }
 
   function changeModels(models: ModelInfo[]) {
+    if (rollbackModels.current === null) {
+      rollbackModels.current = latest.current.models;
+    }
     setDraft((now) => ({ ...now, models }));
-    if (isNew || reachOf(draft) !== openedWith.current) {
+    if (isNew || reachOf(latest.current) !== openedWith.current) {
       setModelsSaveState("idle");
       return;
     }
@@ -130,26 +125,12 @@ export function useProviderForm({
 
   const [modelsBusy, setModelsBusy] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
-  // Whether the last question asked from this form was answered: the "ok"
-  // beside "asking" and the error.
   const [modelsAnswered, setModelsAnswered] = useState(checkedAt !== undefined);
   const [modelsCheckedAt, setModelsCheckedAt] = useState(checkedAt);
-  // The number of the newest question; an answer to any other is dropped.
   const asked = useRef(0);
-  // The reach the shell's saved provider has, which its own lookups go to,
-  // and the reach the list on screen was last asked for.
   const openedWith = useRef(reachOf(initial));
   const askedFor = useRef(openedWith.current);
 
-  /**
-   * Ask the provider for its list.
-   *
-   * Asked against the draft rather than the saved spec: the address is the
-   * thing people edit, and a lookup after an edit has to go to the new one. An
-   * empty answer stays empty — "no models" is an answer too, and keeping the
-   * previous list over it would show what the provider no longer serves. A
-   * refusal keeps the list: it says nothing about what the provider serves.
-   */
   const ask = useCallback(async (current: ProviderDraft) => {
     if (!current.id.trim() || !current.baseUrl.trim()) return;
     const question = ++asked.current;
@@ -170,66 +151,64 @@ export function useProviderForm({
         ),
         models: [],
       });
-      if (question !== asked.current) return;
+      if (!mounted.current || question !== asked.current) return;
       changeModelsRef.current(mergeAnswer(latest.current.models, models));
       setModelsAnswered(true);
       setModelsCheckedAt(Date.now());
     } catch (e) {
-      if (question !== asked.current) return;
+      if (!mounted.current || question !== asked.current) return;
       setModelsError(String(e));
     } finally {
-      if (question === asked.current) setModelsBusy(false);
+      if (mounted.current && question === asked.current) setModelsBusy(false);
     }
   }, []);
 
-  const askForModels = useCallback(() => void ask(draft), [ask, draft]);
+  const askForModels = useCallback(() => void ask(latest.current), [ask]);
 
-  // An edit of how the provider is reached is asked about on its own, once
-  // the typing stops. The reach the form opened with was asked already (that
-  // is where its list came from), and a new provider has no id to ask as.
   const reach = reachOf(draft);
-  const latest = useRef(draft);
-  latest.current = draft;
   useEffect(() => {
-    if (isNew || reach === askedFor.current) return;
+    if (!autoAsk || isNew || reach === askedFor.current) return;
     const timer = setTimeout(() => void ask(latest.current), SETTLE_MS);
     return () => clearTimeout(timer);
-  }, [isNew, reach, ask]);
+  }, [autoAsk, isNew, reach, ask]);
 
   // --- key section ---------------------------------------------------------
 
   const [keyValue, setKeyValue] = useState("");
   const [keyBusy, setKeyBusy] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
-  // A new provider is never looked up, so its answer is known from the start:
-  // there is nothing to say yet.
   const [askedSource, setAskedSource] = useState<KeyState>({
     kind: isNew ? "unknown" : "loading",
   });
-
-  const loadSource = useCallback(() => {
-    if (isNew) return;
-    apiKeySource(initial.id).then(
-      (source) => setAskedSource({ kind: source }),
-      // A rejected lookup means there is nothing to say yet; "unknown" is
-      // honest where "no key" would be a guess.
-      () => setAskedSource({ kind: "unknown" }),
-    );
-  }, [isNew, initial.id]);
+  const [sourceSeq, setSourceSeq] = useState(0);
 
   useEffect(() => {
-    loadSource();
-  }, [loadSource]);
+    if (isNew) return;
+    let live = true;
+    apiKeySource(initial.id).then(
+      (source) => {
+        if (live) setAskedSource({ kind: source });
+      },
+      () => {
+        if (live) setAskedSource({ kind: "unknown" });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [isNew, initial.id, sourceSeq]);
 
-  // The saved provider's key source says nothing about the draft being edited:
-  // whether this draft needs a key is computed from its own headers.
+  const reloadSource = useCallback(() => {
+    setSourceSeq((n) => n + 1);
+  }, []);
+
   const keyState: KeyState = needsKey(draft.protocol, draft.headers)
     ? askedSource
     : { kind: "not_needed" };
 
   async function saveKey() {
     const value = keyValue.trim();
-    const id = draft.id.trim();
+    const id = latest.current.id.trim();
     if (!value || !id || keyBusy) return;
     setKeyBusy(true);
     setKeyError(null);
@@ -237,20 +216,14 @@ export function useProviderForm({
     try {
       await savingModels.current;
       const answer = await setApiKey(value, id);
-      // The value has done its job; keeping it in the field would keep a
-      // secret on screen for no reason.
+      if (!mounted.current) return;
       setKeyValue("");
-      loadSource();
-      // The key was the thing missing to ask with (§10), and the shell has
-      // asked already: the saved provider. A draft that reaches elsewhere is
-      // asked again with the new key, since that answer is about an address
-      // no longer in the form.
-      if (reachOf(draft) !== openedWith.current) {
-        void ask(draft);
+      reloadSource();
+      const current = latest.current;
+      if (reachOf(current) !== openedWith.current) {
+        if (autoAsk) void ask(current);
         return;
       }
-      // Its refusal belongs to the models, not to the key: the key is stored
-      // either way. It also outdates whatever the form was still asking.
       asked.current += 1;
       askedFor.current = openedWith.current;
       setModelsBusy(false);
@@ -265,30 +238,27 @@ export function useProviderForm({
         setModelsCheckedAt(Date.now());
       }
     } catch (e) {
-      setKeyError(String(e));
+      if (mounted.current) setKeyError(String(e));
     } finally {
-      setKeyBusy(false);
+      if (mounted.current) setKeyBusy(false);
     }
   }
 
   async function forgetKey() {
-    const id = draft.id.trim();
-    // Offered only where the source is known to be the keychain: an
-    // environment variable cannot be forgotten from here, and a button
-    // that leaves the state untouched would lie about it (§0).
+    const current = latest.current;
+    const id = current.id.trim();
     if (keyState.kind !== "keychain" || keyBusy) return;
     setKeyBusy(true);
     setKeyError(null);
     try {
       await forgetApiKey(id);
-      loadSource();
-      // Without the key the provider may no longer answer, and the form
-      // should say so now rather than at the first message.
-      void ask(draft);
+      if (!mounted.current) return;
+      reloadSource();
+      if (autoAsk) void ask(latest.current);
     } catch (e) {
-      setKeyError(String(e));
+      if (mounted.current) setKeyError(String(e));
     } finally {
-      setKeyBusy(false);
+      if (mounted.current) setKeyBusy(false);
     }
   }
 
@@ -326,33 +296,29 @@ export function useProviderForm({
   // --- submit ----------------------------------------------------------------
 
   async function submit() {
-    let spec = draftToSpec(draft, taken);
+    const current = latest.current;
+    let spec = draftToSpec(current, taken);
     if (spec === null || busy) return;
     setBusy(true);
     setError(null);
     try {
       await savingModels.current;
       if (keyValue.trim()) {
-        // The key goes first: if the keychain refuses, nothing is saved
-        // half-way and the error points at the only thing that failed.
         const answer = await setApiKey(keyValue.trim(), spec.id);
+        if (!mounted.current) return;
         setKeyValue("");
-        // A provider already in the list was asked with the new key just now,
-        // and the draft's list is from before it: saving that over the answer
-        // would undo the lookup. A new provider is not in the list yet —
-        // nobody was asked, and the save below asks. Neither was a draft that
-        // reaches elsewhere: the shell asked the old address, so the save
-        // below asks the new one while retaining manual rows and overrides.
         const models = modelsIn(answer, spec.id);
-        if (reachOf(draft) === openedWith.current && answer.pollError === null && models !== null) {
+        if (reachOf(current) === openedWith.current && answer.pollError === null && models !== null) {
           spec = { ...spec, models: mergeAnswer(spec.models, models) };
         }
       }
-      if (await onSave(spec)) onSaved();
+      if (await onSave(spec)) {
+        if (mounted.current) onSaved();
+      }
     } catch (e) {
-      setError(String(e));
+      if (mounted.current) setError(String(e));
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   }
 
@@ -373,7 +339,6 @@ export function useProviderForm({
     busy,
     error,
     submit,
-    // Key section
     keyValue,
     setKeyValue,
     keyState,

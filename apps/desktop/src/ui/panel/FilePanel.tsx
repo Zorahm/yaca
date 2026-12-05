@@ -310,7 +310,6 @@ export function FilePanel({
         {ready && showingDiff && shown.fact && (
           <FileDiffView
             path={path}
-            fact={shown.fact}
             segments={shown.segments}
             truncated={shown.truncated}
             onRevertHunk={onRevertHunk ? (index) => onRevertHunk(path, index) : undefined}

@@ -887,4 +887,26 @@ describe("concurrent permissions and questions", () => {
     ]);
     expect(resolveSecond.question).toBeNull();
   });
+
+  it("marks only Decision-reviewed tool calls on both foreground and subagent rows", () => {
+    const feed = run(
+      started("c1", "Bash"),
+      started("c2", "Bash"),
+      started("t1", "Task"),
+      started("t1_c1", "Bash", "t1"),
+      { type: "toolCallReviewed", callId: "c1" },
+      { type: "toolCallReviewed", callId: "t1_c1" },
+      finished("c1"),
+      finished("c2"),
+      finished("t1_c1"),
+      finished("t1"),
+    );
+
+    if (feed.blocks[0].kind !== "actions") throw new Error("not actions");
+    const [c1, c2, task] = feed.blocks[0].rows;
+    expect(c1.decisionReviewed).toBe(true);
+    expect(c2.decisionReviewed).toBe(false);
+    expect(task.decisionReviewed).toBe(false);
+    expect(task.children[0].decisionReviewed).toBe(true);
+  });
 });

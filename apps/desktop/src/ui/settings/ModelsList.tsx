@@ -1,9 +1,5 @@
 /**
  * The provider's model list (§10).
- *
- * Shows models from the provider's API, manually added models, and manual overrides.
- * Data states: from API, manually edited, unknown.
- * Effective values: override ?? fetched ?? default.
  */
 
 import {
@@ -11,17 +7,15 @@ import {
   CaretDown,
   CaretRight,
   Info,
-  MagnifyingGlass,
-  Plus,
   Question,
   X,
 } from "@phosphor-icons/react";
-import { useEffect, useMemo, useState } from "react";
-import { ModelRow } from "./ModelRow";
-import { pollAge } from "./providerStatus";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { ModelInfo } from "../../core/client";
 import { t, tp } from "../../i18n";
+import { ModelRow } from "./ModelRow";
+import { FilterPills, SearchInput } from "./Primitives";
 import {
   DEFAULT_CONTEXT_MAX,
   DEFAULT_MAX_OUTPUT,
@@ -32,10 +26,12 @@ import {
   resetModelToProvider,
   type ProviderModelItem,
 } from "./provider";
+import { pollAge } from "./providerStatus";
 
 type FilterType = "all" | "enabled" | "edited" | "no_price";
 
 export function ModelsList({
+  providerId = "",
   models,
   busy,
   answered,
@@ -47,6 +43,7 @@ export function ModelsList({
   canAsk = true,
   checkedAt,
 }: {
+  providerId?: string;
   models: ModelInfo[];
   busy: boolean;
   answered: boolean;
@@ -59,10 +56,15 @@ export function ModelsList({
   checkedAt?: number;
 }) {
   const [now, setNow] = useState(Date.now);
+  const copyTimer = useRef<number | null>(null);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      if (copyTimer.current !== null) clearTimeout(copyTimer.current);
+    };
   }, []);
+
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<FilterType>("all");
   const [collapsedVendors, setCollapsedVendors] = useState<Set<string>>(new Set());
@@ -72,7 +74,6 @@ export function ModelsList({
   const [showHelp, setShowHelp] = useState(false);
   const [hasChanges, setHasChanges] = useState(false);
 
-  // New model form draft
   const [addId, setAddId] = useState("");
   const [addName, setAddName] = useState("");
   const [addContext, setAddContext] = useState("1 000 000");
@@ -88,12 +89,16 @@ export function ModelsList({
     e.stopPropagation();
     void navigator.clipboard.writeText(id);
     setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 1500);
+    if (copyTimer.current !== null) clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => {
+      setCopiedId(null);
+      copyTimer.current = null;
+    }, 1500);
   };
 
   const toggleVendor = (vendor: string) => {
-    setCollapsedVendors((now) => {
-      const next = new Set(now);
+    setCollapsedVendors((current) => {
+      const next = new Set(current);
       if (next.has(vendor)) next.delete(vendor);
       else next.add(vendor);
       return next;
@@ -102,16 +107,20 @@ export function ModelsList({
 
   const updateModel = (updated: ProviderModelItem) => {
     setHasChanges(true);
-    const nextModels = models.map((m) => (m.id === updated.id ? updated : m));
-    onModelsChange(nextModels);
+    onModelsChange(models.map((m) => (m.id === updated.id ? updated : m)));
   };
 
   const resetModel = (id: string) => {
     setHasChanges(true);
     const target = models.find((m) => m.id === id) as ProviderModelItem | undefined;
     if (!target) return;
-    const reset = resetModelToProvider(target);
-    updateModel(reset);
+    updateModel(resetModelToProvider(target));
+  };
+
+  const deleteModel = (id: string) => {
+    setHasChanges(true);
+    if (expandedId === id) setExpandedId(null);
+    onModelsChange(models.filter((m) => m.id !== id));
   };
 
   const submitAddModel = (e: React.FormEvent) => {
@@ -119,11 +128,11 @@ export function ModelsList({
     const id = addId.trim();
     const name = addName.trim() || id;
     if (!id) {
-      setAddError(t("prov.error_name"));
+      setAddError(t("prov.add_model_error_id"));
       return;
     }
     if (models.some((m) => m.id === id)) {
-      setAddError(t("prov.error_header_dup", { name: id }));
+      setAddError(t("prov.add_model_error_dup", { id }));
       return;
     }
 
@@ -142,12 +151,9 @@ export function ModelsList({
     const ctx = context ?? DEFAULT_CONTEXT_MAX;
     const out = output ?? DEFAULT_MAX_OUTPUT;
 
-    // Every number typed here is a hand edit, and is recorded as one: the
-    // provider does not list this model, so there is nothing under it, and a
-    // refresh must not turn the row into the defaults.
     const newModel: ProviderModelItem = {
       id,
-      providerId: "",
+      providerId,
       displayName: name,
       contextMax: ctx,
       maxOutput: out,
@@ -171,10 +177,8 @@ export function ModelsList({
     };
 
     setHasChanges(true);
-    const nextModels = [...models, newModel];
-    onModelsChange(nextModels);
+    onModelsChange([...models, newModel]);
 
-    // Reset add form
     setAddId("");
     setAddName("");
     setAddContext("1 000 000");
@@ -189,65 +193,62 @@ export function ModelsList({
     setExpandedId(id);
   };
 
-  // Filter models
   const filteredModels = useMemo(() => {
     return models.filter((m) => {
       const item = m as ProviderModelItem;
-      // Search query
       if (search.trim()) {
         const q = search.toLowerCase().trim();
-        const matchesName = m.displayName.toLowerCase().includes(q);
-        const matchesId = m.id.toLowerCase().includes(q);
-        if (!matchesName && !matchesId) return false;
+        if (!m.displayName.toLowerCase().includes(q) && !m.id.toLowerCase().includes(q)) {
+          return false;
+        }
       }
-      // Filter tab
       if (filter === "enabled") {
         if (item.enabled === false) return false;
       } else if (filter === "edited") {
-        const isEdited =
+        const edited =
           m.contextSource === "hand" ||
           m.pricingByHand ||
           item.overrides !== undefined ||
           m.byHand;
-        if (!isEdited) return false;
+        if (!edited) return false;
       } else if (filter === "no_price") {
         const status = getModelPriceStatus(m, isLocal);
-        if (status.kind !== "unknown" && !(status.kind === "known" && (status.input === undefined || status.output === undefined))) return false;
+        if (
+          status.kind !== "unknown" &&
+          !(status.kind === "known" && (status.input === undefined || status.output === undefined))
+        ) {
+          return false;
+        }
       }
       return true;
     });
   }, [models, search, filter, isLocal]);
 
-  // Group by vendor if >= 2 vendors exist
   const vendorGroups = useMemo(() => {
     const vendors = new Set<string>();
     for (const m of filteredModels) {
       const v = extractVendor(m.id);
       if (v) vendors.add(v);
     }
-
-    if (vendors.size < 2) {
-      return null;
-    }
+    if (vendors.size < 2) return null;
 
     const groups: Array<{ vendor: string; list: ModelInfo[] }> = [];
     const grouped = new Map<string, ModelInfo[]>();
-
     for (const m of filteredModels) {
       const v = extractVendor(m.id) || "other";
       if (!grouped.has(v)) grouped.set(v, []);
       grouped.get(v)!.push(m);
     }
-
     for (const [vendor, list] of grouped) {
       groups.push({ vendor, list });
     }
     return groups;
   }, [filteredModels]);
 
+  const filtersActive = search.trim() !== "" || filter !== "all";
+
   return (
     <div className="prov-models-container">
-      {/* Top Header Bar */}
       <div className="prov-models-head-bar">
         <div className="prov-models-explanation-row">
           <span>{t("prov.models_explanation")}</span>
@@ -257,8 +258,9 @@ export function ModelsList({
             onClick={() => setShowHelp(!showHelp)}
             title={t("prov.models_help")}
             aria-label={t("prov.models_help")}
+            aria-expanded={showHelp}
           >
-            <Question size={13} />
+            <Question size={13} aria-hidden="true" />
           </button>
         </div>
 
@@ -268,11 +270,12 @@ export function ModelsList({
               <span className="prov-poll-error">{t("prov.poll_error_note")}</span>
               <button
                 type="button"
-                className="btn btn-small btn-row"
+                className="btn btn-small"
                 onClick={onAsk}
                 disabled={busy || !canAsk}
               >
-                <ArrowClockwise size={13} className={busy ? "spin" : ""} /> {t("prov.retry")}
+                <ArrowClockwise size={13} className={busy ? "spin" : ""} aria-hidden="true" />
+                {t("prov.retry")}
               </button>
             </>
           ) : (
@@ -289,11 +292,11 @@ export function ModelsList({
               </span>
               <button
                 type="button"
-                className="btn btn-small btn-row"
+                className="btn btn-small"
                 onClick={onAsk}
                 disabled={busy || !canAsk}
               >
-                <ArrowClockwise size={13} className={busy ? "spin" : ""} />{" "}
+                <ArrowClockwise size={13} className={busy ? "spin" : ""} aria-hidden="true" />
                 {busy ? t("prov.models_asking") : t("prov.models_ask")}
               </button>
             </>
@@ -301,15 +304,14 @@ export function ModelsList({
 
           <button
             type="button"
-            className="btn btn-small btn-row"
+            className="btn btn-small"
             onClick={() => setShowAddForm(!showAddForm)}
           >
-            <Plus size={13} /> {t("prov.add_model_manual")}
+            {t("prov.add_model_manual")}
           </button>
         </div>
       </div>
 
-      {/* Expandable Help */}
       {showHelp && (
         <div className="prov-help-box">
           <p>{t("prov.form_models_hint")}</p>
@@ -318,18 +320,24 @@ export function ModelsList({
         </div>
       )}
 
-      {/* Changes Notification Banner */}
       {hasChanges && (
         <div className="prov-notice-banner">
-          <Info size={14} weight="bold" />
+          <Info size={14} weight="bold" aria-hidden="true" />
           <span>{t("prov.models_notice_reopen")}</span>
-          {saveState !== "idle" && <span className="prov-saved-badge" role="status">
-            {t(saveState === "saved" ? "prov.saved_indicator" : saveState === "saving" ? "prov.saving_indicator" : "prov.save_failed")}
-          </span>}
+          {saveState !== "idle" && (
+            <span className="prov-saved-badge" data-state={saveState} role="status">
+              {t(
+                saveState === "saved"
+                  ? "prov.saved_indicator"
+                  : saveState === "saving"
+                    ? "prov.saving_indicator"
+                    : "prov.save_failed",
+              )}
+            </span>
+          )}
         </div>
       )}
 
-      {/* Manual Model Form Modal/Card */}
       {showAddForm && (
         <form className="prov-add-model-card" onSubmit={submitAddModel}>
           <div className="prov-add-model-head">
@@ -337,9 +345,10 @@ export function ModelsList({
             <button
               type="button"
               className="prov-icon-btn"
+              aria-label={t("common.close")}
               onClick={() => setShowAddForm(false)}
             >
-              <X size={14} />
+              <X size={14} aria-hidden="true" />
             </button>
           </div>
 
@@ -356,7 +365,7 @@ export function ModelsList({
             </label>
 
             <label className="prov-field">
-              <span className="prov-label">{t("prov.form_name")} *</span>
+              <span className="prov-label">{t("prov.form_name")}</span>
               <input
                 className="prov-input"
                 placeholder={t("prov.form_name")}
@@ -433,7 +442,11 @@ export function ModelsList({
             </label>
           </div>
 
-          {addError && <div className="prov-problems">{addError}</div>}
+          {addError && (
+            <div className="prov-problems" role="alert">
+              {addError}
+            </div>
+          )}
 
           <div className="prov-add-model-foot">
             <button
@@ -450,50 +463,28 @@ export function ModelsList({
         </form>
       )}
 
-      {/* Search and Filters Bar */}
       <div className="prov-controls-bar">
-        <div className="prov-search-box">
-          <MagnifyingGlass size={13} />
-          <input
-            className="prov-search-input"
-            type="text"
-            placeholder={t("prov.search_models")}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-          {search && (
-            <button
-              type="button"
-              className="prov-icon-btn"
-              onClick={() => setSearch("")}
-            >
-              <X size={12} />
-            </button>
-          )}
-        </div>
+        <SearchInput
+          value={search}
+          onChange={setSearch}
+          placeholder={t("prov.search_models")}
+          label={t("prov.search_models")}
+          clearLabel={t("set.clear_search")}
+        />
 
-        <div className="prov-filters">
-          {(
-            [
-              ["all", t("prov.filter_all")],
-              ["enabled", t("prov.filter_enabled")],
-              ["edited", t("prov.filter_edited")],
-              ["no_price", t("prov.filter_no_price")],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              type="button"
-              key={key}
-              className={`prov-filter-pill ${filter === key ? "active" : ""}`}
-              onClick={() => setFilter(key)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <FilterPills<FilterType>
+          label={t("prov.table_model")}
+          value={filter}
+          onChange={setFilter}
+          options={[
+            { value: "all", label: t("prov.filter_all") },
+            { value: "enabled", label: t("prov.filter_enabled") },
+            { value: "edited", label: t("prov.filter_edited") },
+            { value: "no_price", label: t("prov.filter_no_price") },
+          ]}
+        />
       </div>
 
-      {/* Models Table */}
       <div className="prov-table">
         <div className="prov-table-head">
           <span />
@@ -506,21 +497,45 @@ export function ModelsList({
 
         {filteredModels.length === 0 ? (
           <div className="prov-table-empty">
-            {models.length === 0 ? t("prov.models_none") : t("prov.models_none")}
+            {models.length === 0 ? (
+              t("prov.models_none")
+            ) : (
+              <div className="ctx-empty-filtered">
+                <span>{t("prov.models_filtered_empty")}</span>
+                {filtersActive && (
+                  <button
+                    type="button"
+                    className="btn btn-small"
+                    onClick={() => {
+                      setSearch("");
+                      setFilter("all");
+                    }}
+                  >
+                    {t("proj.filter_reset")}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         ) : vendorGroups ? (
           vendorGroups.map((group) => {
             const isCollapsed = collapsedVendors.has(group.vendor);
             return (
               <div key={group.vendor} className="prov-vendor-section">
-                <div
+                <button
+                  type="button"
                   className="prov-vendor-header"
+                  aria-expanded={!isCollapsed}
                   onClick={() => toggleVendor(group.vendor)}
                 >
-                  {isCollapsed ? <CaretRight size={12} /> : <CaretDown size={12} />}
+                  {isCollapsed ? (
+                    <CaretRight size={12} aria-hidden="true" />
+                  ) : (
+                    <CaretDown size={12} aria-hidden="true" />
+                  )}
                   <span className="prov-vendor-name">{group.vendor}</span>
                   <span className="prov-vendor-count">({group.list.length})</span>
-                </div>
+                </button>
                 {!isCollapsed &&
                   group.list.map((model) => (
                     <ModelRow
@@ -535,6 +550,7 @@ export function ModelsList({
                       onCopyId={copyId}
                       onUpdate={updateModel}
                       onReset={() => resetModel(model.id)}
+                      onDelete={model.byHand ? () => deleteModel(model.id) : undefined}
                     />
                   ))}
               </div>
@@ -554,6 +570,7 @@ export function ModelsList({
               onCopyId={copyId}
               onUpdate={updateModel}
               onReset={() => resetModel(model.id)}
+              onDelete={model.byHand ? () => deleteModel(model.id) : undefined}
             />
           ))
         )}

@@ -135,17 +135,28 @@
   grid-template-columns: 16px var(--num-col) var(--num-col) 18px 1fr;
 }
 
+.diff-single .diff-line {
+  --num-col: calc(var(--digits, 2) * 1ch + 16px);
+  grid-template-columns: var(--num-col) 18px 1fr;
+}
+
+.diff-single.diff-has-diagnostics .diff-line {
+  grid-template-columns: 16px var(--num-col) 18px 1fr;
+}
+
 :root[data-line-numbers="off"] .diff-gutter,
 :root[data-line-numbers="off"] .diff-gutter-old {
   display: none;
 }
 
-:root[data-line-numbers="off"] .diff-dual .diff-line {
+:root[data-line-numbers="off"] .diff-dual .diff-line,
+:root[data-line-numbers="off"] .diff-single .diff-line {
   grid-template-columns: 20px 1fr;
   padding-left: 6px;
 }
 
-:root[data-line-numbers="off"] .diff-dual.diff-has-diagnostics .diff-line {
+:root[data-line-numbers="off"] .diff-dual.diff-has-diagnostics .diff-line,
+:root[data-line-numbers="off"] .diff-single.diff-has-diagnostics .diff-line {
   grid-template-columns: 16px 20px 1fr;
   padding-left: 4px;
 }
@@ -210,8 +221,9 @@
 }
 
 .diff-soft .hunk-fold {
-  border: 0;
-  background: transparent;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  background: color-mix(in srgb, var(--ink) 2.5%, transparent);
   padding: 0 12px;
   color: var(--faint);
 }

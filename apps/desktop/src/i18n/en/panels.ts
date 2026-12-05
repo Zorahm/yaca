@@ -58,6 +58,13 @@ export const panels = {
   "agents.waiting_background": "Waiting for a background command",
   "agents.prompt_more": "Show all",
   "agents.prompt_less": "Collapse",
+  "agents.lead_message": "Message from lead agent",
+  "agents.subagent_label": "Subagent",
+  "agents.open_chat": "Open chat",
+  "agents.back_to_list": "All agents",
+  "agents.messages.one": "{n} message",
+  "agents.messages.few": "{n} messages",
+  "agents.messages.many": "{n} messages",
 
   "ckpt.empty": "No checkpoints yet",
   "ckpt.order": "Newest first",
@@ -222,4 +229,9 @@ export const panels = {
   "proj.budget_turn_tokens": "Max tokens per turn",
   "proj.budget_session_tokens": "Max tokens per session",
   "proj.budget_unlimited": "Unlimited",
+  "proj.exclude_dup": "Exclusion “{name}” is already listed.",
+  "proj.budget_error_order": "Per-turn limit cannot exceed the session limit.",
+  "proj.memory_error_name": "Enter a valid file name without / or ..",
+  "proj.memory_overwrite": "Note “{name}” already exists — saving will overwrite it.",
+  "panel.close_tab": "Close tab",
 } satisfies Record<keyof typeof source, string>;

@@ -25,22 +25,27 @@ export function CheckpointsPanel({ feed, onPreview, onRestore, onCancel, onOpenF
       {points.length === 0 ? (
         <div className="panel-empty">{t("ckpt.empty")}</div>
       ) : (
-        <div className="ckpt-list">
-          <div className="ckpt-order">{t("ckpt.order")}</div>
-          {points.map((point, index) => (
-            <CheckpointCard
-              key={point.id}
-              point={point}
-              message={messages.get(point.id)}
-              latest={index === 0}
-              files={preview?.id === point.id ? preview.files : null}
-              onPreview={() => onPreview(point.id)}
-              onRestore={() => onRestore(point.id)}
-              onCancel={onCancel}
-              onOpenFile={onOpenFile}
-            />
-          ))}
-        </div>
+        <>
+          <div className="ckpt-bar">
+            <span className="ckpt-order">{t("ckpt.order")}</span>
+            <span className="panel-bar-count">{points.length}</span>
+          </div>
+          <div className="ckpt-list">
+            {points.map((point, index) => (
+              <CheckpointCard
+                key={point.id}
+                point={point}
+                message={messages.get(point.id)}
+                latest={index === 0}
+                files={preview?.id === point.id ? preview.files : null}
+                onPreview={() => onPreview(point.id)}
+                onRestore={() => onRestore(point.id)}
+                onCancel={onCancel}
+                onOpenFile={onOpenFile}
+              />
+            ))}
+          </div>
+        </>
       )}
     </Panel>
   );
@@ -68,7 +73,9 @@ function CheckpointCard({ point, message, latest, files, onPreview, onRestore, o
     <article className={open ? "ckpt ckpt-open" : "ckpt"}>
       <div className="ckpt-info">
         <div className="ckpt-heading">
-          <Icon size={16} aria-hidden="true" />
+          <span className="ckpt-icon" aria-hidden="true">
+            <Icon size={15} />
+          </span>
           <div className="ckpt-title">{command !== null ? t("ckpt.before_command") : capitalize(reasonText(point.reason))}</div>
           {latest && <span className="ckpt-latest">{t("ckpt.latest")}</span>}
         </div>

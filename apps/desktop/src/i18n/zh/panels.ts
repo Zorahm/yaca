@@ -58,6 +58,13 @@ export const panels = {
   "agents.waiting_background": "正在等待后台命令",
   "agents.prompt_more": "显示全部",
   "agents.prompt_less": "收起",
+  "agents.lead_message": "来自主智能体的消息",
+  "agents.subagent_label": "子智能体",
+  "agents.open_chat": "打开对话",
+  "agents.back_to_list": "所有智能体",
+  "agents.messages.one": "{n} 条消息",
+  "agents.messages.few": "{n} 条消息",
+  "agents.messages.many": "{n} 条消息",
 
   "ckpt.empty": "暂无回滚点",
   "ckpt.order": "最新在前",
@@ -222,4 +229,9 @@ export const panels = {
   "proj.budget_turn_tokens": "单轮最大 Token",
   "proj.budget_session_tokens": "会话最大 Token",
   "proj.budget_unlimited": "不限制",
+  "proj.exclude_dup": "排除项“{name}”已在列表中。",
+  "proj.budget_error_order": "单轮上限不能超过会话上限。",
+  "proj.memory_error_name": "请输入不包含 / 或 .. 的有效文件名",
+  "proj.memory_overwrite": "笔记“{name}”已存在 — 保存将会覆盖它。",
+  "panel.close_tab": "关闭标签页",
 } satisfies Record<keyof typeof source, string>;

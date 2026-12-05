@@ -158,4 +158,9 @@ export const providers = {
   "prov.unasked": "ainda não consultado",
   "prov.unasked_note":
     "Um ponto vazio significa que o provedor nunca respondeu com uma lista de modelos. Ele não aparece no seletor de modelo: a sessão não teria como enviar requisições.",
+  "prov.done": "Concluído",
+  "prov.add_model_error_id": "Informe um ID de modelo",
+  "prov.add_model_error_dup": "O modelo {id} já está na lista",
+  "prov.error_url_invalid": "Informe uma URL válida (http:// ou https://)",
+  "prov.models_filtered_empty": "Nenhum modelo corresponde a esses filtros.",
 } satisfies Record<keyof typeof source, string>;

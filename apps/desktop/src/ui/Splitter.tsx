@@ -100,6 +100,7 @@ export function Splitter({
       onPointerMove={move}
       onPointerUp={(event) => finish(event, true)}
       onPointerCancel={(event) => finish(event, false)}
+      onLostPointerCapture={(event) => finish(event, true)}
       onDoubleClick={() => onResize(clamp(initial, bounds))}
       onKeyDown={onKey}
     />

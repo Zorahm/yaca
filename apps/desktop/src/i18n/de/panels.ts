@@ -58,6 +58,13 @@ export const panels = {
   "agents.waiting_background": "Wartet auf einen Hintergrundbefehl",
   "agents.prompt_more": "Ganz anzeigen",
   "agents.prompt_less": "Einklappen",
+  "agents.lead_message": "Nachricht vom Hauptagenten",
+  "agents.subagent_label": "Subagent",
+  "agents.open_chat": "Chat öffnen",
+  "agents.back_to_list": "Alle Agenten",
+  "agents.messages.one": "{n} Nachricht",
+  "agents.messages.few": "{n} Nachrichten",
+  "agents.messages.many": "{n} Nachrichten",
 
   "ckpt.empty": "Noch keine Wiederherstellungspunkte",
   "ckpt.order": "Neueste zuerst",
@@ -222,4 +229,9 @@ export const panels = {
   "proj.budget_turn_tokens": "Max. Tokens pro Zug",
   "proj.budget_session_tokens": "Max. Tokens pro Sitzung",
   "proj.budget_unlimited": "Unbegrenzt",
+  "proj.exclude_dup": "Ausschluss „{name}“ ist bereits aufgeführt.",
+  "proj.budget_error_order": "Das Limit pro Zug darf das Sitzungslimit nicht überschreiten.",
+  "proj.memory_error_name": "Gültigen Dateinamen ohne / oder .. eingeben",
+  "proj.memory_overwrite": "Notiz „{name}“ existiert bereits — Speichern überschreibt sie.",
+  "panel.close_tab": "Tab schließen",
 } satisfies Record<keyof typeof source, string>;

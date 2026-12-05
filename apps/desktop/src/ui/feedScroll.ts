@@ -20,6 +20,11 @@ export type ScrollState = {
 /** How close to the bottom counts as "the human is at the bottom". */
 export const STICK_PX = 80;
 
+/** Whether the content overflows the viewport enough to scroll at all. */
+export function canScroll(state: ScrollState): boolean {
+  return state.scrollSize > state.viewportSize + 1;
+}
+
 /** Gap between the bottom edge of the scrollport and the content end. */
 export function bottomGap(state: ScrollState): number {
   return Math.max(0, state.scrollSize - state.offset - state.viewportSize);

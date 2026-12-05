@@ -1,6 +1,6 @@
 /** Provider state comes back whole; lookup failures belong to the provider row. */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   providers as api,
@@ -16,31 +16,44 @@ export function useProviders() {
   const [error, setError] = useState<string | null>(null);
   const [keySources, setKeySources] = useState<Record<string, KeyState>>({});
   const [pollErrors, setPollErrors] = useState<Record<string, string | undefined>>({});
+  const mounted = useRef(true);
 
-  const reload = useCallback(async () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const reload = useCallback(async (preserveError = false) => {
     try {
-      setData(await api.list());
+      const next = await api.list();
+      if (!mounted.current) return;
+      setData(next);
       setPollErrors({});
-      setKeySources({});
-      setError(null);
+      if (!preserveError) setError(null);
     } catch (e) {
-      setError(String(e));
+      if (mounted.current) setError(String(e));
     }
   }, []);
 
   useEffect(() => {
     if (data === null) return;
     let live = true;
-    void Promise.all(data.list.map(async (spec) => {
-      try {
-        return [spec.id, { kind: await apiKeySource(spec.id) }] as const;
-      } catch {
-        return [spec.id, { kind: "unknown" }] as const;
-      }
-    })).then((sources) => {
+    void Promise.all(
+      data.list.map(async (spec) => {
+        try {
+          return [spec.id, { kind: await apiKeySource(spec.id) }] as const;
+        } catch {
+          return [spec.id, { kind: "unknown" }] as const;
+        }
+      }),
+    ).then((sources) => {
       if (live) setKeySources(Object.fromEntries(sources));
     });
-    return () => { live = false; };
+    return () => {
+      live = false;
+    };
   }, [data]);
 
   useEffect(() => {
@@ -61,23 +74,23 @@ export function useProviders() {
     };
   }, []);
 
-  const run = useCallback(
-    async (action: () => Promise<Providers>): Promise<boolean> => {
-      try {
-        setData(await action());
-        setError(null);
-        return true;
-      } catch (e) {
-        setError(String(e));
-        return false;
-      }
-    },
-    [],
-  );
+  const run = useCallback(async (action: () => Promise<Providers>): Promise<boolean> => {
+    try {
+      const next = await action();
+      if (!mounted.current) return true;
+      setData(next);
+      setError(null);
+      return true;
+    } catch (e) {
+      if (mounted.current) setError(String(e));
+      return false;
+    }
+  }, []);
 
   const save = useCallback(async (spec: ProviderSpec): Promise<boolean> => {
     try {
       const asked = await api.save(spec);
+      if (!mounted.current) return true;
       setData(asked.providers);
       setPollErrors((now) => ({ ...now, [spec.id]: undefined }));
       setError(
@@ -90,19 +103,23 @@ export function useProviders() {
       );
       return true;
     } catch (e) {
-      setError(String(e));
+      if (mounted.current) setError(String(e));
       return false;
     }
   }, []);
+
   const remove = useCallback((id: string) => run(() => api.remove(id)), [run]);
 
   const ask = useCallback(async (spec: ProviderSpec): Promise<void> => {
     try {
       const asked = await api.ask(spec.id);
+      if (!mounted.current) return;
       setData(asked.providers);
       setPollErrors((now) => ({ ...now, [spec.id]: asked.pollError ?? undefined }));
     } catch (e) {
-      setPollErrors((now) => ({ ...now, [spec.id]: String(e) }));
+      if (mounted.current) {
+        setPollErrors((now) => ({ ...now, [spec.id]: String(e) }));
+      }
     }
   }, []);
 

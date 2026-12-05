@@ -1,14 +1,5 @@
 /**
  * An MCP server as the settings form holds it (§10).
- *
- * The file keeps a server as a program with a list of arguments and two maps;
- * a form keeps text. This is the road between the two, kept apart from the
- * form so it can be tested without rendering one.
- *
- * Arguments are one per line rather than one string split on spaces: an
- * argument may hold a space, and the core starts the program directly, with no
- * shell to split a line by its rules. Environment and headers are one pair per
- * line for the same reason a `.env` file is.
  */
 
 import type { McpServerSettings } from "../../core/client";
@@ -20,22 +11,18 @@ export type McpDraft = {
   name: string;
   kind: McpKind;
   command: string;
-  /** One argument per line. */
   args: string;
-  /** `NAME=value`, one per line. */
   env: string;
   cwd: string;
   url: string;
-  /** `Name: value`, one per line. */
   headers: string;
   disabled: boolean;
-  /**
-   * What the form does not edit — the two timeouts — carried through a save
-   * as it was read. A form that dropped them would quietly undo a line
-   * written by hand.
-   */
   kept: Pick<McpServerSettings, "startupTimeoutSecs" | "toolTimeoutSecs">;
 };
+
+export function kindOf(settings: McpServerSettings): McpKind {
+  return settings.url !== null && settings.command === null ? "http" : "stdio";
+}
 
 export function emptyDraft(): McpDraft {
   return {
@@ -61,7 +48,7 @@ function pairsText(map: { [key in string]?: string }, separator: string): string
 export function draftOf(name: string, settings: McpServerSettings): McpDraft {
   return {
     name,
-    kind: settings.url !== null && settings.command === null ? "http" : "stdio",
+    kind: kindOf(settings),
     command: settings.command ?? "",
     args: settings.args.join("\n"),
     env: pairsText(settings.env, "="),
@@ -82,7 +69,6 @@ const lines = (text: string) =>
     .map((line) => line.trim())
     .filter((line) => line !== "");
 
-/** `null` for a line that has no separator or no name before it. */
 function pairs(text: string, separator: string): Record<string, string> | null {
   const out: Record<string, string> = {};
   for (const line of lines(text)) {
@@ -93,11 +79,6 @@ function pairs(text: string, separator: string): Record<string, string> | null {
   return out;
 }
 
-/**
- * What goes to the file. Only the half the chosen kind uses is written: a
- * command left over under an address would be a declaration the core refuses
- * for naming both.
- */
 export function settingsOf(draft: McpDraft): McpServerSettings {
   const stdio = draft.kind === "stdio";
   const blank = (text: string) => (text.trim() === "" ? null : text.trim());
@@ -114,13 +95,8 @@ export function settingsOf(draft: McpDraft): McpServerSettings {
   };
 }
 
-/** Letters a tool name may carry: the server's name becomes part of one. */
 const NAME = /^[A-Za-z0-9_-]+$/;
 
-/**
- * Why the draft cannot be saved. The same things the core would refuse, said
- * before the file is written rather than as a failed server after it.
- */
 export function problemsOf(draft: McpDraft, taken: string[], isNew: boolean): Key[] {
   const out: Key[] = [];
   const name = draft.name.trim();
@@ -138,8 +114,7 @@ export function problemsOf(draft: McpDraft, taken: string[], isNew: boolean): Ke
   return out;
 }
 
-/** The line a server is recognised by in a list: its command or its address. */
 export function targetOf(settings: McpServerSettings): string {
-  if (settings.url !== null && settings.command === null) return settings.url;
+  if (kindOf(settings) === "http") return settings.url ?? "";
   return [settings.command ?? "", ...settings.args].join(" ").trim();
 }

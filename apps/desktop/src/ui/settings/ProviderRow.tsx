@@ -7,6 +7,7 @@ import type { ProviderPoll } from "../../core/bindings/ProviderPoll";
 import { capitalize, t, tp, type Key as TranslationKey } from "../../i18n";
 import { ProviderMark } from "../brand";
 import { dateTimeOf } from "../format";
+import { Badge } from "./Primitives";
 import { isPreset, type KeyState } from "./provider";
 import { pollAge, pollErrorLabel, providerAddress, type ProviderStatus } from "./providerStatus";
 
@@ -60,10 +61,10 @@ export function ProviderRow({ spec, source, poll, status, pollError, now, muted,
       <div className="provider-description">
         <div className="provider-name-line">
           <span className="provider-name">{spec.displayName}</span>
-          <span className="provider-chip provider-protocol">{t(spec.protocol === "anthropic" ? "prov.protocol_anthropic" : "prov.protocol_openai")}</span>
-          {address.local && <span className="provider-chip">{t("prov.local")}</span>}
-          {!isPreset(spec.id) && <span className="provider-chip">{t("prov.custom")}</span>}
-          {current && <span className="provider-chip provider-current">{t("prov.current_chat")}</span>}
+          <Badge>{t(spec.protocol === "anthropic" ? "prov.protocol_anthropic" : "prov.protocol_openai")}</Badge>
+          {address.local && <Badge>{t("prov.local")}</Badge>}
+          {!isPreset(spec.id) && <Badge>{t("prov.custom")}</Badge>}
+          {current && <Badge tone="accent">{t("prov.current_chat")}</Badge>}
         </div>
         <div className="provider-meta">
           <span className="provider-host" title={spec.baseUrl}>{address.host}</span>

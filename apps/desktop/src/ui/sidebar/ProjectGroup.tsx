@@ -11,7 +11,7 @@
  * beside the plus was one slip of the pointer away from it every day.
  */
 
-import { CaretDown, CaretRight, FolderMinus, Gear, Plus } from "@phosphor-icons/react";
+import { CaretDown, CaretRight, FolderMinus, FolderSimpleDashed, Gear, Plus } from "@phosphor-icons/react";
 import { ContextMenu } from "radix-ui";
 
 import { t } from "../../i18n";
@@ -109,6 +109,74 @@ export function ProjectGroup({
           </ContextMenu.Content>
         </ContextMenu.Portal>
       </ContextMenu.Root>
+
+      {expanded && (
+        <SessionList
+          project={project}
+          open={chats}
+          activeId={activeId}
+          query={query}
+          reload={reload}
+          onOpen={onOpen}
+          onClose={onClose}
+        />
+      )}
+    </section>
+  );
+}
+
+/** Built-in group for Code chats started in the service folder without a project. */
+export function NoProjectGroup({
+  project,
+  chats,
+  activeId,
+  query,
+  reload,
+  expanded,
+  onToggle,
+  onNewChat,
+  onOpen,
+  onClose,
+}: {
+  project: string;
+  chats: Chat[];
+  activeId: SessionId | null;
+  query: string;
+  reload: string;
+  expanded: boolean;
+  onToggle: () => void;
+  onNewChat: () => void;
+  onOpen: (id: SessionId) => void;
+  onClose: (id: SessionId) => void;
+}) {
+  return (
+    <section className="side-group">
+      <div className="side-project">
+        <button
+          type="button"
+          className="side-row side-project-main side-noproject-main"
+          onClick={onToggle}
+          aria-expanded={expanded}
+        >
+          <span className="side-icon" aria-hidden="true">
+            {expanded ? <CaretDown size={12} /> : <CaretRight size={12} />}
+          </span>
+          <span className="side-icon" aria-hidden="true">
+            <FolderSimpleDashed size={13} />
+          </span>
+          <span className="side-project-name">{t("project.none")}</span>
+        </button>
+
+        <button
+          type="button"
+          className="side-project-act"
+          aria-label={t("side.new_here")}
+          title={t("side.new_here")}
+          onClick={onNewChat}
+        >
+          <Plus size={13} />
+        </button>
+      </div>
 
       {expanded && (
         <SessionList

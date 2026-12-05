@@ -59,6 +59,9 @@ export function McpPanel({
       <div className="mcp-bar">
         <span className="mcp-bar-title">
           {servers === null ? t("mcp.loading") : t("panel.tab_mcp")}
+          {servers !== null && servers.length > 0 && (
+            <span className="panel-bar-count">{servers.length}</span>
+          )}
         </span>
         <button type="button" className="btn btn-row" onClick={onRefresh} title={t("mcp.refresh")}>
           <ArrowClockwise size={13} />

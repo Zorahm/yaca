@@ -324,6 +324,11 @@
   font-weight: 600;
 }
 
+.side-noproject-main {
+  color: var(--muted);
+  font-weight: 500;
+}
+
 .side-project-name {
   flex: 1;
   min-width: 0;

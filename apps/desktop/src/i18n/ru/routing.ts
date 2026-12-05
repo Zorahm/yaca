@@ -30,4 +30,7 @@ export const routing = {
   "routing.wizard_pick": "Выберите модель",
   "routing.decision_hint":
     "Модель-решатель лучше взять у провайдера «Decision» выше: укажите его адрес, локальный или облачный, и опросите модели.",
+  "routing.wizard_overwrite": "Заменить содержимое?",
+  "routing.decision_only_hint":
+    "Подключены только decision-модели. Добавьте обычного провайдера для основной и сильной модели.",
 } as const;

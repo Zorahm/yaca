@@ -24,11 +24,11 @@
  * area is not marked up, and `getElementById` on it is dead.
  */
 
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 
 import { VList, type VListHandle } from "virtua";
 
-import type { ElicitationReply, PermissionAnswer, QuestionReply } from "../core/client";
+import type { ElicitationReply, PermissionAnswer, QuestionReply, TodoItem } from "../core/client";
 import type { Feed as FeedModel } from "../core/feed";
 import { visible } from "../core/feed";
 import { closesReply, fold, isLiveWork, replyText, type FeedItem } from "../core/work";
@@ -52,14 +52,17 @@ import { Elicitation } from "./Elicitation";
 import { Question } from "./Question";
 import { timeOf } from "./format";
 import { tp } from "../i18n";
-import { shouldHold, shouldStick, type ScrollState } from "./feedScroll";
+import { bottomGap, canScroll, followTarget, shouldHold, shouldStick, type ScrollState } from "./feedScroll";
 import { Work } from "./Work";
 import { SentFile } from "./SentFile";
 import type { SentFile as FileDelivery } from "../core/bindings/SentFile";
 import { ProcessStatus, TurnLive, TurnTime } from "./TurnTime";
 
-/** The feed's end point, allowing for a lagging measurement (see the bottom hold). */
-const END_PAD = 240;
+/** Maximum follow-up scrollToIndex retries while virtualized items finish measuring. */
+const MAX_JUMP_PASSES = 4;
+
+/** How close (px) to the measured bottom counts as converged after a jump. */
+const SETTLED_PX = 4;
 
 /** A manual jump to a block by its key goes entirely through the window, not
    through the DOM: a block outside the visible area is not marked up, and
@@ -84,10 +87,13 @@ export type FeedActions = {
   editSummary: (text: string) => void;
   openFile: (path: string, line?: number) => void;
   openArtifact: (file: FileDelivery) => void;
+  openPlan?: (key: string, plan: string) => void;
   /** Opens the agents panel on these subagents, by their `Task` call ids. */
   openAgents: (ids: string[]) => void;
   executePlan?: (editedPlan: string | null) => void;
   revisePlan?: (feedback: string, editedPlan: string | null) => void;
+  /** Updates the task list in place and syncs changes to the core. */
+  updateTodos?: (items: TodoItem[]) => void;
   retry: () => void;
 };
 
@@ -97,12 +103,14 @@ export function Feed({
   ref,
   checkpointPreviewInPanel = false,
   promptShortcutsActive = true,
+  planDraft = null,
 }: {
   feed: FeedModel;
   actions: FeedActions;
   ref?: Ref<FeedJump>;
   checkpointPreviewInPanel?: boolean;
   promptShortcutsActive?: boolean;
+  planDraft?: { key: string; text: string } | null;
 }) {
   const handle = useRef<VListHandle>(null);
   const [stuck, setStuck] = useState(true);
@@ -126,8 +134,79 @@ export function Feed({
   const stuckRef = useRef(stuck);
   const commanded = useRef<number | null>(null);
   const reading = useRef(false);
+  /** Active programmatic jump to the bottom (mount or "Jump to bottom" click). */
+  const jumping = useRef(false);
+  const jumpPasses = useRef(0);
+  const jumpTimer = useRef<number | null>(null);
+  const initialJumped = useRef(false);
+  const liveRow = busy && feed.turn !== null;
+  // Index of the trailing `.feed-end` item inside `VList`.
+  const endIndex = count + (liveRow ? 1 : 0);
+
+  const clearJumpTimer = useCallback(() => {
+    if (jumpTimer.current !== null) {
+      window.clearTimeout(jumpTimer.current);
+      jumpTimer.current = null;
+    }
+  }, []);
+
+  const readState = useCallback((offset?: number): ScrollState => {
+    const h = handle.current;
+    const currentOffset = offset ?? (h ? h.scrollOffset : 0);
+    return {
+      offset: currentOffset,
+      scrollSize: h ? h.scrollSize : currentOffset,
+      viewportSize: h ? h.viewportSize : 0,
+    };
+  }, []);
+
+  const finishJump = useCallback(() => {
+    clearJumpTimer();
+    jumping.current = false;
+    jumpPasses.current = 0;
+    const state = readState();
+    if (stuckRef.current) {
+      commanded.current = followTarget(state);
+    }
+  }, [clearJumpTimer, readState]);
+
+  /**
+   * Drives `VList` to the trailing `.feed-end` item using `scrollToIndex`, which
+   * re-aligns automatically as `virtua` mounts and measures unvisited items.
+   */
+  const scrollToEnd = useCallback((isJump: boolean) => {
+    const h = handle.current;
+    if (!h || count === 0) return;
+    if (isJump) {
+      jumping.current = true;
+      jumpPasses.current = 0;
+      clearJumpTimer();
+      // Safety net in case `onScrollEnd` never fires (e.g. already at bottom).
+      jumpTimer.current = window.setTimeout(() => {
+        if (!jumping.current) return;
+        const state = readState();
+        if (bottomGap(state) > SETTLED_PX && jumpPasses.current < MAX_JUMP_PASSES) {
+          jumpPasses.current += 1;
+          handle.current?.scrollToIndex(endIndex, { align: "end" });
+          jumpTimer.current = window.setTimeout(finishJump, 180);
+          return;
+        }
+        finishJump();
+      }, 180);
+    }
+    h.scrollToIndex(endIndex, { align: "end" });
+    commanded.current = followTarget(readState());
+  }, [clearJumpTimer, count, endIndex, finishJump, readState]);
+
+  useEffect(() => clearJumpTimer, [clearJumpTimer]);
 
   function releaseFollow() {
+    const state = readState();
+    // Never unpin or show "Jump to bottom" when the feed does not overflow.
+    if (!canScroll(state)) return;
+    clearJumpTimer();
+    jumping.current = false;
+    jumpPasses.current = 0;
     reading.current = true;
     stuckRef.current = false;
     commanded.current = null;
@@ -135,41 +214,40 @@ export function Feed({
   }
 
   /**
-   * The bottom is held not by the scroll container, but by a replica of the window
-   * on each frame of the feed: while the person is at the bottom, the tail stays in
-   * place; further on, the scroll is theirs, not ours. This covers both the return
-   * by button and the growth of the last block during streaming.
-   *
-   * The target is the end of the cache with the padding `END_PAD`: the measurement
-   * lags behind growth by a frame, and a "to the end" command without a margin
-   * would aim at yesterday's bottom, losing the stickiness when a batch covers the
-   * margin up to the old end. A padding larger than DRIFT_PX also keeps the
-   * "has the person moved away?" check honest: a scroll pinned to the real bottom
-   * reads below the requested target and sits stuck there.
+   * Keeps the viewport pinned to the bottom while `stuck` is true: on initial
+   * mount, whenever new blocks or streamed deltas arrive, and when the live
+   * timer row appears.
    */
   useEffect(() => {
     if (!stuck) return;
-    const h = handle.current;
-    if (!h) return;
     setSeen(count);
-    if (count > 0) {
-      const target = h.getItemOffset(count) + END_PAD;
-      commanded.current = target;
-      h.scrollTo(target);
+    if (count === 0) return;
+    if (!initialJumped.current) {
+      initialJumped.current = true;
+      scrollToEnd(true);
+      return;
     }
-  }, [blocks, stuck]);
+    if (!jumping.current) {
+      scrollToEnd(false);
+    }
+  }, [blocks, liveRow, stuck, count, scrollToEnd]);
 
   function onScroll(offset: number) {
-    const h = handle.current;
-    // Without a handle (the frame before the first measurement) the tail reads as
-    // zero, and the feed counts as at the bottom — a safe "stuck": with a metric of
-    // 0 / 0 the gap is zero, letting go on a flat spot will not fire, and the first
-    // measurement corrects the decision.
-    const state: ScrollState = {
-      offset,
-      scrollSize: h ? h.scrollSize : offset,
-      viewportSize: h ? h.viewportSize : 0,
-    };
+    const state = readState(offset);
+    // While a programmatic jump to the bottom is converging across virtualized
+    // item measurements, ignore intermediate scroll readings so we do not
+    // prematurely unpin halfway down a long conversation.
+    if (jumping.current) {
+      commanded.current = followTarget(state);
+      return;
+    }
+    if (!canScroll(state)) {
+      commanded.current = null;
+      stuckRef.current = true;
+      setStuck(true);
+      setSeen(count);
+      return;
+    }
     let down = false;
     if (stuckRef.current) {
       // Sticking is not checked against a threshold from the bottom: the measured
@@ -184,6 +262,19 @@ export function Feed({
     stuckRef.current = down;
     setStuck(down);
     if (down) setSeen(count);
+  }
+
+  function onScrollEnd() {
+    if (!jumping.current) return;
+    const state = readState();
+    // Newly mounted blocks near the bottom can expand after the first jump;
+    // re-align until the viewport truly sits at the bottom.
+    if (bottomGap(state) > SETTLED_PX && jumpPasses.current < MAX_JUMP_PASSES) {
+      jumpPasses.current += 1;
+      handle.current?.scrollToIndex(endIndex, { align: "end" });
+      return;
+    }
+    finishJump();
   }
 
   /**
@@ -203,6 +294,9 @@ export function Feed({
         if (at === -1) return;
         // The person has gone to look at the feed: letting go of the stickiness at
         // once, not by a scroll event — the target could have landed at the very bottom.
+        clearJumpTimer();
+        jumping.current = false;
+        jumpPasses.current = 0;
         reading.current = true;
         stuckRef.current = false;
         commanded.current = null;
@@ -210,7 +304,7 @@ export function Feed({
         setStuck(false);
       },
     }),
-    [],
+    [clearJumpTimer],
   );
 
   const unread = Math.max(0, count - seen);
@@ -240,6 +334,7 @@ export function Feed({
         className="feed"
         ref={handle}
         onScroll={onScroll}
+        onScrollEnd={onScrollEnd}
         role="log"
         aria-live="polite"
       >
@@ -263,6 +358,7 @@ export function Feed({
               replyText={block.kind === "agent" ? replyText(blocks, index) : ""}
               promptShortcutsActive={promptShortcutsActive}
               firstOpenElicitationId={firstOpenElicitationId}
+              planDraft={planDraft}
             />
           </div>
         ))}
@@ -282,11 +378,17 @@ export function Feed({
       </VList>
 
       {!stuck && (
-        <button className="btn btn-small feed-jump" onClick={() => {
-          reading.current = false;
-          stuckRef.current = true;
-          setStuck(true);
-        }}>
+        <button
+          type="button"
+          className="btn btn-small feed-jump"
+          onClick={() => {
+            reading.current = false;
+            stuckRef.current = true;
+            setSeen(count);
+            setStuck(true);
+            scrollToEnd(true);
+          }}
+        >
           {t("feed.jump")}{unread > 0 && <> · {unread}</>}
         </button>
       )}
@@ -320,6 +422,7 @@ function Block({
   replyText,
   promptShortcutsActive,
   firstOpenElicitationId,
+  planDraft,
 }: {
   block: FeedItem;
   feed: FeedModel;
@@ -332,6 +435,7 @@ function Block({
   replyText: string;
   promptShortcutsActive: boolean;
   firstOpenElicitationId: string | null;
+  planDraft: { key: string; text: string } | null;
 }) {
   switch (block.kind) {
     case "human":
@@ -355,7 +459,7 @@ function Block({
       return <AgentsPlate rows={block.rows} onOpen={actions.openAgents} />;
 
     case "todos":
-      return <Todos items={block.items} />;
+      return <Todos items={block.items} onUpdate={actions.updateTodos} />;
 
     case "permission":
       return (
@@ -427,15 +531,20 @@ function Block({
         />
       );
 
-    case "plan":
+    case "plan": {
+      const editedText = planDraft && planDraft.key === block.key && planDraft.text.trim() !== block.plan.trim()
+        ? planDraft.text
+        : null;
       return (
         <PlanBlock
           plan={block.plan}
+          edited={editedText !== null}
           busy={feed.state?.busy ?? false}
-          onExecute={(edited) => actions.executePlan?.(edited)}
-          onRevise={(feedback, edited) => actions.revisePlan?.(feedback, edited)}
+          onOpen={() => actions.openPlan?.(block.key, block.plan)}
+          onExecute={() => actions.executePlan?.(editedText)}
         />
       );
+    }
 
     case "shown":
       return <ShownText block={block} onOpen={actions.openFile} />;

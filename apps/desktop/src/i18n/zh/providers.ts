@@ -158,4 +158,9 @@ export const providers = {
   "prov.unasked": "尚未查询",
   "prov.unasked_note":
     "空心圆点表示提供商从未返回模型列表。它不会出现在模型选择器中：会话将无法向其发送请求。",
+  "prov.done": "完成",
+  "prov.add_model_error_id": "请输入模型 ID",
+  "prov.add_model_error_dup": "模型 {id} 已在列表中",
+  "prov.error_url_invalid": "请输入有效的 URL（http:// 或 https://）",
+  "prov.models_filtered_empty": "没有符合这些筛选条件的模型。",
 } satisfies Record<keyof typeof source, string>;

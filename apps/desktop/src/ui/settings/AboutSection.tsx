@@ -1,16 +1,6 @@
 /**
  * About the application: the mark, the version, what it is, and whether a
  * newer release exists.
- *
- * Both items of the Help menu lead here (`core/menu`). "Check for updates"
- * lands on the same button as the one in the row, so there is one place where
- * the state is written (§0).
- *
- * The answer comes from the shell (`ui/update`), which also asks by itself in
- * the background when the setting is on. A found release is shown with its
- * changelog — the text of the release on GitHub — and a button that downloads,
- * checks and installs it, restarting the application; the release page stays
- * for reading it in a browser.
  */
 
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -18,23 +8,23 @@ import { useEffect, useState } from "react";
 
 import type { Preferences, ReleaseInfo } from "../../core/client";
 import { appVersion } from "../../core/menu";
-import { t } from "../../i18n";
+import { locale, t } from "../../i18n";
 import { YacaMark } from "../Logo";
 import { MarkdownDoc } from "../MarkdownDoc";
-import { installErrorKey, updateErrorKey, useUpdate, type UpdateView } from "../update";
+import { installErrorKey, updateErrorKey, type UpdateView } from "../update";
+import { Badge, SettingsHeader } from "./Primitives";
 import { Row, Switch } from "./Row";
 
 export function AboutSection({
   prefs,
   onPatch,
+  update,
 }: {
   prefs: Preferences;
   onPatch: (change: Partial<Preferences>) => void;
+  update: UpdateView;
 }) {
-  // `null` until the shell answers; a version that was guessed meanwhile
-  // would be the one thing on this screen that must not be a guess.
   const [version, setVersion] = useState<string | null>(null);
-  const update = useUpdate();
 
   useEffect(() => {
     let live = true;
@@ -42,7 +32,9 @@ export function AboutSection({
       (answer) => {
         if (live) setVersion(answer);
       },
-      () => undefined,
+      () => {
+        if (live) setVersion("");
+      },
     );
     return () => {
       live = false;
@@ -53,48 +45,61 @@ export function AboutSection({
   const running = update.installPhase === "downloading" || update.installPhase === "installing";
 
   let status: string | null = null;
+  let statusState: "ok" | "new" | "error" = "ok";
+
   if (update.installPhase === "downloading") {
     status =
       update.percent === null
         ? t("about.update_downloading")
         : t("about.update_downloading_percent", { percent: update.percent });
-  } else if (update.installPhase === "installing") status = t("about.update_installing");
-  else if (update.checking) status = t("about.update_checking");
-  else if (update.error !== null) status = t(updateErrorKey(update.error));
-  else if (update.installError !== null) status = t(installErrorKey(update.installError));
-  else if (release !== null) status = t("about.update_available", { version: release.version });
-  else if (update.check !== null) status = t("about.update_latest");
+    statusState = "new";
+  } else if (update.installPhase === "installing") {
+    status = t("about.update_installing");
+    statusState = "new";
+  } else if (update.checking) {
+    // Button label already indicates checking; avoid duplicating text beside it.
+    status = null;
+  } else if (update.error !== null) {
+    status = t(updateErrorKey(update.error));
+    statusState = "error";
+  } else if (update.installError !== null && release === null) {
+    status = t(installErrorKey(update.installError));
+    statusState = "error";
+  } else if (release !== null) {
+    status = t("about.update_available", { version: release.version });
+    statusState = "new";
+  } else if (update.check !== null) {
+    status = t("about.update_latest");
+    statusState = "ok";
+  }
 
   return (
     <>
-      <div className="about-head">
-        <YacaMark size={52} />
-        <div>
-          <h1 className="about-name">Yaca</h1>
-          <p className="about-version">
-            {version === null ? " " : t("about.version", { version })}
-          </p>
-        </div>
-      </div>
+      <SettingsHeader title={t("about.title")} />
 
-      <p className="about-text">{t("about.what")}</p>
-      <p className="about-text">{t("about.how")}</p>
+      <section className="about-card">
+        <div className="about-head">
+          <YacaMark size={48} aria-hidden="true" />
+          <div className="about-identity">
+            <div className="about-name-row">
+              <h2 className="about-name">Yaca</h2>
+              {version !== null && version !== "" && (
+                <Badge tone="neutral" className="about-version">
+                  {t("about.version", { version })}
+                </Badge>
+              )}
+            </div>
+          </div>
+        </div>
+        <p className="about-text">{t("about.what")}</p>
+        <p className="about-text">{t("about.how")}</p>
+      </section>
 
       <div className="set-rows">
         <Row name={t("about.updates")} hint={t("about.updates_hint")}>
           <div className="about-update-control">
             {status !== null && (
-              <span
-                className="about-value"
-                role="status"
-                data-state={
-                  update.error !== null || update.installError !== null
-                    ? "error"
-                    : release !== null
-                      ? "new"
-                      : "ok"
-                }
-              >
+              <span className="about-value" role="status" data-state={statusState}>
                 {status}
               </span>
             )}
@@ -130,7 +135,7 @@ function ReleaseCard({ release, view }: { release: ReleaseInfo; view: UpdateView
   const published = release.publishedAt === null ? null : new Date(release.publishedAt);
   const date =
     published !== null && !Number.isNaN(published.getTime())
-      ? published.toLocaleDateString()
+      ? published.toLocaleDateString(locale)
       : null;
 
   let action: string;
@@ -163,6 +168,12 @@ function ReleaseCard({ release, view }: { release: ReleaseInfo; view: UpdateView
           <MarkdownDoc text={release.changelog} />
         )}
       </div>
+
+      {view.installPhase === "downloading" && view.percent !== null && (
+        <div className="about-progress" role="progressbar" aria-valuenow={view.percent} aria-valuemin={0} aria-valuemax={100}>
+          <div className="about-progress-fill" style={{ width: `${view.percent}%` }} />
+        </div>
+      )}
 
       <div className="about-release-actions">
         {view.canInstall ? (

@@ -23,6 +23,7 @@ export type ProjectSettings = {
   error: string | null;
   /** A whole-settings edit: takes the current settings, returns the new ones. */
   patch: (change: (settings: Settings) => Settings) => void;
+  retry: () => void;
 };
 
 export function useProjectSettings(project: string | null): ProjectSettings {
@@ -32,29 +33,38 @@ export function useProjectSettings(project: string | null): ProjectSettings {
   const projectRef = useRef<string | null>(project);
   projectRef.current = project;
   const [error, setError] = useState<string | null>(null);
+  const [loadSeq, setLoadSeq] = useState(0);
 
   useEffect(() => {
     current.current = null;
     if (project === null) {
       setSettings(null);
+      setError(null);
       return;
     }
     let live = true;
     setSettings(null);
     setError(null);
-    void projectSettings(project).then(
-      (next) => {
-        if (live) {
-          current.current = next;
-          setSettings(next);
-        }
-      },
-      (e) => live && setError(String(e)),
-    );
+    // Chain reads behind any in-flight writes so rapid A -> B -> A switching
+    // never reads stale data before A's queued write finishes.
+    void writes.current.then(() => {
+      if (!live) return;
+      return projectSettings(project).then(
+        (next) => {
+          if (live) {
+            current.current = next;
+            setSettings(next);
+          }
+        },
+        (e: unknown) => {
+          if (live) setError(String(e));
+        },
+      );
+    });
     return () => {
       live = false;
     };
-  }, [project]);
+  }, [project, loadSeq]);
 
   const patch = useCallback(
     (change: (settings: Settings) => Settings) => {
@@ -75,5 +85,9 @@ export function useProjectSettings(project: string | null): ProjectSettings {
     [project],
   );
 
-  return { settings, error, patch };
+  const retry = useCallback(() => {
+    setLoadSeq((n) => n + 1);
+  }, []);
+
+  return { settings, error, patch, retry };
 }

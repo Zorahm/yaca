@@ -3,9 +3,25 @@ import { ArrowClockwise, Check, Copy, Eye, EyeSlash, PencilSimple, Question } fr
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { tokens } from "../format";
-import { editCache, editContext, editMaxOutput, editPrice, extractDateAlias,
-  formatPrice, formatTokens, getModelCapabilities, getModelPriceStatus, hasEdits, isEdited,
-  parsePriceInput, parseTokensInput, resetField, validContextSize, type ProviderModelItem } from "./provider";
+import { InlineConfirm } from "./Primitives";
+import {
+  editCache,
+  editContext,
+  editMaxOutput,
+  editPrice,
+  extractDateAlias,
+  formatPrice,
+  formatTokens,
+  getModelCapabilities,
+  getModelPriceStatus,
+  hasEdits,
+  isEdited,
+  parsePriceInput,
+  parseTokensInput,
+  resetField,
+  validContextSize,
+  type ProviderModelItem,
+} from "./provider";
 import { ReasoningEditor } from "./ReasoningEditor";
 
 export function ModelRow({
@@ -17,6 +33,7 @@ export function ModelRow({
   onCopyId,
   onUpdate,
   onReset,
+  onDelete,
 }: {
   model: ProviderModelItem;
   isExpanded: boolean;
@@ -26,6 +43,7 @@ export function ModelRow({
   onCopyId: (id: string, e: React.MouseEvent) => void;
   onUpdate: (updated: ProviderModelItem) => void;
   onReset: () => void;
+  onDelete?: () => void;
 }) {
   const isEnabled = model.enabled;
   const isEditedContext = isEdited(model, "contextMax");
@@ -37,16 +55,9 @@ export function ModelRow({
   const priceStatus = getModelPriceStatus(model, isLocal);
   const capabilities = getModelCapabilities(model);
   const dateAlias = extractDateAlias(model.id);
-  // A number equal to the default is only a default when nobody stated it.
   const contextIsGuess = model.contextSource === "default_guess" && !isEditedContext;
   const outputIsGuess = model.fetched?.maxOutput === undefined && !isEditedOutput;
 
-  const toggleEnabled = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    onUpdate({ ...model, enabled: !isEnabled });
-  };
-
-  // Badges
   const isFree = priceStatus.kind === "free";
   const isDeprecated =
     (model.expirationDate && new Date(model.expirationDate) < new Date()) ||
@@ -54,30 +65,36 @@ export function ModelRow({
 
   return (
     <div className={`prov-row-wrap ${isExpanded ? "expanded" : ""} ${!isEnabled ? "disabled" : ""}`}>
-      {/* Collapsed Row */}
-      <div className="prov-row-collapsed" onClick={onToggleExpand}>
-        {/* Visibility Toggle */}
+      <div className="prov-row-collapsed">
         <button
           type="button"
           className={`prov-vis-btn ${isEnabled ? "active" : ""}`}
-          onClick={toggleEnabled}
+          onClick={() => onUpdate({ ...model, enabled: !isEnabled })}
           title={t("prov.toggle_visibility")}
+          aria-label={`${t("prov.toggle_visibility")}: ${model.displayName}`}
+          aria-pressed={isEnabled}
         >
-          {isEnabled ? <Eye size={14} /> : <EyeSlash size={14} />}
+          {isEnabled ? <Eye size={14} aria-hidden="true" /> : <EyeSlash size={14} aria-hidden="true" />}
         </button>
 
-        {/* Model Name & ID */}
         <div className="prov-cell-model">
-          <div className="prov-model-title">
-            <span>{model.displayName}</span>
-            {isFree && <span className="badge-free">{t("prov.badge_free")}</span>}
-            {isDeprecated && (
-              <span className="badge-deprecated">{t("prov.badge_deprecated")}</span>
-            )}
-            {model.byHand && (
-              <span className="badge-manual">{t("prov.badge_manual")}</span>
-            )}
-          </div>
+          <button
+            type="button"
+            className="prov-row-toggle-btn"
+            aria-expanded={isExpanded}
+            onClick={onToggleExpand}
+          >
+            <div className="prov-model-title">
+              <span>{model.displayName}</span>
+              {isFree && <span className="badge-free">{t("prov.badge_free")}</span>}
+              {isDeprecated && (
+                <span className="badge-deprecated">{t("prov.badge_deprecated")}</span>
+              )}
+              {model.byHand && (
+                <span className="badge-manual">{t("prov.badge_manual")}</span>
+              )}
+            </div>
+          </button>
           <div className="prov-model-meta">
             <span className="prov-mono-id" title={model.id}>
               {dateAlias.date ? dateAlias.base : model.id}
@@ -90,22 +107,22 @@ export function ModelRow({
               className="prov-copy-id-btn"
               onClick={(e) => onCopyId(model.id, e)}
               title={t("prov.copy_id")}
+              aria-label={`${t("prov.copy_id")}: ${model.id}`}
             >
               {copiedId === model.id ? (
-                <Check size={11} className="copy-ok" />
+                <Check size={11} className="copy-ok" aria-hidden="true" />
               ) : (
-                <Copy size={11} />
+                <Copy size={11} aria-hidden="true" />
               )}
             </button>
           </div>
         </div>
 
-        {/* Context Column */}
         <div className="prov-cell-context">
           {contextIsGuess ? (
             <span className="prov-val-default" title={t("prov.context_hint")}>
               {tokens(model.contextMax)} ({t("prov.default_short")}){" "}
-              <Question size={11} />
+              <Question size={11} aria-hidden="true" />
             </span>
           ) : isEditedContext ? (
             <span className="prov-val-edited">
@@ -125,7 +142,6 @@ export function ModelRow({
           )}
         </div>
 
-        {/* Pricing Column */}
         <div className="prov-cell-pricing">
           {priceStatus.kind === "free" ? (
             <span className="prov-price-free">{t("prov.price_free")}</span>
@@ -137,8 +153,11 @@ export function ModelRow({
             </span>
           ) : (
             <span className="prov-price-known">
-              {priceStatus.input === undefined ? "—" : "$" + formatPrice(priceStatus.input)} / {priceStatus.output === undefined ? "—" : "$" + formatPrice(priceStatus.output)}
-              {(priceStatus.input === undefined || priceStatus.output === undefined) && <span className="badge-warn">{t("prov.price_specify")}</span>}
+              {priceStatus.input === undefined ? "—" : "$" + formatPrice(priceStatus.input)} /{" "}
+              {priceStatus.output === undefined ? "—" : "$" + formatPrice(priceStatus.output)}
+              {(priceStatus.input === undefined || priceStatus.output === undefined) && (
+                <span className="badge-warn">{t("prov.price_specify")}</span>
+              )}
               {isEditedPrice && (
                 <span className="dot-edited" title={t("prov.edited")}>
                   •
@@ -148,7 +167,6 @@ export function ModelRow({
           )}
         </div>
 
-        {/* Capabilities Column */}
         <div className="prov-cell-caps">
           {capabilities.map((cap) => (
             <span key={cap} className="chip-cap">
@@ -163,25 +181,21 @@ export function ModelRow({
           ))}
         </div>
 
-        {/* Edit Action Button */}
         <button
           type="button"
           className="prov-edit-btn"
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleExpand();
-          }}
-          title={isExpanded ? t("prov.form_cancel") : t("prov.edit_row")}
+          onClick={onToggleExpand}
+          aria-expanded={isExpanded}
+          aria-label={`${t(isExpanded ? "prov.done" : "prov.edit_row")}: ${model.displayName}`}
+          title={isExpanded ? t("prov.done") : t("prov.edit_row")}
         >
-          <PencilSimple size={13} />
+          <PencilSimple size={13} aria-hidden="true" />
         </button>
       </div>
 
-      {/* Expanded Editing Panel */}
       {isExpanded && (
         <div className="prov-row-expanded">
           <div className="prov-expanded-grid">
-            {/* Context */}
             <span className="prov-expanded-label">{t("prov.table_context")}</span>
             <div className="prov-input-with-tag">
               <NumberField
@@ -195,6 +209,7 @@ export function ModelRow({
             </div>
             <FieldState
               edited={isEditedContext}
+              canReset={!model.byHand}
               stated={
                 model.fetched?.contextMax !== undefined
                   ? formatTokens(model.fetched.contextMax)
@@ -203,7 +218,6 @@ export function ModelRow({
               onReset={() => onUpdate(resetField(model, "contextMax"))}
             />
 
-            {/* Max Output */}
             <span className="prov-expanded-label">{t("prov.form_model_output")}</span>
             <div className="prov-input-with-tag">
               <NumberField
@@ -217,6 +231,7 @@ export function ModelRow({
             </div>
             <FieldState
               edited={isEditedOutput}
+              canReset={!model.byHand}
               stated={
                 model.fetched?.maxOutput !== undefined
                   ? formatTokens(model.fetched.maxOutput)
@@ -225,44 +240,65 @@ export function ModelRow({
               onReset={() => onUpdate(resetField(model, "maxOutput"))}
             />
 
-            {/* input price */}
             <span className="prov-expanded-label">{t("prov.price_input")}</span>
             <div className="prov-input-with-tag">
               <span className="prov-symbol">$</span>
-              <NumberField label={t("prov.price_input")} value={model.pricing.input}
-                format={formatPrice} parse={parsePriceInput}
-                onCommit={(value) => onUpdate(editPrice(model, "input", value))} />
+              <NumberField
+                label={t("prov.price_input")}
+                value={model.pricing.input}
+                format={formatPrice}
+                parse={parsePriceInput}
+                onCommit={(value) => onUpdate(editPrice(model, "input", value))}
+              />
               <span className="prov-unit">{t("prov.per_1m")}</span>
             </div>
-            <FieldState edited={isEdited(model, "inputPrice")}
-              stated={(model.fetched?.inputPrice ?? model.fetched?.pricing?.input) !== undefined
-                ? '$' + formatPrice((model.fetched?.inputPrice ?? model.fetched?.pricing?.input)!) : undefined}
-              onReset={() => onUpdate(resetField(model, "inputPrice"))} />
+            <FieldState
+              edited={isEdited(model, "inputPrice")}
+              canReset={!model.byHand}
+              stated={
+                (model.fetched?.inputPrice ?? model.fetched?.pricing?.input) !== undefined
+                  ? "$" + formatPrice((model.fetched?.inputPrice ?? model.fetched?.pricing?.input)!)
+                  : undefined
+              }
+              onReset={() => onUpdate(resetField(model, "inputPrice"))}
+            />
 
-            {/* output price */}
             <span className="prov-expanded-label">{t("prov.price_output")}</span>
             <div className="prov-input-with-tag">
               <span className="prov-symbol">$</span>
-              <NumberField label={t("prov.price_output")} value={model.pricing.output}
-                format={formatPrice} parse={parsePriceInput}
-                onCommit={(value) => onUpdate(editPrice(model, "output", value))} />
+              <NumberField
+                label={t("prov.price_output")}
+                value={model.pricing.output}
+                format={formatPrice}
+                parse={parsePriceInput}
+                onCommit={(value) => onUpdate(editPrice(model, "output", value))}
+              />
               <span className="prov-unit">{t("prov.per_1m")}</span>
             </div>
-            <FieldState edited={isEdited(model, "outputPrice")}
-              stated={(model.fetched?.outputPrice ?? model.fetched?.pricing?.output) !== undefined
-                ? '$' + formatPrice((model.fetched?.outputPrice ?? model.fetched?.pricing?.output)!) : undefined}
-              onReset={() => onUpdate(resetField(model, "outputPrice"))} />
+            <FieldState
+              edited={isEdited(model, "outputPrice")}
+              canReset={!model.byHand}
+              stated={
+                (model.fetched?.outputPrice ?? model.fetched?.pricing?.output) !== undefined
+                  ? "$" + formatPrice((model.fetched?.outputPrice ?? model.fetched?.pricing?.output)!)
+                  : undefined
+              }
+              onReset={() => onUpdate(resetField(model, "outputPrice"))}
+            />
 
-            {(["cacheRead", "cacheWrite"] as const).map((field) => model[field] !== undefined && (
-              <CacheField key={field} model={model} field={field} onUpdate={onUpdate} />
-            ))}
+            {(["cacheRead", "cacheWrite"] as const).map(
+              (field) =>
+                model[field] !== undefined && (
+                  <CacheField key={field} model={model} field={field} onUpdate={onUpdate} />
+                ),
+            )}
 
-            {/* Effort */}
             <span className="prov-expanded-label">{t("prov.effort_title")}</span>
             <div className="prov-reasoning-fields">
               <ReasoningEditor model={model} onUpdate={onUpdate} />
               <FieldState
                 edited={isEditedEffort}
+                canReset={!model.byHand}
                 stated={
                   model.fetched?.supportsEffort !== undefined
                     ? model.fetched.supportsEffort
@@ -275,17 +311,24 @@ export function ModelRow({
             </div>
           </div>
 
-          {/* Expanded Bottom Actions */}
           <div className="prov-expanded-foot">
-            {/* Nothing to reset to for a row the provider has never listed:
-                its numbers were typed in, and the defaults are not "its data". */}
-            {hasAnyOverride && model.fetched !== undefined && (
-              <button type="button" className="btn btn-small btn-row" onClick={onReset}>
-                {t("prov.reset_to_provider")}
-              </button>
-            )}
+            <div className="set-inline-confirm">
+              {hasAnyOverride && model.fetched !== undefined && (
+                <button type="button" className="btn btn-small" onClick={onReset}>
+                  {t("prov.reset_to_provider")}
+                </button>
+              )}
+              {onDelete && (
+                <InlineConfirm
+                  triggerLabel={t("prov.delete")}
+                  confirmLabel={t("prov.delete_confirm")}
+                  cancelLabel={t("prov.form_cancel")}
+                  onConfirm={onDelete}
+                />
+              )}
+            </div>
             <button type="button" className="btn btn-small btn-accent" onClick={onToggleExpand}>
-              {t("prov.form_cancel")}
+              {t("prov.done")}
             </button>
           </div>
         </div>
@@ -294,7 +337,11 @@ export function ModelRow({
   );
 }
 
-function CacheField({ model, field, onUpdate }: {
+function CacheField({
+  model,
+  field,
+  onUpdate,
+}: {
   model: ProviderModelItem;
   field: "cacheRead" | "cacheWrite";
   onUpdate: (model: ProviderModelItem) => void;
@@ -302,41 +349,37 @@ function CacheField({ model, field, onUpdate }: {
   const value = model[field];
   if (value === undefined) return null;
   const stated = model.fetched?.[field];
-  return <>
-    <span className="prov-expanded-label">{t(field === "cacheRead" ? "prov.cache_read" : "prov.cache_write")}</span>
-    <div className="prov-input-with-tag">
-      <span className="prov-symbol">$</span>
-      <NumberField label={t(field === "cacheRead" ? "prov.cache_read" : "prov.cache_write")}
-        value={value} format={formatPrice} parse={parsePriceInput}
-        onCommit={(price) => onUpdate(editCache(model, field, price))} />
-      <span className="prov-unit">{t("prov.per_1m")}</span>
-    </div>
-    <FieldState edited={isEdited(model, field)}
-      stated={stated === undefined ? undefined : `$${formatPrice(stated)}`}
-      onReset={() => onUpdate(resetField(model, field))} />
-  </>;
+  return (
+    <>
+      <span className="prov-expanded-label">
+        {t(field === "cacheRead" ? "prov.cache_read" : "prov.cache_write")}
+      </span>
+      <div className="prov-input-with-tag">
+        <span className="prov-symbol">$</span>
+        <NumberField
+          label={t(field === "cacheRead" ? "prov.cache_read" : "prov.cache_write")}
+          value={value}
+          format={formatPrice}
+          parse={parsePriceInput}
+          onCommit={(price) => onUpdate(editCache(model, field, price))}
+        />
+        <span className="prov-unit">{t("prov.per_1m")}</span>
+      </div>
+      <FieldState
+        edited={isEdited(model, field)}
+        canReset={!model.byHand}
+        stated={stated === undefined ? undefined : `$${formatPrice(stated)}`}
+        onReset={() => onUpdate(resetField(model, field))}
+      />
+    </>
+  );
 }
 
-/** Tokens typed in a field: `1M`, `200k`, `1 000 000`. */
 function parseTokensField(text: string): number | null {
   const parsed = parseTokensInput(text);
   return parsed !== null && validContextSize(parsed) ? parsed : null;
 }
 
-/**
- * A number field of the expanded row.
- *
- * The text on screen is a draft of its own: `1M`, `200k` and `1 000 000` are
- * the same number, and reformatting under the caret on every keystroke is what
- * makes such a field unusable. The draft follows the model whenever the model
- * changes from elsewhere — a poll landing with new numbers, a reset — but never
- * while the field holds the caret.
- *
- * The field used to be seeded once, when the row was opened: a poll that
- * answered afterwards left the numbers on screen at their old values, so what
- * was typed went into a row that no longer matched what was shown — the bug
- * that read as "the fields were not applied".
- */
 function NumberField({
   label,
   value,
@@ -368,8 +411,6 @@ function NumberField({
       }}
       onBlur={() => {
         focused.current = false;
-        // Half-typed text has no number behind it: the field shows what the
-        // model actually holds rather than what was left on the keyboard.
         setText(format(value));
       }}
       onChange={(event) => {
@@ -381,17 +422,14 @@ function NumberField({
   );
 }
 
-/**
- * Where a field's number comes from, beside the field itself: what the provider
- * said, whether a hand edit overrides it, and a way back to the provider.
- */
 function FieldState({
   edited,
+  canReset,
   stated,
   onReset,
 }: {
   edited: boolean;
-  /** The provider's number, already formatted; absent when it said nothing. */
+  canReset: boolean;
   stated?: string;
   onReset: () => void;
 }) {
@@ -401,7 +439,7 @@ function FieldState({
       {edited && (
         <>
           <span className="badge-edited">{t("prov.edited")}</span>
-          {stated !== undefined && (
+          {(stated !== undefined || canReset) && (
             <button
               type="button"
               className="prov-reset-field"
@@ -409,7 +447,7 @@ function FieldState({
               aria-label={t("prov.reset_field")}
               onClick={onReset}
             >
-              <ArrowClockwise size={11} />
+              <ArrowClockwise size={11} aria-hidden="true" />
             </button>
           )}
         </>

@@ -222,16 +222,22 @@ describe("draftProblems", () => {
     expect(keys).toContain("prov.error_url");
   });
 
-  it("demands a name on every header row and forbids duplicates", () => {
+  it("demands a name on every header row and forbids case-insensitive duplicates", () => {
     const draft = emptyDraft();
     draft.headers = [
       { name: "  ", value: "x" },
-      { name: "x-a", value: "1" },
-      { name: "x-a", value: "2" },
+      { name: "Authorization", value: "1" },
+      { name: "authorization", value: "2" },
     ];
     const keys = problemsOf(draft);
     expect(keys).toContain("prov.error_header_name");
     expect(keys).toContain("prov.error_header_dup");
+  });
+
+  it("rejects malformed base URLs", () => {
+    const draft = { ...emptyDraft(), displayName: "Test", baseUrl: "not-a-url" };
+    expect(problemsOf(draft)).toContain("prov.error_url_invalid");
+    expect(draftToSpec(draft)).toBeNull();
   });
 
   it("refuses to build a spec while problems remain", () => {
@@ -340,8 +346,13 @@ describe("model card data parsers and helpers", () => {
       getModelPriceStatus({ ...baseModel, fetched: { pricing: { input: 0, output: 0 } } }, false),
     ).toEqual({ kind: "free" });
 
-    // Free: local provider
+    // Free: local provider (unless overridden by hand)
     expect(getModelPriceStatus(baseModel, true)).toEqual({ kind: "free" });
+    expect(getModelPriceStatus(editPrice(baseModel, "input", 2), true)).toEqual({
+      kind: "known",
+      input: 2,
+      output: undefined,
+    });
 
     // Free: model has :free suffix
     expect(getModelPriceStatus({ ...baseModel, id: "meta-llama/llama-3:free" }, false)).toEqual({ kind: "free" });

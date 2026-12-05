@@ -58,6 +58,13 @@ export const panels = {
   "agents.waiting_background": "백그라운드 명령 대기 중",
   "agents.prompt_more": "전체 보기",
   "agents.prompt_less": "접기",
+  "agents.lead_message": "메인 에이전트의 메시지",
+  "agents.subagent_label": "서브 에이전트",
+  "agents.open_chat": "채팅 열기",
+  "agents.back_to_list": "모든 에이전트",
+  "agents.messages.one": "메시지 {n}개",
+  "agents.messages.few": "메시지 {n}개",
+  "agents.messages.many": "메시지 {n}개",
 
   "ckpt.empty": "아직 되돌리기 지점이 없습니다",
   "ckpt.order": "최신순",
@@ -222,4 +229,9 @@ export const panels = {
   "proj.budget_turn_tokens": "턴당 최대 토큰",
   "proj.budget_session_tokens": "세션당 최대 토큰",
   "proj.budget_unlimited": "무제한",
+  "proj.exclude_dup": "제외 항목 “{name}”이(가) 이미 목록에 있습니다.",
+  "proj.budget_error_order": "턴당 제한은 세션 제한을 초과할 수 없습니다.",
+  "proj.memory_error_name": "/ 또는 .. 없이 올바른 파일 이름을 입력하세요",
+  "proj.memory_overwrite": "메모 “{name}”이(가) 이미 있습니다 — 저장하면 덮어씁니다.",
+  "panel.close_tab": "탭 닫기",
 } satisfies Record<keyof typeof source, string>;

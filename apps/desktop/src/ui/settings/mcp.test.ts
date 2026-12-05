@@ -9,7 +9,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { McpServerSettings } from "../../core/client";
-import { draftOf, emptyDraft, problemsOf, settingsOf, targetOf } from "./mcp";
+import { draftOf, emptyDraft, kindOf, problemsOf, settingsOf, targetOf } from "./mcp";
 
 const stdio: McpServerSettings = {
   command: "npx",
@@ -68,6 +68,7 @@ describe("an MCP server in the form", () => {
   it("is recognised by its command or its address", () => {
     expect(targetOf(stdio)).toBe("npx -y server-files C:/My Projects");
     expect(targetOf(http)).toBe("https://example.test/mcp");
+    expect(kindOf({ ...http, command: "npx" })).toBe("stdio");
   });
 });
 

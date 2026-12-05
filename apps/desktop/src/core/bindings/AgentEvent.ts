@@ -22,6 +22,7 @@ import type { RequestId } from "./RequestId";
 import type { SentFile } from "./SentFile";
 import type { SessionState } from "./SessionState";
 import type { StopReason } from "./StopReason";
+import type { SubagentId } from "./SubagentId";
 import type { TodoItem } from "./TodoItem";
 import type { TokenCounts } from "./TokenCounts";
 import type { ToolMeta } from "./ToolMeta";
@@ -56,7 +57,7 @@ input: unknown,
  * not by the agent. `None` for the agent's own calls, and absent
  * from journals written before subagents existed.
  */
-parent: CallId | null, } | { "type": "toolCallProgress", callId: CallId, chunk: string, } | { "type": "toolCallFinished", callId: CallId, meta: ToolMeta, } | { "type": "toolCallFailed", callId: CallId, message: string, } | { "type": "toolCallRejected", callId: CallId, reason: string, } | { "type": "toolCallDenied", callId: CallId, reason: string | null, 
+parent: CallId | null, } | { "type": "toolCallProgress", callId: CallId, chunk: string, } | { "type": "toolCallReviewed", callId: CallId, } | { "type": "toolCallFinished", callId: CallId, meta: ToolMeta, } | { "type": "toolCallFailed", callId: CallId, message: string, } | { "type": "toolCallRejected", callId: CallId, reason: string, } | { "type": "toolCallDenied", callId: CallId, reason: string | null, 
 /**
  * The call was already running and the human stopped it, rather than
  * refusing the permission before it started. The kind of outcome is the
@@ -92,7 +93,7 @@ total: number, text: string, } | { "type": "fileSent", file: SentFile, } | { "ty
  * How many lines were pushed out of the buffer. The panel says so outright:
  * output lost in silence cannot be told apart from output that never existed.
  */
-dropped: number, } | { "type": "processOutput", id: ProcessId, chunk: string, } | { "type": "checkpointCreating", id: CheckpointId, reason: CheckpointReason, } | { "type": "checkpointCreationFinished", id: CheckpointId, } | { "type": "checkpointCreated", checkpoint: CheckpointSummary, } | { "type": "checkpointsUpdated", checkpoints: Array<CheckpointSummary>, } | { "type": "checkpointPreviewed", id: CheckpointId, files: Array<CheckpointChange>, } | { "type": "checkpointRestored", id: CheckpointId, at: TsMillis, files: number, } | { "type": "contextCompacted", summary: string, freed: number, } | { "type": "summaryEdited", summary: string, } | { "type": "subagentUsage", callId: CallId, tokens: TokenCounts, } | { "type": "routeDecided", route: string | null, provider: string, model: string, matched: Array<string>, } | { "type": "usageUpdated", usage: UsageSnapshot, } | { "type": "turnFinished", turnId: TurnId, stopReason: StopReason, 
+dropped: number, } | { "type": "processOutput", id: ProcessId, chunk: string, } | { "type": "checkpointCreating", id: CheckpointId, reason: CheckpointReason, } | { "type": "checkpointCreationFinished", id: CheckpointId, } | { "type": "checkpointCreated", checkpoint: CheckpointSummary, } | { "type": "checkpointsUpdated", checkpoints: Array<CheckpointSummary>, } | { "type": "checkpointPreviewed", id: CheckpointId, files: Array<CheckpointChange>, } | { "type": "checkpointRestored", id: CheckpointId, at: TsMillis, files: number, } | { "type": "contextCompacted", summary: string, freed: number, } | { "type": "summaryEdited", summary: string, } | { "type": "subagentUsage", callId: CallId, tokens: TokenCounts, } | { "type": "subagentMessage", subagentId: SubagentId, callId: CallId, agent: string | null, title: string | null, text: string, at: TsMillis, } | { "type": "subagentTextDelta", subagentId: SubagentId, callId: CallId, blockId: BlockId, text: string, } | { "type": "subagentThinkingDelta", subagentId: SubagentId, callId: CallId, blockId: BlockId, text: string, } | { "type": "routeDecided", route: string | null, provider: string, model: string, matched: Array<string>, } | { "type": "usageUpdated", usage: UsageSnapshot, } | { "type": "turnFinished", turnId: TurnId, stopReason: StopReason, 
 /**
  * When the turn ended. With `TurnStarted::at` it is the turn's
  * duration, which the feed shows under the answer. Zero in a journal
