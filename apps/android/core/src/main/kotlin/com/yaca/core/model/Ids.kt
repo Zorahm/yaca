@@ -49,6 +49,11 @@ value class RequestId(val value: String)
 @JvmInline
 value class SessionId(val value: String)
 
+/** A persistent subagent conversation held inside a parent session. */
+@Serializable
+@JvmInline
+value class SubagentId(val value: String)
+
 /** One run of the agent, from the human's message to its stop. */
 @Serializable
 @JvmInline

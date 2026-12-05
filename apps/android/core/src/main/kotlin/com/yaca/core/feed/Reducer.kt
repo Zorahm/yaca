@@ -30,6 +30,9 @@ import com.yaca.core.model.AgentEventQuestionResolved
 import com.yaca.core.model.AgentEventRetryScheduled
 import com.yaca.core.model.AgentEventRouteDecided
 import com.yaca.core.model.AgentEventStateChanged
+import com.yaca.core.model.AgentEventSubagentMessage
+import com.yaca.core.model.AgentEventSubagentTextDelta
+import com.yaca.core.model.AgentEventSubagentThinkingDelta
 import com.yaca.core.model.AgentEventSubagentUsage
 import com.yaca.core.model.AgentEventSummaryEdited
 import com.yaca.core.model.AgentEventTextDelta
@@ -43,6 +46,7 @@ import com.yaca.core.model.AgentEventToolCallFinished
 import com.yaca.core.model.AgentEventToolCallPreparing
 import com.yaca.core.model.AgentEventToolCallProgress
 import com.yaca.core.model.AgentEventToolCallRejected
+import com.yaca.core.model.AgentEventToolCallReviewed
 import com.yaca.core.model.AgentEventToolCallStarted
 import com.yaca.core.model.AgentEventTurnCancelled
 import com.yaca.core.model.AgentEventTurnFinished
@@ -120,11 +124,15 @@ private fun FeedDraft.applyEvent(event: AgentEvent) {
         is AgentEventToolCallPreparing -> onToolCallPreparing(event)
         is AgentEventToolCallStarted -> onToolCallStarted(event)
         is AgentEventToolCallProgress -> onToolCallProgress(event)
+        is AgentEventToolCallReviewed -> onToolCallReviewed(event)
         is AgentEventToolCallFinished -> onToolCallFinished(event)
         is AgentEventToolCallFailed -> onToolCallFailed(event)
         is AgentEventToolCallRejected -> onToolCallRejected(event)
         is AgentEventToolCallDenied -> onToolCallDenied(event)
         is AgentEventSubagentUsage -> onSubagentUsage(event)
+        is AgentEventSubagentMessage,
+        is AgentEventSubagentTextDelta,
+        is AgentEventSubagentThinkingDelta -> Unit
         is AgentEventTodosUpdated -> onTodosUpdated(event)
         is AgentEventHookReported -> onHookReported(event)
     }

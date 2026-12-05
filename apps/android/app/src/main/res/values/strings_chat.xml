@@ -139,10 +139,14 @@
     <string name="kind_edit_file">Edit a file</string>
     <string name="kind_fetch_url">Open a web page</string>
     <string name="kind_mcp_write">Change data in a tool server</string>
+    <string name="kind_read_file">Read a protected file</string>
+    <string name="kind_computer_use">Interact with the desktop</string>
     <string name="invariant_git_commit">Commit to git. Always asked, never remembered.</string>
     <string name="invariant_git_push">Push to a remote. Always asked, never remembered.</string>
     <string name="invariant_git_unresolved">Git has unresolved conflicts. Always asked.</string>
     <string name="invariant_git_config">Change git settings. Always asked.</string>
+    <string name="invariant_project_config">Change project hooks, rules or MCP settings. Always asked.</string>
+    <string name="invariant_secret_file">Access a secret or credential file. Always asked.</string>
 
     <string name="question_block_title">Question from the agent</string>
     <string name="question_answer_action">Answer</string>

@@ -138,10 +138,14 @@
     <string name="kind_edit_file">Изменить файл</string>
     <string name="kind_fetch_url">Открыть веб-страницу</string>
     <string name="kind_mcp_write">Изменить данные на сервере инструментов</string>
+    <string name="kind_read_file">Прочитать защищённый файл</string>
+    <string name="kind_computer_use">Взаимодействовать с рабочим столом</string>
     <string name="invariant_git_commit">Коммит в git. Спрашивается всегда, не запоминается.</string>
     <string name="invariant_git_push">Отправка в удалённый репозиторий. Спрашивается всегда, не запоминается.</string>
     <string name="invariant_git_unresolved">В git есть неразрешённые конфликты. Спрашивается всегда.</string>
     <string name="invariant_git_config">Изменение настроек git. Спрашивается всегда.</string>
+    <string name="invariant_project_config">Изменение хуков, правил или MCP проекта. Спрашивается всегда.</string>
+    <string name="invariant_secret_file">Доступ к файлу с секретами или ключами. Спрашивается всегда.</string>
 
     <string name="question_block_title">Вопрос от агента</string>
     <string name="question_answer_action">Ответить</string>

@@ -13,6 +13,7 @@ data class QuestionOption(
     /** Short; the model reads it back when this option is picked. */
     val label: String,
     val description: String? = null,
+    val recommended: Boolean = false,
 )
 
 /** A question on screen. */
@@ -25,6 +26,7 @@ data class QuestionRequest(
     /** The human may type an answer of their own, instead of or next to the options. */
     val allowOther: Boolean,
     val multiSelect: Boolean,
+    val otherPlaceholder: String? = null,
 )
 
 /** What the human did with a question. */

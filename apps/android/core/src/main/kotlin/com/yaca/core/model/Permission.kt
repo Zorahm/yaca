@@ -11,8 +11,10 @@ enum class PermissionKind {
     @SerialName("deleteDirectory") DELETE_DIRECTORY,
     @SerialName("moveFile") MOVE_FILE,
     @SerialName("editFile") EDIT_FILE,
+    @SerialName("readFile") READ_FILE,
     @SerialName("fetchUrl") FETCH_URL,
     @SerialName("mcpWrite") MCP_WRITE,
+    @SerialName("computerUse") COMPUTER_USE,
 }
 
 /**
@@ -25,6 +27,8 @@ enum class Invariant {
     @SerialName("gitPush") GIT_PUSH,
     @SerialName("gitUnresolved") GIT_UNRESOLVED,
     @SerialName("gitConfig") GIT_CONFIG,
+    @SerialName("projectConfig") PROJECT_CONFIG,
+    @SerialName("secretFile") SECRET_FILE,
 }
 
 /** Files inside a directory, counted for the question about deleting it. */

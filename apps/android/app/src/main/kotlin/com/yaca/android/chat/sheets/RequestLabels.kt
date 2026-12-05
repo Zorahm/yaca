@@ -21,8 +21,10 @@ fun kindLabel(kind: PermissionKind): String = stringResource(
         PermissionKind.DELETE_DIRECTORY -> R.string.kind_delete_directory
         PermissionKind.MOVE_FILE -> R.string.kind_move_file
         PermissionKind.EDIT_FILE -> R.string.kind_edit_file
+        PermissionKind.READ_FILE -> R.string.kind_read_file
         PermissionKind.FETCH_URL -> R.string.kind_fetch_url
         PermissionKind.MCP_WRITE -> R.string.kind_mcp_write
+        PermissionKind.COMPUTER_USE -> R.string.kind_computer_use
     },
 )
 
@@ -34,6 +36,8 @@ fun invariantLabel(invariant: Invariant): String = stringResource(
         Invariant.GIT_PUSH -> R.string.invariant_git_push
         Invariant.GIT_UNRESOLVED -> R.string.invariant_git_unresolved
         Invariant.GIT_CONFIG -> R.string.invariant_git_config
+        Invariant.PROJECT_CONFIG -> R.string.invariant_project_config
+        Invariant.SECRET_FILE -> R.string.invariant_secret_file
     },
 )
 

@@ -8,6 +8,7 @@ import com.yaca.core.model.AgentEventToolCallFinished
 import com.yaca.core.model.AgentEventToolCallPreparing
 import com.yaca.core.model.AgentEventToolCallProgress
 import com.yaca.core.model.AgentEventToolCallRejected
+import com.yaca.core.model.AgentEventToolCallReviewed
 import com.yaca.core.model.AgentEventToolCallStarted
 import com.yaca.core.model.CallId
 import com.yaca.core.model.FileDiff
@@ -67,6 +68,10 @@ internal fun FeedDraft.onSubagentUsage(event: AgentEventSubagentUsage) {
 
 internal fun FeedDraft.onToolCallProgress(event: AgentEventToolCallProgress) {
     patchRow(event.callId) { row -> row.copy(output = row.output + event.chunk) }
+}
+
+internal fun FeedDraft.onToolCallReviewed(event: AgentEventToolCallReviewed) {
+    patchRow(event.callId) { row -> row.copy(decisionReviewed = true) }
 }
 
 internal fun FeedDraft.onToolCallFinished(event: AgentEventToolCallFinished) {

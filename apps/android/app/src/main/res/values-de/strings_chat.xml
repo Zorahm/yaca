@@ -138,10 +138,14 @@
     <string name="kind_edit_file">Datei bearbeiten</string>
     <string name="kind_fetch_url">Webseite öffnen</string>
     <string name="kind_mcp_write">Daten auf einem Tool-Server ändern</string>
+    <string name="kind_read_file">Geschützte Datei lesen</string>
+    <string name="kind_computer_use">Mit dem Desktop interagieren</string>
     <string name="invariant_git_commit">Commit in Git. Wird immer gefragt und nie gemerkt.</string>
     <string name="invariant_git_push">Push auf ein Remote. Wird immer gefragt und nie gemerkt.</string>
     <string name="invariant_git_unresolved">Git hat ungelöste Konflikte. Wird immer gefragt.</string>
     <string name="invariant_git_config">Git-Einstellungen ändern. Wird immer gefragt.</string>
+    <string name="invariant_project_config">Projekt-Hooks, Regeln oder MCP-Einstellungen ändern. Wird immer gefragt.</string>
+    <string name="invariant_secret_file">Zugriff auf eine Geheim- oder Zugangsdatei. Wird immer gefragt.</string>
 
     <string name="question_block_title">Frage vom Agenten</string>
     <string name="question_answer_action">Antworten</string>

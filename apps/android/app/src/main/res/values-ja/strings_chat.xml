@@ -138,10 +138,14 @@
     <string name="kind_edit_file">ファイルを編集</string>
     <string name="kind_fetch_url">Web ページを開く</string>
     <string name="kind_mcp_write">ツールサーバーのデータを変更</string>
+    <string name="kind_read_file">保護されたファイルを読み取る</string>
+    <string name="kind_computer_use">デスクトップを操作</string>
     <string name="invariant_git_commit">git へのコミット。毎回確認し、記憶しません。</string>
     <string name="invariant_git_push">リモートへのプッシュ。毎回確認し、記憶しません。</string>
     <string name="invariant_git_unresolved">git に未解決の競合があります。毎回確認します。</string>
     <string name="invariant_git_config">git の設定を変更。毎回確認します。</string>
+    <string name="invariant_project_config">プロジェクトのフック・ルール・MCP 設定を変更。毎回確認します。</string>
+    <string name="invariant_secret_file">シークレットや認証情報ファイルへアクセス。毎回確認します。</string>
 
     <string name="question_block_title">エージェントからの質問</string>
     <string name="question_answer_action">回答</string>

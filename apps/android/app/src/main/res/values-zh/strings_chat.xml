@@ -138,10 +138,14 @@
     <string name="kind_edit_file">编辑文件</string>
     <string name="kind_fetch_url">打开网页</string>
     <string name="kind_mcp_write">修改工具服务器上的数据</string>
+    <string name="kind_read_file">读取受保护的文件</string>
+    <string name="kind_computer_use">与桌面交互</string>
     <string name="invariant_git_commit">提交到 git。每次都会询问，且不会记住。</string>
     <string name="invariant_git_push">推送到远程。每次都会询问，且不会记住。</string>
     <string name="invariant_git_unresolved">git 存在未解决的冲突。每次都会询问。</string>
     <string name="invariant_git_config">修改 git 配置。每次都会询问。</string>
+    <string name="invariant_project_config">修改项目钩子、规则或 MCP 配置。每次都会询问。</string>
+    <string name="invariant_secret_file">访问密钥或凭据文件。每次都会询问。</string>
 
     <string name="question_block_title">来自智能体的问题</string>
     <string name="question_answer_action">回答</string>

@@ -138,10 +138,14 @@
     <string name="kind_edit_file">파일 편집</string>
     <string name="kind_fetch_url">웹 페이지 열기</string>
     <string name="kind_mcp_write">도구 서버의 데이터 변경</string>
+    <string name="kind_read_file">보호된 파일 읽기</string>
+    <string name="kind_computer_use">데스크톱과 상호작용</string>
     <string name="invariant_git_commit">git 커밋. 항상 묻고, 기억하지 않습니다.</string>
     <string name="invariant_git_push">원격 저장소로 푸시. 항상 묻고, 기억하지 않습니다.</string>
     <string name="invariant_git_unresolved">git에 해결되지 않은 충돌이 있습니다. 항상 묻습니다.</string>
     <string name="invariant_git_config">git 설정 변경. 항상 묻습니다.</string>
+    <string name="invariant_project_config">프로젝트 훅, 규칙 또는 MCP 설정 변경. 항상 묻습니다.</string>
+    <string name="invariant_secret_file">시크릿 또는 자격 증명 파일 접근. 항상 묻습니다.</string>
 
     <string name="question_block_title">에이전트의 질문</string>
     <string name="question_answer_action">답변</string>

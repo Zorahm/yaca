@@ -46,6 +46,12 @@ data class AgentEventToolCallProgress(
 ) : AgentEvent
 
 @Serializable
+@SerialName("toolCallReviewed")
+data class AgentEventToolCallReviewed(
+    val callId: CallId,
+) : AgentEvent
+
+@Serializable
 @SerialName("toolCallFinished")
 data class AgentEventToolCallFinished(
     val callId: CallId,
@@ -80,6 +86,35 @@ data class AgentEventToolCallDenied(
 data class AgentEventSubagentUsage(
     val callId: CallId,
     val tokens: TokenCounts,
+) : AgentEvent
+
+@Serializable
+@SerialName("subagentMessage")
+data class AgentEventSubagentMessage(
+    val subagentId: SubagentId,
+    val callId: CallId,
+    val agent: String? = null,
+    val title: String? = null,
+    val text: String,
+    val at: TsMillis = TsMillis(0),
+) : AgentEvent
+
+@Serializable
+@SerialName("subagentTextDelta")
+data class AgentEventSubagentTextDelta(
+    val subagentId: SubagentId,
+    val callId: CallId,
+    val blockId: BlockId,
+    val text: String,
+) : AgentEvent
+
+@Serializable
+@SerialName("subagentThinkingDelta")
+data class AgentEventSubagentThinkingDelta(
+    val subagentId: SubagentId,
+    val callId: CallId,
+    val blockId: BlockId,
+    val text: String,
 ) : AgentEvent
 
 @Serializable

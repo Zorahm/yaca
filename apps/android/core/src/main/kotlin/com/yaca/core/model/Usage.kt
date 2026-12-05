@@ -36,10 +36,28 @@ data class ContextBreakdown(
     val mcpTools: Int = 0,
     /** What the MCP servers say about themselves in the system prompt. */
     val mcpNotes: Int = 0,
+    /** Named subagent catalog, `Task` tool schema, and `Task` calls/reports. */
+    val subagents: Int = 0,
+    /** `Decision` tool schema and `Decision` calls/answers. */
+    val decision: Int = 0,
     /** The conversation: messages, calls and their results. */
     val messages: Int = 0,
     /** Room kept for the answer and the margin before compaction; outside the context used. */
     val reserved: Int = 0,
+)
+
+@Serializable
+data class SpendPart(
+    val tokens: TokenCounts = TokenCounts(),
+    val costUsd: Double = 0.0,
+)
+
+@Serializable
+data class SpendBreakdown(
+    val main: SpendPart = SpendPart(),
+    val subagents: SpendPart = SpendPart(),
+    val decision: SpendPart = SpendPart(),
+    val other: SpendPart = SpendPart(),
 )
 
 /** What the interface shows in its state ring and its cost panel. */
@@ -57,6 +75,8 @@ data class UsageSnapshot(
     val breakdown: ContextBreakdown = ContextBreakdown(),
     /** Accumulated session cost in dollars. */
     val costUsd: Double,
+    /** Session tokens and cost split by source. */
+    val spend: SpendBreakdown = SpendBreakdown(),
 )
 
 /** Model price, in dollars per million tokens. */

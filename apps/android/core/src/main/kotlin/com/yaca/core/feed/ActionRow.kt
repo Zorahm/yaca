@@ -50,6 +50,7 @@ data class ActionRow(
      */
     val tokens: TokenCounts?,
     val preparing: Boolean = false,
+    val decisionReviewed: Boolean = false,
 )
 
 /**

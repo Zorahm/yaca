@@ -24,6 +24,7 @@
 {"type":"approveProjectSettings"}
 {"type":"setAutoCompact","on":false}
 {"type":"revertHunk","path":"src/greet.rs","hunkIndex":0}
+{"type":"updateTodos","items":[{"content":"Read src/greet.rs","status":"pending"},{"content":"Change the greeting","status":"inProgress"},{"content":"Run the tests","status":"completed"}]}
 {"type":"setMode","mode":"plan"}
 {"type":"setMode","mode":"manual"}
 {"type":"setMode","mode":"auto"}

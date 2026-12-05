@@ -69,3 +69,9 @@ data object CommandCompact : Command
 data class CommandEditSummary(
     val text: String,
 ) : Command
+
+@Serializable
+@SerialName("updateTodos")
+data class CommandUpdateTodos(
+    val items: List<TodoItem>,
+) : Command

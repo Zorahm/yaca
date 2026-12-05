@@ -138,10 +138,14 @@
     <string name="kind_edit_file">Modifier un fichier</string>
     <string name="kind_fetch_url">Ouvrir une page web</string>
     <string name="kind_mcp_write">Modifier des données sur un serveur d’outils</string>
+    <string name="kind_read_file">Lire un fichier protégé</string>
+    <string name="kind_computer_use">Interagir avec le bureau</string>
     <string name="invariant_git_commit">Commit dans git. Toujours demandé, jamais retenu.</string>
     <string name="invariant_git_push">Pousser vers un dépôt distant. Toujours demandé, jamais retenu.</string>
     <string name="invariant_git_unresolved">git a des conflits non résolus. Toujours demandé.</string>
     <string name="invariant_git_config">Modifier les réglages de git. Toujours demandé.</string>
+    <string name="invariant_project_config">Modifier les hooks, règles ou réglages MCP du projet. Toujours demandé.</string>
+    <string name="invariant_secret_file">Accéder à un fichier de secrets ou d’identifiants. Toujours demandé.</string>
 
     <string name="question_block_title">Question de l’agent</string>
     <string name="question_answer_action">Répondre</string>
