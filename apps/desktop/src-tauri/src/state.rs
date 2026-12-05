@@ -163,6 +163,12 @@ impl AppState {
             handle.subscribe(),
             stop.clone(),
         ));
+        tokio::spawn(crate::computer_overlay::watch(
+            app.clone(),
+            id.clone(),
+            handle.subscribe(),
+            stop.clone(),
+        ));
         let initial_busy = handle.state().busy;
         tokio::spawn(watch_chat_meta(
             handle.clone(),
@@ -231,6 +237,12 @@ impl AppState {
                 // was cancelled took its own stop token with it.
                 tokio::spawn(crate::notify::watch(
                     app.clone(),
+                    chat.handle.subscribe(),
+                    stop.clone(),
+                ));
+                tokio::spawn(crate::computer_overlay::watch(
+                    app.clone(),
+                    id.clone(),
                     chat.handle.subscribe(),
                     stop.clone(),
                 ));

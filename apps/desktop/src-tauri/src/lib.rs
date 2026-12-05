@@ -8,6 +8,7 @@
 mod bridge;
 mod browser;
 mod chats;
+mod computer_overlay;
 mod mcp;
 mod notify;
 mod prefs;
@@ -85,14 +86,24 @@ fn projects() -> Result<Vec<String>, String> {
     Ok(listed(&AppSettings::load(&config_dir()?)))
 }
 
-/// The application-owned parent for conversations without a project.
-#[tauri::command]
-fn chat_root() -> Result<String, String> {
-    let path = config_dir()?.join("conversations");
+fn service_root(name: &str) -> Result<String, String> {
+    let path = config_dir()?.join(name);
     std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
     Ok(project_path(&path.to_string_lossy())?
         .to_string_lossy()
         .into_owned())
+}
+
+/// The application-owned parent for conversations without a project.
+#[tauri::command]
+fn chat_root() -> Result<String, String> {
+    service_root("conversations")
+}
+
+/// The application-owned parent for Code conversations started without a project.
+#[tauri::command]
+fn scratch_root() -> Result<String, String> {
+    service_root("scratch")
 }
 
 /// Adds a project to the list without starting a chat (§9.1).
@@ -678,13 +689,19 @@ pub fn run() {
         )
         .manage(AppState::new())
         .manage(browser::Browsers::default())
+        .manage(computer_overlay::OverlayManager::new())
         .manage(remote::RemoteState::default())
         // Preferences before the first window draws anything: the shell holds
         // them (§10) and the toast watcher asks about them on every event.
         .setup(|app| {
+            let loaded_prefs = config_dir()
+                .ok()
+                .map(|dir| AppSettings::load(&dir).prefs().clone())
+                .unwrap_or_default();
+            app.state::<AppState>().set_prefs(loaded_prefs.clone());
+            app.state::<computer_overlay::OverlayManager>()
+                .init(app.handle().clone(), &loaded_prefs);
             if let Ok(dir) = config_dir() {
-                app.state::<AppState>()
-                    .set_prefs(AppSettings::load(&dir).prefs().clone());
                 let lsps = app.state::<AppState>().lsps(&dir);
                 let projects: Vec<_> = AppSettings::load(&dir)
                     .projects()
@@ -721,6 +738,7 @@ pub fn run() {
             project_entries::project_entries,
             project_entries::save_project_entry,
             chat_root,
+            scratch_root,
             add_project,
             forget_project,
             startup::project_startup,
@@ -782,6 +800,10 @@ pub fn run() {
             routing::remove_routing,
             prefs::preferences,
             prefs::set_preferences,
+            computer_overlay::computer_overlay_supported,
+            computer_overlay::set_computer_overlay_labels,
+            computer_overlay::computer_overlay_preview,
+            computer_overlay::computer_overlay_preview_active,
             tray::set_tray_labels,
             update::check_for_updates,
             update::update_status,

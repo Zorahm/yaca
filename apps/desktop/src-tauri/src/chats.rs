@@ -50,6 +50,7 @@ pub(crate) async fn open_chat(
     config.co_author_commits = state.prefs().co_author_commits;
     config.auto_compact = state.prefs().auto_compact;
     config.sandbox = state.prefs().sandbox;
+    config.computer_use = state.prefs().computer_use;
     config.web_fetch_model = yaca_core::router::attach::web_fetch_setup(&config_dir()?, &providers);
     config.web_fetch_pricing = config
         .web_fetch_model
@@ -103,6 +104,18 @@ pub(crate) async fn open_chat(
         config.app_servers.push(server.clone());
     }
 
+    // Attach the desktop overlay observer so Computer Use lights up the target
+    // window, moves the HUD bar out of the way of clicks, and honours physical Esc.
+    let computer_slot = if config.computer_use {
+        let (slot, observer) = app
+            .state::<crate::computer_overlay::OverlayManager>()
+            .prepare_observer(app.clone());
+        config.computer_observer = Some(observer);
+        Some(slot)
+    } else {
+        None
+    };
+
     let provider = if config.provider == ROUTER_ID {
         // The same code the CLI runs: the session gets the router and a model
         // list that prices each request by the model that answered.
@@ -131,9 +144,10 @@ pub(crate) async fn open_chat(
 
     // The project the chat was opened in moves to the top of the list: the
     // sidebar is read from the top down, and today's work is at the top.
+    // App-owned service folders (conversations, scratch) are never added as projects.
     let dir = config_dir()?;
     let mut settings = AppSettings::load(&dir);
-    if root != std::fs::canonicalize(dir.join("conversations")).unwrap_or_default() {
+    if !is_service_root(&dir, &root) {
         settings.remember_project(root);
         if let Err(e) = settings.save(&dir) {
             let _ = handle.send(Command::Cancel).await;
@@ -142,6 +156,9 @@ pub(crate) async fn open_chat(
     }
 
     let id = handle.id().clone();
+    if let Some(slot) = computer_slot {
+        let _ = slot.set(id.clone());
+    }
     if let Some((browser, _)) = browser {
         app.state::<browser::Browsers>().bind(id.clone(), browser);
     }
@@ -178,4 +195,43 @@ pub fn watch(app: AppHandle) {
             let _ = app.emit(CHATS_CHANGED, ());
         }
     });
+}
+
+fn is_service_root(config_dir: &std::path::Path, root: &std::path::Path) -> bool {
+    ["conversations", "scratch"]
+        .into_iter()
+        .any(|name| std::fs::canonicalize(config_dir.join(name)).ok().as_deref() == Some(root))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_service_root;
+    use std::fs;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn service_roots_are_recognized_and_user_projects_are_not() {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "yaca-chats-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let conversations = base.join("conversations");
+        let scratch = base.join("scratch");
+        let user_project = base.join("my-project");
+        fs::create_dir_all(&conversations).unwrap();
+        fs::create_dir_all(&scratch).unwrap();
+        fs::create_dir_all(&user_project).unwrap();
+
+        let canon_conv = fs::canonicalize(&conversations).unwrap();
+        let canon_scratch = fs::canonicalize(&scratch).unwrap();
+        let canon_proj = fs::canonicalize(&user_project).unwrap();
+
+        assert!(is_service_root(&base, &canon_conv));
+        assert!(is_service_root(&base, &canon_scratch));
+        assert!(!is_service_root(&base, &canon_proj));
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

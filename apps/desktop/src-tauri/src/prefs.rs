@@ -61,6 +61,83 @@ pub enum Language {
     System,
 }
 
+/// Brightness of the animated edge glow around the window the agent controls.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub enum GlowBrightness {
+    #[default]
+    Soft,
+    Medium,
+    Bright,
+}
+
+impl GlowBrightness {
+    pub fn next(self) -> Self {
+        match self {
+            GlowBrightness::Soft => GlowBrightness::Medium,
+            GlowBrightness::Medium => GlowBrightness::Bright,
+            GlowBrightness::Bright => GlowBrightness::Soft,
+        }
+    }
+
+    pub fn strength(self) -> f32 {
+        match self {
+            GlowBrightness::Soft => 0.55,
+            GlowBrightness::Medium => 0.78,
+            GlowBrightness::Bright => 1.0,
+        }
+    }
+}
+
+/// Colour palette of the edge glow around the active window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub enum GlowStyle {
+    /// Cool blue-to-violet aurora glow.
+    #[default]
+    Aurora,
+    /// Yaca's signature graphite-and-teal glow.
+    Teal,
+}
+
+impl GlowStyle {
+    pub fn toggle(self) -> Self {
+        match self {
+            GlowStyle::Aurora => GlowStyle::Teal,
+            GlowStyle::Teal => GlowStyle::Aurora,
+        }
+    }
+}
+
+/// Resting anchor of the floating Computer Use status bar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "kebab-case")]
+pub enum OverlayBarDock {
+    TopLeft,
+    #[default]
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+    /// Positioned manually by dragging away from the six dock anchors.
+    Free,
+}
+
+impl OverlayBarDock {
+    pub const DOCKS: [OverlayBarDock; 6] = [
+        OverlayBarDock::TopLeft,
+        OverlayBarDock::TopCenter,
+        OverlayBarDock::TopRight,
+        OverlayBarDock::BottomLeft,
+        OverlayBarDock::BottomCenter,
+        OverlayBarDock::BottomRight,
+    ];
+}
+
 /// The whole of what §10's "Appearance" and "Notifications and language" hold.
 ///
 /// One flat struct rather than one per section: the sections are a way of
@@ -115,6 +192,35 @@ pub struct Preferences {
     /// Run shell commands inside an OS sandbox (`bwrap` on Linux,
     /// `sandbox-exec` on macOS, strict Job Object UI limits on Windows).
     pub sandbox: bool,
+    /// Enable native OS Computer Use tools (screenshots, accessibility tree,
+    /// mouse/keyboard emulation, and window management) in new chats.
+    /// Every action still requires explicit human permission, and pressing
+    /// physical Esc halts input immediately.
+    pub computer_use: bool,
+    /// Show the animated edge glow around the window the agent is controlling.
+    pub computer_use_glow: bool,
+    /// Brightness preset for the Computer Use edge glow.
+    pub computer_use_glow_brightness: GlowBrightness,
+    /// Colour palette for the Computer Use edge glow.
+    pub computer_use_glow_style: GlowStyle,
+    /// Show the floating status & stop bar while Computer Use is active.
+    pub computer_use_bar: bool,
+    /// Dock position of the floating Computer Use status bar.
+    pub computer_use_bar_dock: OverlayBarDock,
+    /// Saved horizontal position (0..=1000 permille of free work-area width)
+    /// when `computer_use_bar_dock` is `Free`.
+    pub computer_use_bar_x: Option<u16>,
+    /// Saved vertical position (0..=1000 permille of free work-area height)
+    /// when `computer_use_bar_dock` is `Free`.
+    pub computer_use_bar_y: Option<u16>,
+    /// Draw a brief expanding ring where Computer Use clicks.
+    pub computer_use_click_ripple: bool,
+    /// Allow the glow and floating bar to appear in screen recordings
+    /// (when off, Windows excludes them from capture via `WDA_EXCLUDEFROMCAPTURE`).
+    pub computer_use_show_in_recordings: bool,
+    /// Allow adding, removing, and switching task statuses directly in the
+    /// feed's todo list. Off by default for a clean read-only checklist.
+    pub editable_todos: bool,
 }
 
 impl Default for Preferences {
@@ -132,6 +238,17 @@ impl Default for Preferences {
             check_updates: true,
             auto_compact: true,
             sandbox: false,
+            computer_use: true,
+            computer_use_glow: true,
+            computer_use_glow_brightness: GlowBrightness::default(),
+            computer_use_glow_style: GlowStyle::default(),
+            computer_use_bar: true,
+            computer_use_bar_dock: OverlayBarDock::default(),
+            computer_use_bar_x: None,
+            computer_use_bar_y: None,
+            computer_use_click_ripple: true,
+            computer_use_show_in_recordings: false,
+            editable_todos: false,
         }
     }
 }
@@ -162,15 +279,12 @@ pub fn preferences(state: tauri::State<'_, crate::state::AppState>) -> Preferenc
 /// the human sees is what they picked — a window that snapped back to the old
 /// theme while the error message said "could not write" would be telling two
 /// stories at once.
-#[tauri::command]
-pub fn set_preferences(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, crate::state::AppState>,
-    prefs: Preferences,
-) -> Result<(), String> {
-    use tauri::Emitter;
+pub fn apply_preferences(app: &tauri::AppHandle, prefs: Preferences) -> Result<(), String> {
+    use tauri::{Emitter, Manager};
 
-    state.set_prefs(prefs.clone());
+    app.state::<crate::state::AppState>().set_prefs(prefs.clone());
+    app.state::<crate::computer_overlay::OverlayManager>()
+        .apply_prefs(&prefs);
     let _ = app.emit(PREFS_CHANNEL, prefs.clone());
 
     let dir = crate::config_dir()?;
@@ -179,6 +293,15 @@ pub fn set_preferences(
     settings
         .save(&dir)
         .map_err(|e| format!("could not write settings: {e}"))
+}
+
+#[tauri::command]
+pub fn set_preferences(
+    app: tauri::AppHandle,
+    _state: tauri::State<'_, crate::state::AppState>,
+    prefs: Preferences,
+) -> Result<(), String> {
+    apply_preferences(&app, prefs)
 }
 
 #[cfg(test)]
@@ -196,6 +319,15 @@ mod tests {
         assert!(!prefs.co_author_commits);
         assert_eq!(prefs.shell, ShellChoice::Auto);
         assert!(prefs.check_updates);
+        assert!(prefs.computer_use);
+        assert!(prefs.computer_use_glow);
+        assert_eq!(prefs.computer_use_glow_brightness, GlowBrightness::Soft);
+        assert_eq!(prefs.computer_use_glow_style, GlowStyle::Aurora);
+        assert!(prefs.computer_use_bar);
+        assert_eq!(prefs.computer_use_bar_dock, OverlayBarDock::TopCenter);
+        assert!(prefs.computer_use_click_ripple);
+        assert!(!prefs.computer_use_show_in_recordings);
+        assert!(!prefs.editable_todos);
     }
 
     /// A file from a build that knew fewer fields keeps the rest as they were.

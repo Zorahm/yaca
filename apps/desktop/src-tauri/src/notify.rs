@@ -275,6 +275,7 @@ mod tests {
                 options: Vec::new(),
                 allow_other: true,
                 multi_select: false,
+                other_placeholder: None,
             },
         };
         let asked = unattended(true, false, &event).expect("no toast for a question");
