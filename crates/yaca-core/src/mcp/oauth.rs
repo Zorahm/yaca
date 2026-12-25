@@ -587,6 +587,7 @@ async fn register_client(
     Ok((id, body["client_secret"].as_str().map(str::to_string)))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn authorize_url(
     endpoint: &str,
     client_id: &str,

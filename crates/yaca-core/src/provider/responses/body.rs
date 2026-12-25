@@ -142,11 +142,10 @@ fn push_assistant(items: &mut Vec<Value>, msg: &Message) {
     let mut text_parts = Vec::new();
     for block in &msg.content {
         match block {
-            ContentBlock::Text { text } => {
-                if !text.is_empty() {
-                    text_parts.push(json!({ "type": "output_text", "text": text }));
-                }
+            ContentBlock::Text { text } if !text.is_empty() => {
+                text_parts.push(json!({ "type": "output_text", "text": text }));
             }
+            ContentBlock::Text { .. } => {}
             ContentBlock::ToolUse {
                 id, name, input, ..
             } => {

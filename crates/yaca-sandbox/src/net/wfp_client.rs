@@ -4,7 +4,7 @@
 //! Online (`AllowlistProxy`) mode refuses to start.
 
 use crate::error::{Result, SandboxError};
-use crate::net::broker_proto::{BrokerRequest, BrokerResponse, NET_BROKER_PIPE};
+use crate::net::broker_proto::{BrokerRequest, BrokerResponse};
 
 /// Active WFP loopback pinhole lease; automatically closes on `Drop`.
 pub struct WfpLease {
@@ -68,6 +68,7 @@ pub fn open_loopback(app_container_sid: &str, port: u16) -> Result<WfpLease> {
 
 #[cfg(windows)]
 fn send_request(req: &BrokerRequest) -> Result<BrokerResponse> {
+    use crate::net::broker_proto::NET_BROKER_PIPE;
     use std::io::{BufRead, BufReader, Write};
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::FromRawHandle;

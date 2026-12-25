@@ -105,7 +105,6 @@ pub fn model_infos() -> Vec<ModelInfo> {
             decision: false,
             field_sources: None,
             openrouter_routing: None,
-            priority_paygo: false,
         })
         .collect()
 }

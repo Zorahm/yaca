@@ -6,8 +6,10 @@
 //! without the move the window would open as if for the first time. The move
 //! itself is the core's ([`yaca_core::legacy`]); this is only where it points.
 
+#[cfg(windows)]
 use std::path::PathBuf;
 
+#[cfg(windows)]
 use yaca_core::legacy;
 
 /// Moves the profile before the webview opens it.

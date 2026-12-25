@@ -202,7 +202,7 @@ where
             .as_ref()
             .and_then(|c| c.iss.clone())
             .or_else(|| access_claims.as_ref().and_then(|c| c.iss.clone()))
-            .or_else(|| Some(endpoints.issuer)),
+            .or(Some(endpoints.issuer)),
         sub: id_claims
             .as_ref()
             .and_then(|c| c.sub.clone())

@@ -283,10 +283,9 @@ fn is_pid_alive(pid: u32) -> bool {
     if raw <= 0 {
         return false;
     }
-    unsafe {
-        let rc = libc::kill(raw, 0);
-        rc == 0 || *libc::__errno_location() == libc::EPERM
-    }
+    // SAFETY: signal 0 only checks whether the process exists.
+    let rc = unsafe { libc::kill(raw, 0) };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 #[cfg(test)]

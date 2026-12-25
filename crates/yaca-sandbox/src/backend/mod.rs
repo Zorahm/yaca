@@ -93,9 +93,13 @@ pub struct SlotHandle {
     pub token_broker: Arc<TokenBroker>,
     pub cancel: CancellationToken,
     pub(crate) registry_placeholders: BTreeMap<String, String>,
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) applied_acls: Mutex<Vec<(PathBuf, bool)>>,
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) proxy: Mutex<Option<EgressProxy>>,
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) wfp_lease: Mutex<Option<WfpLease>>,
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) cred_server_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) pool_lease: Mutex<Option<PoolLease>>,
     #[cfg(windows)]

@@ -406,18 +406,17 @@ mod tests {
     use crate::usage::{ContextSource, Pricing, TokenCounts};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    type ScriptedResult = Result<Vec<Result<ProviderEvent, ProviderError>>, ProviderError>;
+
     struct ScriptedProvider {
         id: String,
-        results: Mutex<Vec<Result<Vec<Result<ProviderEvent, ProviderError>>, ProviderError>>>,
+        results: Mutex<Vec<ScriptedResult>>,
         seen: Mutex<Vec<ProviderRequest>>,
         calls: AtomicUsize,
     }
 
     impl ScriptedProvider {
-        fn new(
-            id: &str,
-            results: Vec<Result<Vec<Result<ProviderEvent, ProviderError>>, ProviderError>>,
-        ) -> Arc<Self> {
+        fn new(id: &str, results: Vec<ScriptedResult>) -> Arc<Self> {
             Arc::new(Self {
                 id: id.into(),
                 results: Mutex::new(results),

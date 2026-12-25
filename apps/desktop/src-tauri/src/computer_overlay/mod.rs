@@ -10,6 +10,8 @@
 //! [`ComputerObserver`] and [`AgentEvent`] on the session stream, while this shell
 //! module translates them into native OS overlays.
 
+#![cfg_attr(not(windows), allow(dead_code))]
+
 pub mod glow;
 
 #[cfg(windows)]

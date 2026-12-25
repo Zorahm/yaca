@@ -83,14 +83,15 @@ pub(crate) fn fetch_with_opts(
                 return Err("remote file:// UNC git URLs are not supported".into());
             }
         }
-    } else if !allow_file
-        && !(url_lower.starts_with("https://")
+    } else {
+        let is_remote = url_lower.starts_with("https://")
             || url_lower.starts_with("http://")
             || url_lower.starts_with("ssh://")
             || url_lower.starts_with("git://")
-            || url_trimmed.starts_with("git@"))
-    {
-        return Err("local path git sources are not allowed from a remote marketplace".into());
+            || url_trimmed.starts_with("git@");
+        if !allow_file && !is_remote {
+            return Err("local path git sources are not allowed from a remote marketplace".into());
+        }
     }
     let what = revision.unwrap_or("HEAD").trim();
     if what.is_empty() || what.starts_with('-') {

@@ -790,12 +790,12 @@ fn normalize_date(raw: &str) -> Option<String> {
             return Some(prefix.to_string());
         }
     }
-    if s.len() == 7 && s.as_bytes()[4] == b'-' {
-        if s[0..4].bytes().all(|b| b.is_ascii_digit())
-            && s[5..7].bytes().all(|b| b.is_ascii_digit())
-        {
-            return Some(format!("{s}-01"));
-        }
+    if s.len() == 7
+        && s.as_bytes()[4] == b'-'
+        && s[0..4].bytes().all(|b| b.is_ascii_digit())
+        && s[5..7].bytes().all(|b| b.is_ascii_digit())
+    {
+        return Some(format!("{s}-01"));
     }
     None
 }

@@ -176,7 +176,7 @@ pub fn open_project_instructions(app: tauri::AppHandle, project: String) -> Resu
             .arg(&target)
             .spawn()
             .map_err(|e| e.to_string())?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(target_os = "macos"))]
     {

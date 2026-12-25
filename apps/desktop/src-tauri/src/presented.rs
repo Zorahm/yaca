@@ -451,10 +451,11 @@ mod tests {
         assert_eq!(statuses[0].size_bytes, Some(6));
         assert!(statuses[0].mtime_ms.is_some());
 
-        for idx in 1..5 {
-            assert!(!statuses[idx].exists, "index {idx} should not exist");
-            assert_eq!(statuses[idx].size_bytes, None);
-            assert_eq!(statuses[idx].mtime_ms, None);
+        for (offset, status) in statuses[1..5].iter().enumerate() {
+            let idx = offset + 1;
+            assert!(!status.exists, "index {idx} should not exist");
+            assert_eq!(status.size_bytes, None);
+            assert_eq!(status.mtime_ms, None);
         }
     }
 }

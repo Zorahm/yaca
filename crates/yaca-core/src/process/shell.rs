@@ -400,7 +400,7 @@ impl ChildExit {
 
 /// Process handle returned by [`spawn`] and [`spawn_in_sandbox`].
 pub enum ChildHandle {
-    Tokio(Child),
+    Tokio(Box<Child>),
     Sandboxed(Box<dyn yaca_sandbox::SandboxedWait>),
 }
 
@@ -567,7 +567,7 @@ fn spawn_with_sandbox(
     }
 
     Ok(Spawned {
-        child: ChildHandle::Tokio(child),
+        child: ChildHandle::Tokio(Box::new(child)),
         pid,
         output,
         job,

@@ -13,6 +13,7 @@ use super::{
     TypeMethod, UiNode, WindowAction, WindowId, WindowInfo,
 };
 
+#[derive(Default)]
 pub struct MacOsBackend;
 
 impl MacOsBackend {

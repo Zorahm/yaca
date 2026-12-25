@@ -139,15 +139,15 @@ fn push(app: &AppHandle, body: &str) {
 
     tauri::async_runtime::spawn_blocking(move || {
         let mut binding = notify_rust::Notification::new();
-        let mut toast = binding.summary(TITLE).body(&body);
+        binding.summary(TITLE).body(&body);
         #[cfg(windows)]
         {
-            toast = toast.app_id(&identifier);
+            binding.app_id(&identifier);
         }
         #[cfg(not(windows))]
         let _ = identifier;
 
-        match toast.show() {
+        match binding.show() {
             Ok(handle) => handle.wait_for_action(|action| {
                 // Windows names the click on the toast body "default";
                 // everything else is dismissal and other outcomes whose

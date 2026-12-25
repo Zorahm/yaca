@@ -194,7 +194,7 @@ pub fn build_provider_param(
     let selected = model
         .map(|m| normalize_slugs(&m.providers))
         .unwrap_or_default();
-    let allow_fallbacks = model.map_or(true, |m| m.allow_fallbacks);
+    let allow_fallbacks = model.is_none_or(|m| m.allow_fallbacks);
 
     let mut obj = Map::new();
 

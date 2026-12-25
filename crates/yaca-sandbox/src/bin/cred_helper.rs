@@ -93,7 +93,7 @@ fn extract_host_from_prompt(prompt: &str) -> Option<String> {
         .nth(1)
         .or_else(|| prompt.split("http://").nth(1))?;
     let end = after_scheme
-        .find(|c: char| matches!(c, '/' | '\'' | '"' | ':' | ' '))
+        .find(['/', '\'', '"', ':', ' '])
         .unwrap_or(after_scheme.len());
     let raw = after_scheme[..end].trim();
     let host = raw.rsplit('@').next().unwrap_or(raw);
