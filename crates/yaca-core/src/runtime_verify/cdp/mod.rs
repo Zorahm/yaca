@@ -815,7 +815,6 @@ async fn spawn_browser_once(
     cmd.creation_flags(crate::process::shell::CREATE_NO_WINDOW);
     #[cfg(unix)]
     {
-        use std::os::unix::process::CommandExt;
         unsafe {
             cmd.pre_exec(|| {
                 libc::setpgid(0, 0);

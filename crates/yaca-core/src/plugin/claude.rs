@@ -94,11 +94,9 @@ pub fn load(root: &Path, fallback_name: Option<&str>) -> Result<Contents, String
         && c.mcp_servers.is_empty()
         && c.lsp_servers.is_empty()
         && c.hooks.is_empty();
-    for (key, default, what) in [("outputStyles", "output-styles", "output styles")] {
-        if fields.contains_key(key) || root.join(default).exists() {
-            c.notes
-                .push(format!("{what} of the plugin are not supported in Yaca"));
-        }
+    if fields.contains_key("outputStyles") || root.join("output-styles").exists() {
+        c.notes
+            .push("output styles of the plugin are not supported in Yaca".into());
     }
     if empty && c.notes.is_empty() {
         c.notes

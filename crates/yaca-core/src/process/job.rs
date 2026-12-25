@@ -29,6 +29,11 @@ pub struct JobGuard {
 #[cfg(not(windows))]
 pub struct JobGuard;
 
+#[cfg(not(windows))]
+impl Drop for JobGuard {
+    fn drop(&mut self) {}
+}
+
 // SAFETY: A Windows Job Object HANDLE is an opaque kernel handle safe to move
 // across threads and share references to; it is closed once in `Drop`.
 #[cfg(windows)]

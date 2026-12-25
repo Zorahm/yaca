@@ -453,11 +453,7 @@ pub(crate) fn passes_hard_filter(
         .as_ref()
         .is_some_and(|s| s.has_provider_api());
     let matched_catalog = sig.is_some_and(|s| s.matched_catalog);
-    if !has_provider_api && !matched_catalog {
-        return false;
-    }
-
-    true
+    has_provider_api || matched_catalog
 }
 
 pub(crate) fn is_decision_candidate(model: &ModelInfo) -> bool {

@@ -230,7 +230,7 @@ pub fn audit_env(root: &Path) -> EnvAuditResult {
 pub fn placeholder_for(key: &str) -> String {
     let hash = blake3::hash(key.as_bytes());
     let hex = hash.to_hex();
-    format!("YACA_BLOCKED_SECRET_{}", &hex[..8].to_ascii_uppercase())
+    format!("YACA_BLOCKED_SECRET_{}", hex[..8].to_ascii_uppercase())
 }
 
 /// Parses standard `.env` syntax (`KEY=VALUE`, `export KEY=VALUE`, quotes, comments).
@@ -467,12 +467,8 @@ fn is_excluded_from_worktree(rel: &str) -> bool {
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if (file_name == ".env" || file_name.starts_with(".env."))
+    (file_name == ".env" || file_name.starts_with(".env."))
         && !SAFE_ENV_FILES.contains(&file_name.as_str())
-    {
-        return true;
-    }
-    false
 }
 
 impl Drop for VerifyWorktree {
