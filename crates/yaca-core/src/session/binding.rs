@@ -41,7 +41,7 @@ use super::turn::Worker;
 #[serde(transparent)]
 pub struct Fingerprint(String);
 
-pub fn fingerprint(system: &str, tools: &[ToolSchema]) -> Fingerprint {
+pub fn fingerprint(model: &str, system: &str, tools: &[ToolSchema]) -> Fingerprint {
     let mut tools: Vec<_> = tools
         .iter()
         .map(|t| {
@@ -56,6 +56,8 @@ pub fn fingerprint(system: &str, tools: &[ToolSchema]) -> Fingerprint {
     tools.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
 
     let mut hasher = blake3::Hasher::new();
+    hasher.update(model.as_bytes());
+    hasher.update(&[0]);
     hasher.update(system.as_bytes());
     hasher.update(&[0]);
     hasher.update(serde_json::Value::Array(tools).to_string().as_bytes());
@@ -95,16 +97,20 @@ mod tests {
     #[test]
     fn the_same_prefix_gives_the_same_fingerprint() {
         let tools = [tool("Read", "Reads a file.")];
-        assert_eq!(fingerprint("prompt", &tools), fingerprint("prompt", &tools));
+        assert_eq!(
+            fingerprint("m1", "prompt", &tools),
+            fingerprint("m1", "prompt", &tools)
+        );
     }
 
     #[test]
-    fn the_prompt_and_each_tool_are_part_of_it() {
+    fn the_prompt_model_and_each_tool_are_part_of_it() {
         let tools = [tool("Read", "Reads a file.")];
-        let base = fingerprint("prompt", &tools);
-        assert_ne!(base, fingerprint("prompt, edited", &tools));
-        assert_ne!(base, fingerprint("prompt", &[tool("Read", "Reads it.")]));
-        assert_ne!(base, fingerprint("prompt", &[]));
+        let base = fingerprint("m1", "prompt", &tools);
+        assert_ne!(base, fingerprint("m2", "prompt", &tools));
+        assert_ne!(base, fingerprint("m1", "prompt, edited", &tools));
+        assert_ne!(base, fingerprint("m1", "prompt", &[tool("Read", "Reads it.")]));
+        assert_ne!(base, fingerprint("m1", "prompt", &[]));
     }
 
     #[test]
@@ -112,8 +118,8 @@ mod tests {
         let a = tool("a", "A.");
         let b = tool("b", "B.");
         assert_eq!(
-            fingerprint("p", &[a.clone(), b.clone()]),
-            fingerprint("p", &[b, a])
+            fingerprint("m1", "p", &[a.clone(), b.clone()]),
+            fingerprint("m1", "p", &[b, a])
         );
     }
 }

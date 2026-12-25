@@ -21,6 +21,8 @@ pub(crate) const OUTBOX_CAPACITY: usize = 1024;
 const PING_EVERY: Duration = Duration::from_secs(30);
 /// Bounds the close frame, so a peer that has stopped reading cannot hold the task.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
+/// Bounds any single WebSocket send so a slow/stalled peer drops promptly.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub(crate) struct Outbox(mpsc::Sender<ServerMessage>);
@@ -36,11 +38,41 @@ impl Outbox {
         self.0.send(message).await.is_ok()
     }
 
+    /// Queues a message, stopping early if `token` is cancelled so a full
+    /// outbox never pins background watchers after disconnect or revoke.
+    pub(crate) async fn send_until(
+        &self,
+        message: ServerMessage,
+        token: &CancellationToken,
+    ) -> bool {
+        tokio::select! {
+            () = token.cancelled() => false,
+            res = self.0.send(message) => res.is_ok(),
+        }
+    }
+
     /// Queues a message only if there is room. `false` when the queue is full or
     /// the connection is gone; in both cases the caller must not wait, because the
     /// wait would hold up everything else behind this client.
     pub(crate) fn try_send(&self, message: ServerMessage) -> bool {
         self.0.try_send(message).is_ok()
+    }
+}
+
+async fn send_frame<S>(
+    sink: &mut S,
+    frame: Message,
+    token: &CancellationToken,
+) -> bool
+where
+    S: Sink<Message> + Unpin,
+{
+    tokio::select! {
+        () = token.cancelled() => {
+            let _ = timeout(CLOSE_WAIT, sink.send(Message::Close(None))).await;
+            false
+        }
+        res = timeout(WRITE_TIMEOUT, sink.send(frame)) => matches!(res, Ok(Ok(()))),
     }
 }
 
@@ -64,12 +96,12 @@ pub(crate) async fn run<S>(
             message = messages.recv() => {
                 let Some(message) = message else { break };
                 let Some(frame) = encode(&message) else { continue };
-                if sink.send(frame).await.is_err() {
+                if !send_frame(&mut sink, frame, &token).await {
                     break;
                 }
             }
             _ = ping.tick() => {
-                if sink.send(Message::Ping(Default::default())).await.is_err() {
+                if !send_frame(&mut sink, Message::Ping(Default::default()), &token).await {
                     break;
                 }
             }

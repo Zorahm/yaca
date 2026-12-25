@@ -85,7 +85,9 @@ impl Host for DesktopHost {
     }
 
     fn models(&self) -> Result<Vec<ModelInfo>, String> {
-        crate::providers::models()
+        let mut all = crate::providers::models()?;
+        all.retain(|m| !m.decision && m.provider_id != yaca_core::provider::registry::DECISION_ID);
+        Ok(all)
     }
 
     async fn open_chat(
@@ -97,15 +99,20 @@ impl Host for DesktopHost {
         self.allowed_project(project)?;
         let _opening = self.opening.lock().await;
         if let Some(id) = &resume {
-            // Already running: hand back the live one. Its project is the one it was
-            // opened in, which is the name the phone's list already uses for it.
+            // Already running: hand back the live one only when it belongs to `project`.
             if let Some(live) = self.chat(id) {
+                let same_project = crate::project_path(&live.project)
+                    .ok()
+                    .zip(crate::project_path(project).ok())
+                    .is_some_and(|(a, b)| a == b);
+                if !same_project {
+                    return Err(format!("session {id} does not belong to {project}"));
+                }
                 return Ok(live);
             }
         }
         let startup = startup.map(|s| Startup {
             mode: s.mode,
-            profile: s.profile,
             provider: s.provider,
             model: s.model,
             effort: s.effort,

@@ -40,6 +40,64 @@ pub struct Asked {
     poll_error: Option<String>,
 }
 
+fn endpoint_origin(raw: &str) -> Option<(String, String, u16)> {
+    let url = tauri::Url::parse(raw.trim()).ok()?;
+    let scheme = url.scheme().to_ascii_lowercase();
+    let host = url
+        .host_str()?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let port = url.port_or_known_default()?;
+    Some((scheme, host, port))
+}
+
+fn is_forbidden_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_link_local() || v4.is_unspecified() || v4.is_multicast(),
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return mapped.is_link_local() || mapped.is_unspecified() || mapped.is_multicast();
+            }
+            let seg0 = v6.segments()[0];
+            (seg0 & 0xffc0) == 0xfe80 || v6.is_unspecified() || v6.is_multicast()
+        }
+    }
+}
+
+fn validate_provider_url(raw: &str) -> Result<(), String> {
+    let url = tauri::Url::parse(raw.trim()).map_err(|e| format!("invalid provider URL: {e}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("provider URL must use http or https".into());
+    }
+    let host_raw = url.host_str().ok_or("provider URL must include a host")?;
+    let host = host_raw
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host == "metadata.google.internal" {
+        return Err("provider URL host is not allowed".into());
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if is_forbidden_ip(ip) {
+            return Err("provider URL cannot target a link-local or unspecified address".into());
+        }
+        return Ok(());
+    }
+    if let Some(port) = url.port_or_known_default() {
+        if let Ok(addrs) = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port)) {
+            for addr in addrs {
+                if is_forbidden_ip(addr.ip()) {
+                    return Err("provider URL resolves to a disallowed address".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Asks the saved provider and writes its answer down (`models::refresh`);
 /// `saved` is the list to answer with if it refuses.
 async fn ask(dir: &Path, saved: Providers, id: &str) -> Asked {
@@ -67,17 +125,20 @@ pub fn providers() -> Result<Providers, String> {
 /// model list remains in the form after a failed draft lookup.
 #[tauri::command]
 pub async fn save_provider(app: tauri::AppHandle, spec: ProviderSpec) -> Result<Asked, String> {
+    validate_provider_url(&spec.base_url)?;
     let dir = config_dir()?;
     let id = spec.id.clone();
-    let mut providers = Providers::load(&dir).map_err(|e| e.to_string())?;
-    let needs_poll = spec.models.is_empty()
-        || providers.get(&id).is_none_or(|previous| {
-            previous.base_url != spec.base_url
-                || previous.protocol != spec.protocol
-                || previous.headers != spec.headers
-        });
-    providers.put(spec);
-    providers.save(&dir).map_err(|e| e.to_string())?;
+    let (providers, needs_poll) = Providers::update(&dir, |providers| {
+        let needs_poll = spec.models.is_empty()
+            || providers.get(&id).is_none_or(|previous| {
+                previous.base_url != spec.base_url
+                    || previous.protocol != spec.protocol
+                    || previous.headers != spec.headers
+            });
+        providers.put(spec);
+        Ok(needs_poll)
+    })
+    .map_err(|e| e.to_string())?;
 
     let asked = if needs_poll {
         ask(&dir, providers, &id).await
@@ -107,12 +168,49 @@ pub async fn ask_provider(app: tauri::AppHandle, id: String) -> Result<Asked, St
     Ok(asked)
 }
 
+/// Re-runs smart auto-enable selection on a saved provider's models.
+#[tauri::command]
+pub async fn pick_current_models(app: tauri::AppHandle, id: String) -> Result<Providers, String> {
+    let dir = config_dir()?;
+    let providers = models::pick_current(&dir, &id)
+        .await
+        .map_err(|e| e.to_string())?;
+    announce(&app);
+    Ok(providers)
+}
+
+/// Enables a disabled model in `providers.json` (used for one-click enable in
+/// the chat model selector).
+#[tauri::command]
+pub fn enable_model(
+    app: tauri::AppHandle,
+    provider: String,
+    model: String,
+) -> Result<Providers, String> {
+    let dir = config_dir()?;
+    let providers = models::set_model_enabled(&dir, &provider, &model, true)
+        .map_err(|e| e.to_string())?;
+    announce(&app);
+    Ok(providers)
+}
+
+/// Lazily fetches available inference endpoints for an OpenRouter model
+/// (`GET /api/v1/models/{author}/{slug}/endpoints`), cached in memory.
+#[tauri::command]
+pub async fn openrouter_model_endpoints(
+    model_id: String,
+    force_refresh: Option<bool>,
+) -> Result<Vec<yaca_core::provider::openrouter::OpenRouterEndpoint>, String> {
+    yaca_core::provider::openrouter::fetch_endpoints(&model_id, force_refresh.unwrap_or(false))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn delete_provider(app: tauri::AppHandle, id: String) -> Result<Providers, String> {
     let dir = config_dir()?;
-    let mut providers = Providers::load(&dir).map_err(|e| e.to_string())?;
-    providers.remove(&id).map_err(|e| e.to_string())?;
-    providers.save(&dir).map_err(|e| e.to_string())?;
+    let (providers, ()) = Providers::update(&dir, |providers| providers.remove(&id))
+        .map_err(|e| e.to_string())?;
     announce(&app);
     Ok(providers)
 }
@@ -127,7 +225,25 @@ pub fn delete_provider(app: tauri::AppHandle, id: String) -> Result<Providers, S
 /// nothing in the registry should change.
 #[tauri::command]
 pub async fn discover_models(spec: ProviderSpec) -> Result<Vec<ModelInfo>, String> {
-    models::discover(&spec, models::stored_key(&spec).as_deref())
+    validate_provider_url(&spec.base_url)?;
+    let stored = models::stored_key(&spec);
+    if stored.is_some() {
+        let dir = config_dir()?;
+        let providers = Providers::load(&dir).map_err(|e| e.to_string())?;
+        let defaults = Providers::default();
+        let expected_origin = providers
+            .get(&spec.id)
+            .or_else(|| defaults.get(&spec.id))
+            .and_then(|saved| endpoint_origin(&saved.base_url));
+        let candidate_origin = endpoint_origin(&spec.base_url);
+        if expected_origin.is_none() || expected_origin != candidate_origin {
+            return Err(format!(
+                "stored API key for \"{}\" cannot be sent to an unsaved endpoint origin; save the provider first",
+                spec.id
+            ));
+        }
+    }
+    models::discover(&spec, stored.as_deref())
         .await
         .map_err(|e| e.to_string())
 }
@@ -235,4 +351,85 @@ pub async fn model_residency(provider: String) -> Result<HashMap<String, bool>, 
     models::residency(spec, models::stored_key(spec).as_deref())
         .await
         .map_err(|e| e.to_string())
+}
+
+fn chatgpt_cancel_slot() -> &'static std::sync::Mutex<Option<tokio_util::sync::CancellationToken>> {
+    static SLOT: std::sync::OnceLock<
+        std::sync::Mutex<Option<tokio_util::sync::CancellationToken>>,
+    > = std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+#[tauri::command]
+pub fn chatgpt_auth_status() -> Result<yaca_core::provider::chatgpt_oauth::ChatGptAuthStatus, String> {
+    yaca_core::provider::chatgpt_oauth::status(&config_dir()?).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn chatgpt_sign_in(
+    app: tauri::AppHandle,
+    profile_id: Option<String>,
+) -> Result<yaca_core::provider::chatgpt_oauth::ChatGptAuthStatus, String> {
+    let dir = config_dir()?;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    {
+        let mut slot = chatgpt_cancel_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(prev) = slot.replace(cancel.clone()) {
+            prev.cancel();
+        }
+    }
+    let result = yaca_core::provider::chatgpt_oauth::sign_in(
+        &dir,
+        profile_id.as_deref(),
+        cancel.clone(),
+        yaca_core::provider::chatgpt_oauth::open_in_browser,
+    )
+    .await;
+    {
+        let mut slot = chatgpt_cancel_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|c| c.is_cancelled() == cancel.is_cancelled()) {
+            *slot = None;
+        }
+    }
+    let status = result.map_err(|e| e.to_string())?;
+    announce(&app);
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn chatgpt_cancel_sign_in() {
+    if let Some(token) = chatgpt_cancel_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
+        token.cancel();
+    }
+}
+
+#[tauri::command]
+pub fn chatgpt_set_active_profile(
+    app: tauri::AppHandle,
+    profile_id: String,
+) -> Result<yaca_core::provider::chatgpt_oauth::ChatGptAuthStatus, String> {
+    let status = yaca_core::provider::chatgpt_oauth::set_active_profile(&config_dir()?, &profile_id)
+        .map_err(|e| e.to_string())?;
+    announce(&app);
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn chatgpt_logout(
+    app: tauri::AppHandle,
+    profile_id: String,
+) -> Result<yaca_core::provider::chatgpt_oauth::ChatGptLogoutResult, String> {
+    let result = yaca_core::provider::chatgpt_oauth::logout(&config_dir()?, &profile_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    announce(&app);
+    Ok(result)
 }

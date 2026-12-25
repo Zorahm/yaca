@@ -96,6 +96,110 @@ pub fn is_read_only_in(command: &str, dirs: &[&Path]) -> bool {
     })
 }
 
+/// Workspace-bounded variant of [`is_read_only_in`]: also returns `false` if
+/// `cwd` lies outside `ws` or any command argument points outside `ws`.
+pub fn is_read_only_in_workspace(
+    command: &str,
+    ws: &crate::workspace::Workspace,
+    cwd: &Path,
+) -> bool {
+    if ws.is_outside(cwd) {
+        return false;
+    }
+    let mut dirs = vec![cwd];
+    dirs.extend(ws.roots());
+    if !is_read_only_in(command, &dirs) {
+        return false;
+    }
+    DIALECTS.iter().all(|&dialect| {
+        let line = parse(command, dialect);
+        line.commands
+            .iter()
+            .all(|simple| args_stay_inside_workspace(simple, ws, cwd))
+    })
+}
+
+fn args_stay_inside_workspace(
+    simple: &Simple,
+    ws: &crate::workspace::Workspace,
+    cwd: &Path,
+) -> bool {
+    let is_git = simple
+        .words
+        .first()
+        .and_then(|w| program_name(&w.text))
+        .as_deref()
+        == Some("git");
+    for word in simple.words.iter().skip(1) {
+        let raw = word.text.as_str();
+        let candidates = split_flag_value(raw);
+        for tok in candidates {
+            if tok.is_empty() || (is_git && tok.contains(':')) {
+                // `git show HEAD:README.md` uses `<rev>:<path>` syntax, not a
+                // Windows drive letter unless it actually names a drive/root.
+                if is_git
+                    && tok.len() >= 2
+                    && tok.as_bytes()[0].is_ascii_alphabetic()
+                    && tok.as_bytes()[1] == b':'
+                {
+                    return false;
+                }
+                continue;
+            }
+            if looks_like_escaping_path(tok) {
+                return false;
+            }
+            if tok.contains(['/', '\\']) || tok == ".." {
+                let candidate = cwd.join(tok);
+                match ws.resolve_new(&candidate.to_string_lossy()) {
+                    Ok(abs) if !ws.is_outside(&abs) => {}
+                    _ => return false,
+                }
+            }
+        }
+    }
+    true
+}
+
+fn split_flag_value(raw: &str) -> Vec<&str> {
+    if raw.starts_with('-') {
+        if let Some((_, rhs)) = raw.split_once('=') {
+            return vec![rhs];
+        }
+        if let Some((_, rhs)) = raw.split_once(':') {
+            return vec![rhs];
+        }
+        return Vec::new();
+    }
+    vec![raw]
+}
+
+fn looks_like_escaping_path(tok: &str) -> bool {
+    if tok == ".."
+        || tok.starts_with("../")
+        || tok.starts_with("..\\")
+        || tok.contains("/..")
+        || tok.contains("\\..")
+        || tok.starts_with('~')
+        || tok.starts_with('\\')
+    {
+        return true;
+    }
+    if tok.starts_with('/') {
+        // On Windows a short `/s` or `/i` is commonly a cmd/findstr switch,
+        // whereas `/etc/passwd` or `//host/share` is a path.
+        if cfg!(windows)
+            && tok.len() == 2
+            && tok.as_bytes()[1].is_ascii_alphabetic()
+        {
+            return false;
+        }
+        return true;
+    }
+    let bytes = tok.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
 fn simple_is_read_only(simple: &Simple) -> bool {
     if simple.hazard {
         return false;
@@ -168,12 +272,15 @@ fn git_is_read_only(args: &[Word]) -> bool {
 }
 
 /// `--output` writes the result to a file; on `log`, `show` and `diff` it is
-/// the only way they write at all.
+/// the only way they write at all. `--no-index` reads arbitrary paths outside
+/// the repository, and `--ext-diff` / `--textconv` execute external drivers.
 fn no_output_option(args: &[Word]) -> bool {
-    !args
-        .iter()
-        .take_while(|a| a.text != "--")
-        .any(|a| a.text.starts_with("--output"))
+    !args.iter().take_while(|a| a.text != "--").any(|a| {
+        a.text.starts_with("--output")
+            || a.text == "--no-index"
+            || a.text == "--ext-diff"
+            || a.text == "--textconv"
+    })
 }
 
 /// `git grep -O` / `--open-files-in-pager` runs a pager command; bundled short

@@ -27,7 +27,6 @@ use crate::id::{CallId, TurnId};
 use crate::instructions::Instructions;
 use crate::intent::Intent;
 use crate::message::ContentBlock;
-use crate::profile::Profile;
 use crate::provider::Provider;
 use crate::skills::Listing;
 use crate::tool::memory::store::MemoryIndex;
@@ -62,8 +61,6 @@ const STOPPED_BY_HUMAN: &str = "The user doesn't want to proceed with this tool 
 pub(super) struct Caller {
     pub(super) shared: Arc<Shared>,
     pub(super) registry: Arc<ToolRegistry>,
-    /// Deferred tool names activated in this caller (lead agent or subagent).
-    pub(super) loaded_tools: Arc<std::sync::Mutex<Vec<String>>>,
     /// Whose registry of read files the calls check (§8). A subagent has its
     /// own: what it read, the agent has not.
     pub(super) ws: Arc<Workspace>,
@@ -83,6 +80,8 @@ pub(super) struct Caller {
     pub(super) under: Option<CallId>,
     /// The model a named agent asked for.
     pub(super) model: ModelPick,
+    /// Per-turn web search deduplication cache shared across the turn's tool calls.
+    pub(super) search_cache: Arc<crate::tool::web_search::TurnSearchCache>,
 }
 
 /// Which model a caller's requests go to.
@@ -122,11 +121,6 @@ impl Caller {
     /// Which tools exist at all in the current mode (§7.1).
     pub(super) fn intent(&self) -> Intent {
         self.shared.state.lock().unwrap().mode.intent()
-    }
-
-    /// What the chat is for, as the tools are filtered by (§7.1).
-    pub(super) fn profile(&self) -> Profile {
-        self.shared.state.lock().unwrap().profile
     }
 
     pub(super) fn emit(&self, event: AgentEvent) {
@@ -259,6 +253,39 @@ impl Caller {
         }
     }
 
+    /// Whether `tool` with `input` can run concurrently with sibling calls in a batch.
+    ///
+    /// A tool that never asks permission runs concurrently when `Tool::concurrent`
+    /// is true. A concurrent network tool (`WebFetch`, `WebSearch`) whose permission
+    /// is already settled as [`Gate::Pass`] (standing rule or bypass) and has no
+    /// pre-hooks that could prompt or rewrite arguments may also run in parallel.
+    fn can_run_concurrently(&self, tool: &dyn crate::tool::Tool, input: &Value) -> bool {
+        if !tool.concurrent() {
+            return false;
+        }
+        let has_pre_hooks = self
+            .shared
+            .active_hooks()
+            .pre_tool_use
+            .iter()
+            .any(|h| h.applies_to(tool.name()))
+            || self
+                .shared
+                .has_active_plugin_hooks(crate::plugin::hooks::HookEvent::PreToolUse);
+        if has_pre_hooks {
+            return false;
+        }
+        if let Some(refusal) = tool.refusal_need(self.ws.as_ref(), &self.shared.processes, input) {
+            if matches!(self.gate(&refusal), Gate::Refused(_)) {
+                return false;
+            }
+        }
+        let Some(need) = tool.permission(self.ws.as_ref(), input) else {
+            return true;
+        };
+        matches!(self.gate(&need), Gate::Pass)
+    }
+
     /// How many calls from the start of the list may run at once.
     ///
     /// An unknown tool is not concurrent: nothing is known about it, and
@@ -268,10 +295,8 @@ impl Caller {
             .iter()
             .take_while(|call| {
                 self.registry
-                    .get(&call.name, self.intent(), self.profile())
-                    .is_some_and(|tool| {
-                        tool.concurrent() && tool.permission(self.ws.as_ref(), &call.input).is_none()
-                    })
+                    .get(&call.name, self.intent())
+                    .is_some_and(|tool| self.can_run_concurrently(tool.as_ref(), &call.input))
             })
             .count()
     }
@@ -289,7 +314,7 @@ impl Caller {
     ) -> (ContentBlock, bool) {
         let call_id = CallId::from(call.id.clone());
         let mut input = call.input;
-        let tool = self.registry.get(&call.name, self.intent(), self.profile());
+        let tool = self.registry.get(&call.name, self.intent());
         // Before the first event of the call, and before the checks that may
         // fail it: a silent call stays silent whichever way it ends.
         if tool.as_ref().is_some_and(|tool| tool.silent()) {
@@ -341,13 +366,28 @@ impl Caller {
             }
         }
 
+        // Active task contract write-scope and `never` walls: enforced like an
+        // invariant before permissions or hooks so bypass never circumvents them.
+        if self.intent() == Intent::Agent {
+            if let Some(contract) = self.shared.contract.compiled() {
+                if let Err(reason) = contract.check_tool_call(self.ws.as_ref(), &call.name, &input)
+                {
+                    self.emit(AgentEvent::ToolCallRejected {
+                        call_id,
+                        reason: reason.clone(),
+                    });
+                    return (tool_result(&call.id, reason, true), false);
+                }
+            }
+        }
+
         // One at a time across the whole session, not only within a batch:
         // subagents run side by side, and everything `Tool::concurrent` says
         // about two writers in one batch holds for two writers in two
         // conversations. Held from the question to the result, so the feed
         // has one request block open (§5.7) and the snapshot before a command
         // (§5.8) is of a tree nobody else is writing to.
-        let concurrent = tool.concurrent() && tool.permission(self.ws.as_ref(), &input).is_none();
+        let concurrent = self.can_run_concurrently(tool.as_ref(), &input);
         let _lane = if concurrent {
             None
         } else {
@@ -364,6 +404,7 @@ impl Caller {
         // Hooks answer before the permission question (§5.7): a call a hook
         // refuses was never going to run, so the human is not asked about it. After
         // the lane, so a hook that reads the tree sees what the call would see.
+        let mut hook_rewrote = false;
         match hooks::before(
             self.shared.active_hooks(),
             self.ws.as_ref(),
@@ -385,6 +426,7 @@ impl Caller {
                     &updated,
                 ));
                 input = updated;
+                hook_rewrote = true;
             }
             PreOutcome::Refused(refusal) => {
                 self.emit(AgentEvent::ToolCallRejected {
@@ -401,6 +443,7 @@ impl Caller {
         // The plugins' hooks after the project's: the project's guard has the
         // first word. A plugin can refuse a call or ask for the question; it
         // cannot answer the question for the human.
+        let before_plugin = input.clone();
         let (mut pre_context, force_ask) = match self
             .plugin_pre(&call_id, &call.name, &mut input, cancel)
             .await
@@ -418,16 +461,172 @@ impl Caller {
                 return (tool_result(&call.id, for_model, true), false);
             }
         };
+        if input != before_plugin {
+            hook_rewrote = true;
+        }
         rewritten.append(&mut pre_context);
         let pre_context = rewritten;
         if cancel.is_cancelled() {
             return (self.stopped_by_human(&call.id, call_id, cancel), false);
         }
 
+        if hook_rewrote {
+            if self.intent() == Intent::Plan {
+                if let Err(reason) = tool.plan_check(self.ws.as_ref(), &input) {
+                    self.emit(AgentEvent::ToolCallRejected {
+                        call_id,
+                        reason: reason.clone(),
+                    });
+                    return (tool_result(&call.id, reason, true), false);
+                }
+            }
+            if self.intent() == Intent::Agent {
+                if let Some(contract) = self.shared.contract.compiled() {
+                    if let Err(reason) =
+                        contract.check_tool_call(self.ws.as_ref(), &call.name, &input)
+                    {
+                        self.emit(AgentEvent::ToolCallRejected {
+                            call_id,
+                            reason: reason.clone(),
+                        });
+                        return (tool_result(&call.id, reason, true), false);
+                    }
+                }
+            }
+        }
+
         let mut asked_here = false;
-        if let Some(need) = tool.permission(self.ws.as_ref(), &input) {
+        let permission_need = tool.permission(self.ws.as_ref(), &input);
+        if permission_need.is_none() {
+            if let Some(refusal_need) =
+                tool.refusal_need(self.ws.as_ref(), &self.shared.processes, &input)
+            {
+                if let Gate::Refused(reason) = self.gate(&refusal_need) {
+                    return (self.refused(&call.id, call_id, reason, true), false);
+                }
+            }
+        }
+        let mut effective_need = permission_need.or_else(|| {
+            if force_ask {
+                let target = tool
+                    .target(&input)
+                    .unwrap_or_else(|| call.name.clone());
+                let detail = serde_json::to_string(&input).unwrap_or_default();
+                Some(
+                    crate::permission::PermissionNeed::new(
+                        crate::permission::PermissionKind::ReadFile,
+                        tool.name(),
+                        target,
+                    )
+                    .detail(detail),
+                )
+            } else {
+                None
+            }
+        });
+        // Deterministic 3-zone sandbox gate for Bash (Invariant 1: zero LLM/Decision model).
+        let mut sandbox_auto_pass = false;
+        if call.name == "Bash" {
+            if let Some(runtime) = &self.shared.sandbox_runtime {
+                let command = input["command"].as_str().unwrap_or("").trim();
+                let cwd = input["cwd"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|raw| {
+                        let p = std::path::Path::new(raw);
+                        if p.is_absolute() {
+                            p.to_path_buf()
+                        } else {
+                            self.ws.root().join(p)
+                        }
+                    })
+                    .unwrap_or_else(|| self.ws.root().to_path_buf());
+                match runtime.engine().evaluate_command(command, &cwd) {
+                    yaca_sandbox::Zone::Red(reason) => {
+                        let msg = format!("Blocked by Yaca Sandbox Policy: {reason:?}");
+                        runtime.audit().record(
+                            runtime.slot_index(),
+                            yaca_sandbox::AuditEvent::CommandEvaluated {
+                                command_preview: yaca_sandbox::audit::truncate_preview(command, 256),
+                                zone: "red".into(),
+                                reason: Some(format!("{reason:?}")),
+                            },
+                        );
+                        self.emit(AgentEvent::ToolCallRejected {
+                            call_id,
+                            reason: msg.clone(),
+                        });
+                        return (tool_result(&call.id, msg, true), false);
+                    }
+                    yaca_sandbox::Zone::Green => {
+                        runtime.audit().record(
+                            runtime.slot_index(),
+                            yaca_sandbox::AuditEvent::CommandEvaluated {
+                                command_preview: yaca_sandbox::audit::truncate_preview(command, 256),
+                                zone: "green".into(),
+                                reason: None,
+                            },
+                        );
+                        if !force_ask {
+                            sandbox_auto_pass = true;
+                        }
+                    }
+                    yaca_sandbox::Zone::Yellow(yaca_sandbox::EscalationKind::ProtectedGitPush {
+                        branch,
+                        ..
+                    }) => {
+                        runtime.audit().record(
+                            runtime.slot_index(),
+                            yaca_sandbox::AuditEvent::CommandEvaluated {
+                                command_preview: yaca_sandbox::audit::truncate_preview(command, 256),
+                                zone: "yellow".into(),
+                                reason: Some(format!("protected_git_push:{branch}")),
+                            },
+                        );
+                        effective_need = Some(
+                            crate::permission::PermissionNeed::new(
+                                crate::permission::PermissionKind::SandboxGitPush,
+                                "Bash",
+                                branch.clone(),
+                            )
+                            .detail(command)
+                            .note(cwd.to_string_lossy())
+                            .command(command),
+                        );
+                    }
+                    yaca_sandbox::Zone::Yellow(yaca_sandbox::EscalationKind::WriteOutsideProject {
+                        path,
+                    }) => {
+                        runtime.audit().record(
+                            runtime.slot_index(),
+                            yaca_sandbox::AuditEvent::CommandEvaluated {
+                                command_preview: yaca_sandbox::audit::truncate_preview(command, 256),
+                                zone: "yellow".into(),
+                                reason: Some(format!("outside_project:{}", path.display())),
+                            },
+                        );
+                        if effective_need.is_none() {
+                            effective_need = Some(
+                                crate::permission::PermissionNeed::new(
+                                    crate::permission::PermissionKind::RunCommand,
+                                    "Bash",
+                                    path.to_string_lossy(),
+                                )
+                                .detail(command)
+                                .note(path.to_string_lossy())
+                                .command(command),
+                            );
+                        }
+                    }
+                    yaca_sandbox::Zone::Yellow(_) => {}
+                }
+            }
+        }
+        if let Some(need) = effective_need {
             let mut gate = match self.gate(&need) {
                 Gate::Pass if force_ask => Gate::Ask,
+                Gate::Refused(reason) => Gate::Refused(reason),
+                _ if sandbox_auto_pass && need.invariant.is_none() => Gate::Pass,
                 gate => gate,
             };
             // Auto: a model reads the call before the human is bothered. Its
@@ -473,18 +672,10 @@ impl Caller {
             checkpoints::create(&self.shared, reason).await;
         }
 
-        let (intent, profile, bypass) = {
+        let (_intent, bypass) = {
             let state = self.shared.state.lock().unwrap();
-            (state.mode.intent(), state.profile, state.bypass)
+            (state.mode.intent(), state.bypass)
         };
-        let tool_search = self.shared.defer_tools.then(|| {
-            crate::tool::tool_search::ToolSearchCatalog::new(
-                self.registry.clone(),
-                intent,
-                profile,
-                self.loaded_tools.clone(),
-            )
-        });
         let ctx = ToolCtx {
             ws: self.ws.clone(),
             processes: self.shared.processes.clone(),
@@ -506,8 +697,8 @@ impl Caller {
             vision: self.shared.sees(&self.model()),
             shell: self.shared.shell,
             sandbox: self.shared.sandbox,
+            sandbox_runtime: self.shared.sandbox_runtime.clone(),
             bypass,
-            tool_search,
             respect_robots: self.shared.respect_robots,
             aside_ledger: Some(self.shared.ledger.clone()),
             decision_pricing: self.shared.decision_pricing.unwrap_or_default(),
@@ -533,6 +724,10 @@ impl Caller {
             lsp: Some(self.shared.lsp.clone()),
             skills: self.shared.skills.clone(),
             todos: self.shared.todos.clone(),
+            search_cache: Some(self.search_cache.clone()),
+            contract: self.shared.contract.compiled().map(Arc::new),
+            #[cfg(test)]
+            allow_private_net: false,
         };
 
         // Copied only when a post hook will read it: most calls have none, and
@@ -540,9 +735,7 @@ impl Caller {
         let for_hooks = (hooks::wants_post(self.shared.active_hooks(), &call.name)
             || self
                 .shared
-                .plugins
-                .hooks
-                .has(crate::plugin::hooks::HookEvent::PostToolUse)
+                .has_active_plugin_hooks(crate::plugin::hooks::HookEvent::PostToolUse)
             || !pre_context.is_empty())
         .then(|| input.clone());
 
@@ -557,7 +750,13 @@ impl Caller {
         };
 
         let started = std::time::Instant::now();
+        if let Some(runtime) = &self.shared.sandbox_runtime {
+            runtime.set_active_call(Some(call_id.clone()));
+        }
         let outcome = tool.run(&ctx, input).await;
+        if let Some(runtime) = &self.shared.sandbox_runtime {
+            runtime.set_active_call(None);
+        }
         let duration_ms = started.elapsed().as_millis() as u32;
 
         match outcome {

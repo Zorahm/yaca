@@ -1,23 +1,25 @@
 import { Plus } from "@phosphor-icons/react";
-import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useRef, useState } from "react";
 import {
-  addMarketplace,
   refreshMarketplace,
   removeMarketplace,
+  revealMarketplaceDir,
   type MarketplaceSummary,
 } from "../../core/client";
-import { locale, t, type Key } from "../../i18n";
+import { locale, t, tp, type Key } from "../../i18n";
 import { PluginChip, PluginConfirm, PluginMenu, PluginOriginal } from "./PluginParts";
 import {
   compactPluginPath,
   marketplaceSourceTarget,
   showMarketplaceSource,
 } from "./pluginPresentation";
+import { SettingsSection } from "./Primitives";
 
 const ORIGIN: Record<MarketplaceSummary["origin"], Key> = {
   builtin: "mkt.origin_builtin",
   claudeCode: "mkt.origin_claude",
+  project: "mkt.origin_project",
   own: "mkt.origin_own",
 };
 
@@ -35,17 +37,17 @@ function updatedAt(time: number, now: number): string {
 
 export function Marketplaces({
   list,
+  project,
   onChanged,
   onOpenCatalog,
+  onAdd,
 }: {
   list: MarketplaceSummary[];
+  project?: string | null;
   onChanged: () => Promise<void>;
   onOpenCatalog: (name: string) => void;
+  onAdd: () => void;
 }) {
-  const [adding, setAdding] = useState(false);
-  const [source, setSource] = useState("");
-  const [addingBusy, setAddingBusy] = useState(false);
-  const [addError, setAddError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -62,7 +64,7 @@ export function Marketplaces({
   }, []);
 
   const run = async (name: string, action: () => Promise<unknown>) => {
-    if (busy !== null || addingBusy) return;
+    if (busy !== null) return;
     setBusy(name);
     setErrors((prev) => {
       const next = { ...prev };
@@ -80,82 +82,31 @@ export function Marketplaces({
     }
   };
 
-  const refresh = (name: string) => run(name, () => refreshMarketplace(name));
-
-  const add = async () => {
-    if (busy !== null || addingBusy || !source.trim()) return;
-    setAddingBusy(true);
-    setAddError(null);
-    try {
-      const added = await addMarketplace(source.trim());
-      await onChanged();
-      if (!mounted.current) return;
-      setSource("");
-      setAdding(false);
-      setNow(Date.now());
-      onOpenCatalog(added.name);
-    } catch (e) {
-      if (mounted.current) setAddError(String(e));
-    } finally {
-      if (mounted.current) setAddingBusy(false);
-    }
-  };
+  const refresh = (name: string) => run(name, () => refreshMarketplace(name, project));
 
   return (
-    <section className="plugin-marketplaces">
-      <div className="plugin-section-heading">
-        <h2>{t("mkt.title")}</h2>
-        <button
-          type="button"
-          className="btn btn-small"
-          aria-expanded={adding}
-          onClick={() => {
-            setAdding((open) => !open);
-            setAddError(null);
-          }}
-        >
+    <SettingsSection
+      title={`${t("mkt.title")} · ${list.length}`}
+      action={
+        <button type="button" className="btn btn-small" onClick={onAdd}>
           <Plus size={14} aria-hidden="true" />
           {t("mkt.add_marketplace")}
         </button>
-      </div>
-      {adding && (
-        <form
-          className="plugin-add"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void add();
-          }}
-        >
-          <label htmlFor="marketplace-source">{t("mkt.add_placeholder")}</label>
-          <div className="plugin-actions">
-            <input
-              id="marketplace-source"
-              className="prov-input prov-input-mono"
-              autoFocus
-              spellCheck={false}
-              value={source}
-              onChange={(e) => setSource(e.target.value)}
-            />
-            <button
-              type="submit"
-              className="btn btn-small btn-accent"
-              disabled={!source.trim() || busy !== null || addingBusy}
-            >
-              {addingBusy ? t("mkt.loading") : t("mkt.add")}
-            </button>
-          </div>
-          {addError && (
-            <div className="set-error" role="alert">
-              {addError}
-            </div>
-          )}
-        </form>
-      )}
+      }
+      className="plugin-marketplaces"
+    >
       <div className="plugin-list">
         {list.map((m) => {
           const error = errors[m.name] ?? m.error;
           const target = marketplaceSourceTarget(m.source);
           const sourceLabel = target?.kind === "path" ? compactPluginPath(m.source) : m.source;
+          const statusText = error
+            ? t("mkt.failed")
+            : m.fetched
+              ? [tp("mkt.count", m.plugins ?? 0), m.updatedAt !== null ? updatedAt(m.updatedAt, now) : null]
+                  .filter(Boolean)
+                  .join(" · ")
+              : t("mkt.not_fetched");
           return (
             <article
               className="plugin-card marketplace-card"
@@ -175,21 +126,15 @@ export function Marketplaces({
                     </code>
                   )}
                 </div>
-                <div className="marketplace-status">
-                  <PluginChip tone={error ? "error" : undefined}>
-                    {error
-                      ? t("mkt.failed")
-                      : m.fetched
-                        ? t("mkt.count", { count: m.plugins ?? 0 })
-                        : t("mkt.not_fetched")}
-                  </PluginChip>
-                  {m.updatedAt !== null && !error && <small>{updatedAt(m.updatedAt, now)}</small>}
+                <div className="marketplace-status" data-state={error ? "error" : m.fetched ? "ready" : "idle"}>
+                  {error && <span className="marketplace-status-dot" aria-hidden="true" />}
+                  <span>{statusText}</span>
                 </div>
                 <div className="plugin-actions marketplace-actions">
                   <button
                     type="button"
                     className="btn btn-small"
-                    disabled={busy !== null || addingBusy}
+                    disabled={busy !== null}
                     onClick={() =>
                       error || !m.fetched ? void refresh(m.name) : onOpenCatalog(m.name)
                     }
@@ -204,7 +149,7 @@ export function Marketplaces({
                   </button>
                   <PluginMenu
                     label={t("plug.actions", { name: m.name })}
-                    disabled={busy !== null || addingBusy}
+                    disabled={busy !== null}
                     items={[
                       { label: t("plug.update_source"), onSelect: () => void refresh(m.name) },
                       {
@@ -214,7 +159,7 @@ export function Marketplaces({
                           void run(m.name, () =>
                             target?.kind === "url"
                               ? openUrl(target.value)
-                              : revealItemInDir(target!.value),
+                              : revealMarketplaceDir(m.name, project),
                           ),
                       },
                       {
@@ -232,7 +177,7 @@ export function Marketplaces({
               )}
               {confirming === m.name && (
                 <PluginConfirm
-                  busy={busy !== null || addingBusy}
+                  busy={busy !== null}
                   label={t(m.origin === "builtin" ? "mkt.hide" : "mkt.remove")}
                   text={t(
                     m.origin === "claudeCode"
@@ -243,7 +188,7 @@ export function Marketplaces({
                   onCancel={() => setConfirming(null)}
                   onConfirm={() =>
                     void run(m.name, async () => {
-                      await removeMarketplace(m.name);
+                      await removeMarketplace(m.name, project);
                       if (mounted.current) setConfirming(null);
                     })
                   }
@@ -253,6 +198,6 @@ export function Marketplaces({
           );
         })}
       </div>
-    </section>
+    </SettingsSection>
   );
 }

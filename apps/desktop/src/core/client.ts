@@ -6,11 +6,11 @@
  * compiler, not by a person reading the feed.
  */
 
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { sentImage } from "./sentImage";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-dialog";
 
 import { demoFinish, demoLsp, demoMcp, demoModels, demoScript, demoState, inTauri } from "./demo";
 import { DEMO_FILE_PATH, demoFileView } from "./demoFile";
@@ -27,6 +27,24 @@ import type { CheckpointChange } from "./bindings/CheckpointChange";
 import type { CheckpointId } from "./bindings/CheckpointId";
 import type { CheckpointSummary } from "./bindings/CheckpointSummary";
 import type { Command } from "./bindings/Command";
+import type { ContractCheck } from "./bindings/ContractCheck";
+import type { ContractCheckResult } from "./bindings/ContractCheckResult";
+import type { ContractCheckStatus } from "./bindings/ContractCheckStatus";
+import type { ContractState } from "./bindings/ContractState";
+import type { TaskContract } from "./bindings/TaskContract";
+export type { ContractCheck, ContractCheckResult, ContractCheckStatus, ContractState, TaskContract };
+import type { DecisionConfig } from "./bindings/DecisionConfig";
+import type { DecisionModelSource } from "./bindings/DecisionModelSource";
+import type { DecisionProbeResult } from "./bindings/DecisionProbeResult";
+import type { DecisionSettingsState } from "./bindings/DecisionSettingsState";
+import type { ResolvedDecisionModel } from "./bindings/ResolvedDecisionModel";
+export type {
+  DecisionConfig,
+  DecisionModelSource,
+  DecisionProbeResult,
+  DecisionSettingsState,
+  ResolvedDecisionModel,
+};
 import type { DiffLine } from "./bindings/DiffLine";
 import type { EventFrame } from "./bindings/EventFrame";
 import type { FileDiff } from "./bindings/FileDiff";
@@ -36,7 +54,6 @@ import type { FileFact } from "./bindings/FileFact";
 import type { FileView } from "./bindings/FileView";
 import type { Effort } from "./bindings/Effort";
 import type { Mode } from "./bindings/Mode";
-import type { Profile } from "./bindings/Profile";
 import type { McpServerSettings } from "./bindings/McpServerSettings";
 import type { McpServerSummary } from "./bindings/McpServerSummary";
 import type { McpSource } from "./bindings/McpSource";
@@ -47,7 +64,10 @@ import type { ElicitKind } from "./bindings/ElicitKind";
 import type { ElicitationReply } from "./bindings/ElicitationReply";
 import type { ElicitationRequest } from "./bindings/ElicitationRequest";
 import type { LspStatus } from "./bindings/LspStatus";
+import type { FallbackConfig } from "./bindings/FallbackConfig";
 import type { ModelInfo } from "./bindings/ModelInfo";
+import type { ModelRef } from "./bindings/ModelRef";
+export type { FallbackConfig, ModelRef };
 import type { OpenedChat } from "./bindings/OpenedChat";
 import type { ProjectEntry } from "./bindings/ProjectEntry";
 export type { ProjectEntry } from "./bindings/ProjectEntry";
@@ -73,10 +93,19 @@ import type { SessionMeta } from "./bindings/SessionMeta";
 import type { SessionState } from "./bindings/SessionState";
 import type { ShellChoice } from "./bindings/ShellChoice";
 import type { CatalogEntry } from "./bindings/CatalogEntry";
+import type { InstallInspection } from "./bindings/InstallInspection";
+import type { InstalledSkillSummary } from "./bindings/InstalledSkillSummary";
 import type { MarketplaceSummary } from "./bindings/MarketplaceSummary";
+import type { PluginAgent } from "./bindings/PluginAgent";
 import type { PluginReport } from "./bindings/PluginReport";
+import type { PluginScope } from "./bindings/PluginScope";
 import type { PluginSummary } from "./bindings/PluginSummary";
 import type { PluginPreview } from "./bindings/PluginPreview";
+import type { RemoteSkillHit } from "./bindings/RemoteSkillHit";
+import type { SkillInstallOutcome } from "./bindings/SkillInstallOutcome";
+import type { SkillInstallScope } from "./bindings/SkillInstallScope";
+import type { SkillUpdateOutcome } from "./bindings/SkillUpdateOutcome";
+import type { StagedSkill } from "./bindings/StagedSkill";
 import type { UpdateOutcome } from "./bindings/UpdateOutcome";
 import type { SkillDiagnostic } from "./bindings/SkillDiagnostic";
 import type { SkillInfo } from "./bindings/SkillInfo";
@@ -84,9 +113,17 @@ import type { SkillReport } from "./bindings/SkillReport";
 import type { SkillScope } from "./bindings/SkillScope";
 import type { SlashCommand } from "./bindings/SlashCommand";
 import type { Span } from "./bindings/Span";
+import type { OpenRouterEndpoint } from "./bindings/OpenRouterEndpoint";
+import type { OpenRouterModelRouting } from "./bindings/OpenRouterModelRouting";
+import type { OpenRouterRouting } from "./bindings/OpenRouterRouting";
+import type { OpenRouterSort } from "./bindings/OpenRouterSort";
 import type { Protocol } from "./bindings/Protocol";
 import type { ProviderSpec } from "./bindings/ProviderSpec";
 import type { Providers } from "./bindings/Providers";
+export type { OpenRouterEndpoint, OpenRouterModelRouting, OpenRouterRouting, OpenRouterSort };
+import type { ComputerUseMode } from "./bindings/ComputerUseMode";
+import type { CuaDriverConfig } from "./bindings/CuaDriverConfig";
+import type { CuaDriverStatus } from "./bindings/CuaDriverStatus";
 import type { GlowBrightness } from "./bindings/GlowBrightness";
 import type { GlowStyle } from "./bindings/GlowStyle";
 import type { Language } from "./bindings/Language";
@@ -98,12 +135,41 @@ import type { Refusal } from "./bindings/Refusal";
 import type { BudgetSettings } from "./bindings/BudgetSettings";
 import type { MemoryNote } from "./bindings/MemoryNote";
 import type { ProjectTrustSummary } from "./bindings/ProjectTrustSummary";
+import type { NetworkMode } from "./bindings/NetworkMode";
+import type { SandboxStatus } from "./bindings/SandboxStatus";
+import type { SandboxTrustPending } from "./bindings/SandboxTrustPending";
 import type { Settings } from "./bindings/Settings";
 import type { Startup } from "./bindings/Startup";
 import type { TodoItem } from "./bindings/TodoItem";
 import type { TodoStatus } from "./bindings/TodoStatus";
 import type { ToolMeta } from "./bindings/ToolMeta";
 import type { UsageSnapshot } from "./bindings/UsageSnapshot";
+import type { VerifyArtifact } from "./bindings/VerifyArtifact";
+import type { VerifyArtifactKind } from "./bindings/VerifyArtifactKind";
+import type { VerifyCheckItem } from "./bindings/VerifyCheckItem";
+import type { VerifyDbDecision } from "./bindings/VerifyDbDecision";
+import type { VerifyEnvPolicy } from "./bindings/VerifyEnvPolicy";
+import type { VerifyPromptKind } from "./bindings/VerifyPromptKind";
+import type { VerifyPromptReply } from "./bindings/VerifyPromptReply";
+import type { VerifyPromptRequest } from "./bindings/VerifyPromptRequest";
+import type { VerifyReport } from "./bindings/VerifyReport";
+import type { VerifyStatus } from "./bindings/VerifyStatus";
+import type { VerifyStreamEvent } from "./bindings/VerifyStreamEvent";
+import type { VerifyUserSettings } from "./bindings/VerifyUserSettings";
+export type {
+  VerifyArtifact,
+  VerifyArtifactKind,
+  VerifyCheckItem,
+  VerifyDbDecision,
+  VerifyEnvPolicy,
+  VerifyPromptKind,
+  VerifyPromptReply,
+  VerifyPromptRequest,
+  VerifyReport,
+  VerifyStatus,
+  VerifyStreamEvent,
+  VerifyUserSettings,
+};
 import type { ReleaseInfo } from "./bindings/ReleaseInfo";
 import type { UpdateCheck } from "./bindings/UpdateCheck";
 import type { UpdateInstall } from "./bindings/UpdateInstall";
@@ -117,6 +183,9 @@ export type {
   AttachmentLook,
   ShellChoice,
   AgentEvent,
+  ComputerUseMode,
+  CuaDriverConfig,
+  CuaDriverStatus,
   GlowBrightness,
   GlowStyle,
   Language,
@@ -127,7 +196,10 @@ export type {
   Refusal,
   BudgetSettings,
   MemoryNote,
+  NetworkMode,
   ProjectTrustSummary,
+  SandboxStatus,
+  SandboxTrustPending,
   Settings,
   CheckpointChange,
   CheckpointId,
@@ -142,7 +214,6 @@ export type {
   Hunk,
   ViewSegment,
   Mode,
-  Profile,
   McpServerSettings,
   McpServerSummary,
   McpSource,
@@ -175,9 +246,19 @@ export type {
   SessionMeta,
   SessionState,
   CatalogEntry,
+  InstallInspection,
+  InstalledSkillSummary,
   MarketplaceSummary,
+  PluginAgent,
+  PluginPreview,
   PluginReport,
+  PluginScope,
   PluginSummary,
+  RemoteSkillHit,
+  SkillInstallOutcome,
+  SkillInstallScope,
+  SkillUpdateOutcome,
+  StagedSkill,
   UpdateOutcome,
   SkillDiagnostic,
   SkillInfo,
@@ -237,9 +318,11 @@ const demoProjectDetails = new Map<string, ProjectEntry>();
 
 export function projectEntries(): Promise<ProjectEntry[]> {
   if (inTauri) return invoke<ProjectEntry[]>("project_entries");
-  return Promise.resolve(demoProjects.map((path) => demoProjectDetails.get(path) ?? {
-    path, name: path.replace(/\\/g, "/").split("/").filter(Boolean).pop() ?? path, folders: [path],
-  }));
+  const list = demoProjects.map((path) => demoProjectDetails.get(path) ?? {
+    path, name: path.replace(/\\/g, "/").split("/").filter(Boolean).pop() ?? path, folders: [path], pinned: false,
+  });
+  list.sort((a, b) => Number(b.pinned) - Number(a.pinned));
+  return Promise.resolve(list);
 }
 
 export function saveProjectEntry(path: string | null, name: string, folders: string[]): Promise<ProjectEntry[]> {
@@ -247,8 +330,26 @@ export function saveProjectEntry(path: string | null, name: string, folders: str
   if (!name.trim() || folders.length === 0) return Promise.reject(new Error("project name and folders are required"));
   const primary = folders[0];
   if (path === null && demoProjects.includes(primary)) return Promise.reject(new Error("a project with this primary folder already exists"));
-  demoProjectDetails.set(primary, { path: primary, name: name.trim(), folders: [...new Set(folders)] });
+  const existing = demoProjectDetails.get(primary);
+  demoProjectDetails.set(primary, {
+    path: primary,
+    name: name.trim(),
+    folders: [...new Set(folders)],
+    pinned: existing?.pinned ?? false,
+  });
   if (path === null) demoProjects = [primary, ...demoProjects];
+  return projectEntries();
+}
+
+export function setProjectPinned(path: string, pinned: boolean): Promise<ProjectEntry[]> {
+  if (inTauri) return invoke<ProjectEntry[]>("set_project_pinned", { path, pinned });
+  const existing = demoProjectDetails.get(path) ?? {
+    path,
+    name: path.replace(/\\/g, "/").split("/").filter(Boolean).pop() ?? path,
+    folders: [path],
+    pinned: false,
+  };
+  demoProjectDetails.set(path, { ...existing, pinned });
   return projectEntries();
 }
 
@@ -256,12 +357,7 @@ export function projects(): Promise<string[]> {
   return inTauri ? invoke<string[]>("projects") : Promise.resolve([...demoProjects]);
 }
 
-/** The application-owned home for projectless conversations. */
-export function chatRoot(): Promise<string> {
-  return inTauri ? invoke<string>("chat_root") : Promise.resolve("/yaca/conversations");
-}
-
-/** The application-owned home for Code conversations started without a project. */
+/** The application-owned home for conversations started without a project. */
 export function scratchRoot(): Promise<string> {
   return inTauri ? invoke<string>("scratch_root") : Promise.resolve("/yaca/scratch");
 }
@@ -315,17 +411,9 @@ export function chooseFolders(title: string): Promise<string[]> {
  * holds what is being saved. The webview chooses the place and does not carry the
  * content there and back.
  */
-export function chooseSavePath(
-  defaultName: string,
-  title: string,
-  extension: string,
-): Promise<string | null> {
-  if (!hasFileDialogs) return Promise.resolve(null);
-  return save({
-    defaultPath: defaultName,
-    title,
-    filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
-  });
+export function revealMarketplaceDir(name: string, project?: string | null): Promise<void> {
+  if (!inTauri) return Promise.resolve();
+  return invoke<void>("reveal_marketplace_dir", { name, project: project ?? null });
 }
 
 /**
@@ -349,27 +437,114 @@ export function chooseFiles(root: string, title: string): Promise<string[]> {
  * In the stand nothing looks, so everything except a path with a slash at the end
  * counts as a file.
  */
-export function attachmentLook(project: string, path: string): Promise<AttachmentLook> {
+export function attachmentLook(
+  project: string,
+  path: string,
+  session?: string | null,
+): Promise<AttachmentLook> {
   if (!inTauri) {
     return Promise.resolve({ kind: /[\\/]$/.test(path) ? "folder" : "file", preview: null });
   }
-  return invoke<AttachmentLook>("attachment_look", { project, path });
+  return invoke<AttachmentLook>("attachment_look", { project, path, session: session ?? null });
 }
 
 /**
  * The whole picture as a `data:` address, for the viewer. A thumbnail is enough to
  * recognise a picture, but not to look at it.
  */
-export function imageFull(project: string, path: string): Promise<string> {
+export function imageFull(
+  project: string,
+  path: string,
+  session?: string | null,
+): Promise<string> {
   const delivery = sentImage(path);
   if (delivery !== null) return Promise.resolve(sentFileUrl(project, delivery.id));
   if (!inTauri) return Promise.reject("in the stand there is no one to read the picture");
-  return invoke<string>("image_full", { project, path });
+  return invoke<string>("image_full", { project, path, session: session ?? null });
 }
 
-export function sentFileUrl(project: string, id: string): string {
-  const root = Array.from(new TextEncoder().encode(project), (b) => b.toString(16).padStart(2, "0")).join("");
-  return `${convertFileSrc(id, "sent")}?root=${root}`;
+export type PreviewKind =
+  | "image"
+  | "pdf"
+  | "audio"
+  | "video"
+  | "font"
+  | "office"
+  | "archive"
+  | "text"
+  | "binary";
+
+export type EmbeddedImage = {
+  name: string;
+  dataUrl: string;
+};
+
+export type ArchiveEntry = {
+  name: string;
+  size: number;
+  compressedSize: number;
+  isDir: boolean;
+};
+
+export type WorkspaceFilePreview = {
+  name: string;
+  mime: string;
+  size: number;
+  kind: PreviewKind;
+  text: string | null;
+  embeddedImages: EmbeddedImage[];
+  archiveEntries: ArchiveEntry[];
+  truncated: boolean;
+};
+
+function encodeHex(value: string): string {
+  return Array.from(new TextEncoder().encode(value), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function sentFileUrl(project: string, id: string, version?: number | null): string {
+  const base = `${convertFileSrc(id, "sent")}?root=${encodeHex(project)}`;
+  return version ? `${base}&v=${encodeURIComponent(String(version))}` : base;
+}
+
+export function workspaceFileUrl(
+  project: string,
+  path: string,
+  session?: string | null,
+  reloadKey = 0,
+): string {
+  const name = path.split(/[/\\]/).pop() || "file";
+  const params = [`root=${encodeHex(project)}`, `path=${encodeHex(path)}`];
+  if (session) params.push(`session=${encodeHex(session)}`);
+  if (reloadKey > 0) params.push(`v=${reloadKey}`);
+  return `${convertFileSrc(name, "preview")}?${params.join("&")}`;
+}
+
+export function workspaceFileInfo(
+  project: string,
+  path: string,
+  session?: string | null,
+): Promise<WorkspaceFilePreview> {
+  if (!inTauri) return Promise.reject("in the stand there is no one to inspect workspace files");
+  return invoke<WorkspaceFilePreview>("workspace_file_info", {
+    project,
+    path,
+    session: session ?? null,
+  });
+}
+
+export function saveWorkspaceFile(
+  project: string,
+  path: string,
+  title?: string,
+  session?: string | null,
+): Promise<boolean> {
+  if (!inTauri) return Promise.resolve(false);
+  return invoke<boolean>("save_workspace_file", {
+    project,
+    path,
+    title: title ?? null,
+    session: session ?? null,
+  });
 }
 
 export function sentPreview(project: string, id: string): Promise<string> {
@@ -380,16 +555,58 @@ export function sentImageData(project: string, id: string): Promise<string> {
   return invoke<string>("sent_image_data", { project, id });
 }
 
-export async function saveImage(project: string, path: string, title: string): Promise<void> {
+export function saveImage(
+  project: string,
+  path: string,
+  title: string,
+  session?: string | null,
+): Promise<boolean> {
+  if (!inTauri) return Promise.resolve(false);
   const delivery = sentImage(path);
   if (delivery !== null) return downloadSentFile(project, delivery.id, delivery.name, title);
-  const destination = await save({ defaultPath: path.split(/[/\\]/).pop(), title });
-  if (destination !== null) await invoke("save_image", { project, path, destination });
+  return invoke<boolean>("save_image", {
+    project,
+    path,
+    title,
+    session: session ?? null,
+  });
 }
 
-export async function downloadSentFile(project: string, id: string, name: string, title?: string): Promise<void> {
-  const destination = await save({ defaultPath: name, title });
-  if (destination !== null) await invoke("save_sent_file", { project, id, destination });
+export function downloadSentFile(
+  project: string,
+  id: string,
+  _name: string,
+  title?: string,
+): Promise<boolean> {
+  if (!inTauri) return Promise.resolve(false);
+  return invoke<boolean>("save_sent_file", { project, id, title: title ?? null });
+}
+
+export type PresentedFileStatus = {
+  path: string;
+  exists: boolean;
+  sizeBytes: number | null;
+  mtimeMs: number | null;
+};
+
+export function revealPresentedFile(path: string): Promise<void> {
+  if (!inTauri) return Promise.resolve();
+  return invoke<void>("reveal_presented_file", { path });
+}
+
+export function openPresentedFile(path: string): Promise<void> {
+  if (!inTauri) return Promise.resolve();
+  return invoke<void>("open_presented_file", { path });
+}
+
+export function savePresentedFileAs(path: string, title?: string): Promise<boolean> {
+  if (!inTauri) return Promise.resolve(false);
+  return invoke<boolean>("save_presented_file_as", { path, title: title ?? null });
+}
+
+export function checkPresentedFilesStatus(paths: string[]): Promise<PresentedFileStatus[]> {
+  if (!inTauri || paths.length === 0) return Promise.resolve([]);
+  return invoke<PresentedFileStatus[]>("check_presented_files_status", { paths });
 }
 
 /**
@@ -465,10 +682,9 @@ export function userName(): Promise<string | null> {
  */
 export function projectStartup(path: string): Promise<Startup> {
   if (!inTauri) {
-    const { mode, profile, provider, model, effort } = demoState;
+    const { mode, provider, model, effort } = demoState;
     return Promise.resolve({
       mode: demoSettings.mode ?? mode,
-      profile: demoSettings.profile ?? profile,
       provider: demoSettings.provider ?? demoModelDefaults.provider ?? provider,
       model: demoSettings.model ?? demoModelDefaults.model ?? model,
       effort,
@@ -565,6 +781,10 @@ export const sessions = {
     inTauri
       ? invoke<void>("rename_session", { project, id, title })
       : Promise.resolve(demoSessions.rename(project, id, title)),
+  setPinned: (project: string, id: SessionId, pinned: boolean): Promise<void> =>
+    inTauri
+      ? invoke<void>("set_session_pinned", { project, id, pinned })
+      : Promise.resolve(demoSessions.setPinned(project, id, pinned)),
   remove: (project: string, id: SessionId): Promise<void> =>
     inTauri
       ? invoke<void>("delete_session", { project, id })
@@ -573,10 +793,15 @@ export const sessions = {
     inTauri
       ? invoke<SessionMeta>("duplicate_session", { project, id, through })
       : Promise.resolve().then(() => demoSessions.duplicate(project, id)),
-  /** The §9 export is written by the core to the path the window picked. */
-  exportTo: (project: string, id: SessionId, path: string): Promise<void> =>
+  /** The §9 export is handled natively in the shell (including its save dialog). */
+  exportTo: (
+    project: string,
+    id: SessionId,
+    defaultName: string,
+    title: string,
+  ): Promise<boolean> =>
     inTauri
-      ? invoke<void>("export_session", { project, id, path })
+      ? invoke<boolean>("export_session", { project, id, defaultName, title })
       : Promise.reject("in the stand there is no one to write the file"),
   /**
    * The §9 feed journal — the feed of a reopened session is redrawn from it.
@@ -621,23 +846,25 @@ export function projectSkills(project: string): Promise<SkillReport> {
 }
 
 /**
- * Plugins (Yaca's own and Claude Code's) with their switches. The stand has
- * none: plugins are folders on a machine, and the stand has no machine.
+ * Plugins (Yaca's own, project-scoped, and Claude Code's) with their switches.
+ * The stand has none: plugins are folders on a machine, and the stand has no machine.
  */
-export function listPlugins(): Promise<PluginReport> {
+export function listPlugins(project?: string | null): Promise<PluginReport> {
   return inTauri
-    ? invoke<PluginReport>("list_plugins")
+    ? invoke<PluginReport>("list_plugins", { project: project ?? null })
     : Promise.resolve({ plugins: [], diagnostics: [] });
 }
 
 /** What a new chat loads: the plugins that are switched on. */
-export function enabledPlugins(): Promise<PluginSummary[]> {
-  return listPlugins().then((report) => report.plugins.filter((plugin) => plugin.enabled));
+export function enabledPlugins(project?: string | null): Promise<PluginSummary[]> {
+  return listPlugins(project).then((report) => report.plugins.filter((plugin) => plugin.enabled));
 }
 
 /** The marketplaces plugins are installed from. None in the stand. */
-export function listMarketplaces(): Promise<MarketplaceSummary[]> {
-  return inTauri ? invoke<MarketplaceSummary[]>("list_marketplaces") : Promise.resolve([]);
+export function listMarketplaces(project?: string | null): Promise<MarketplaceSummary[]> {
+  return inTauri
+    ? invoke<MarketplaceSummary[]>("list_marketplaces", { project: project ?? null })
+    : Promise.resolve([]);
 }
 
 const NO_STAND = () => Promise.reject(new Error("no plugins in the stand"));
@@ -647,17 +874,33 @@ export function addMarketplace(source: string): Promise<MarketplaceSummary> {
   return inTauri ? invoke<MarketplaceSummary>("add_marketplace", { source }) : NO_STAND();
 }
 
-export function removeMarketplace(name: string): Promise<void> {
-  return inTauri ? invoke<void>("remove_marketplace", { name }) : NO_STAND();
+export function removeMarketplace(name: string, project?: string | null): Promise<void> {
+  return inTauri
+    ? invoke<void>("remove_marketplace", { name, project: project ?? null })
+    : NO_STAND();
 }
 
-export function refreshMarketplace(name: string): Promise<MarketplaceSummary> {
-  return inTauri ? invoke<MarketplaceSummary>("refresh_marketplace", { name }) : NO_STAND();
+export function refreshMarketplace(
+  name: string,
+  project?: string | null,
+): Promise<MarketplaceSummary> {
+  return inTauri
+    ? invoke<MarketplaceSummary>("refresh_marketplace", { name, project: project ?? null })
+    : NO_STAND();
 }
 
 /** What a marketplace offers; the first look fetches it. */
-export function marketplaceCatalog(name: string): Promise<CatalogEntry[]> {
-  return inTauri ? invoke<CatalogEntry[]>("marketplace_catalog", { name }) : NO_STAND();
+export function marketplaceCatalog(name: string, project?: string | null): Promise<CatalogEntry[]> {
+  return inTauri
+    ? invoke<CatalogEntry[]>("marketplace_catalog", { name, project: project ?? null })
+    : NO_STAND();
+}
+
+/** Unified catalog across all fetched marketplaces. */
+export function discoverCatalog(project?: string | null): Promise<CatalogEntry[]> {
+  return inTauri
+    ? invoke<CatalogEntry[]>("discover_catalog", { project: project ?? null })
+    : Promise.resolve([]);
 }
 
 /** Installs `plugin@marketplace`; it is on afterwards. */
@@ -665,24 +908,151 @@ export function installPlugin(id: string): Promise<PluginSummary> {
   return inTauri ? invoke<PluginSummary>("install_plugin", { id }) : NO_STAND();
 }
 
-export function previewPlugin(id: string): Promise<PluginPreview> {
-  return inTauri ? invoke<PluginPreview>("preview_plugin", { id }) : NO_STAND();
+export function previewPlugin(id: string, project?: string | null): Promise<PluginPreview> {
+  return inTauri
+    ? invoke<PluginPreview>("preview_plugin", { id, project: project ?? null })
+    : NO_STAND();
 }
 
-export function installReviewedPlugin(token: string): Promise<PluginSummary> {
-  return inTauri ? invoke<PluginSummary>("install_reviewed_plugin", { token }) : NO_STAND();
+export function installReviewedPlugin(
+  token: string,
+  scope?: PluginScope,
+  project?: string | null,
+): Promise<PluginSummary> {
+  return inTauri
+    ? invoke<PluginSummary>("install_reviewed_plugin", {
+        token,
+        scope: scope ?? "user",
+        project: project ?? null,
+      })
+    : NO_STAND();
 }
 
 export function discardPluginPreview(token: string): Promise<void> {
   return inTauri ? invoke<void>("discard_plugin_preview", { token }) : Promise.resolve();
 }
 
-export function preferPluginCopy(name: string, path: string): Promise<PluginReport> {
-  return inTauri ? invoke<PluginReport>("prefer_plugin_copy", { name, path }) : NO_STAND();
+/** Inspects any address, repository, folder, or pasted command (`npx skills add ...`, `/plugin ...`). */
+export function inspectInstallSource(
+  input: string,
+  project?: string | null,
+): Promise<InstallInspection> {
+  return inTauri
+    ? invoke<InstallInspection>("inspect_install_source", { input, project: project ?? null })
+    : NO_STAND();
 }
 
-export function ignorePluginDuplicates(name: string, ignored: boolean): Promise<PluginReport> {
-  return inTauri ? invoke<PluginReport>("ignore_plugin_duplicates", { name, ignored }) : NO_STAND();
+export function confirmPluginInstall(
+  token: string,
+  scope: PluginScope,
+  project?: string | null,
+  addMarketplace = false,
+): Promise<PluginSummary> {
+  return inTauri
+    ? invoke<PluginSummary>("confirm_plugin_install", {
+        token,
+        scope,
+        project: project ?? null,
+        addMarketplace,
+      })
+    : NO_STAND();
+}
+
+export function confirmMarketplaceInstall(token: string): Promise<MarketplaceSummary> {
+  return inTauri ? invoke<MarketplaceSummary>("confirm_marketplace_install", { token }) : NO_STAND();
+}
+
+export function confirmSkillsInstall(
+  token: string,
+  skills: string[],
+  scope: SkillInstallScope,
+  project?: string | null,
+): Promise<SkillInstallOutcome> {
+  return inTauri
+    ? invoke<SkillInstallOutcome>("confirm_skills_install", {
+        token,
+        skills,
+        scope,
+        project: project ?? null,
+      })
+    : NO_STAND();
+}
+
+export function searchRemoteSkills(query: string, limit = 20): Promise<RemoteSkillHit[]> {
+  return inTauri
+    ? invoke<RemoteSkillHit[]>("search_remote_skills", { query, limit })
+    : Promise.resolve([]);
+}
+
+export type SkillDoc = {
+  name: string;
+  path: string;
+  content: string;
+  truncated: boolean;
+};
+
+export type SkillDocTarget =
+  | { kind: "plugin"; pluginId: string; skill: string }
+  | { kind: "installed"; name: string; scope: SkillInstallScope }
+  | { kind: "context"; name: string; scope: SkillScope };
+
+export function readSkillDoc(
+  target: SkillDocTarget,
+  project?: string | null,
+): Promise<SkillDoc> {
+  return inTauri
+    ? invoke<SkillDoc>("read_skill_doc", { target, project: project ?? null })
+    : NO_STAND();
+}
+
+export function listInstalledSkills(project?: string | null): Promise<InstalledSkillSummary[]> {
+  return inTauri
+    ? invoke<InstalledSkillSummary[]>("list_installed_skills", { project: project ?? null })
+    : Promise.resolve([]);
+}
+
+export function updateInstalledSkill(
+  name: string,
+  scope: SkillInstallScope,
+  project?: string | null,
+): Promise<SkillUpdateOutcome> {
+  return inTauri
+    ? invoke<SkillUpdateOutcome>("update_installed_skill", {
+        name,
+        scope,
+        project: project ?? null,
+      })
+    : NO_STAND();
+}
+
+export function removeInstalledSkill(
+  name: string,
+  scope: SkillInstallScope,
+  project?: string | null,
+): Promise<void> {
+  return inTauri
+    ? invoke<void>("remove_installed_skill", { name, scope, project: project ?? null })
+    : NO_STAND();
+}
+
+export function preferPluginCopy(
+  name: string,
+  path: string,
+  project?: string | null,
+): Promise<PluginReport> {
+  return inTauri
+    ? invoke<PluginReport>("prefer_plugin_copy", { name, path, project: project ?? null })
+    : NO_STAND();
+}
+
+export function ignorePluginDuplicates(
+  name: string,
+  ignored: boolean,
+  project?: string | null,
+): Promise<PluginReport> {
+  return inTauri
+    ? invoke<PluginReport>("ignore_plugin_duplicates", { name, ignored, project: project ?? null })
+    : NO_STAND();
 }
 
 export function openPluginsFolder(): Promise<void> {
@@ -698,9 +1068,13 @@ export function uninstallPlugin(id: string): Promise<void> {
 }
 
 /** Switches a plugin for the chats opened after this; returns the new list. */
-export function setPluginEnabled(id: string, enabled: boolean): Promise<PluginReport> {
+export function setPluginEnabled(
+  id: string,
+  enabled: boolean,
+  project?: string | null,
+): Promise<PluginReport> {
   return inTauri
-    ? invoke<PluginReport>("set_plugin_enabled", { id, enabled })
+    ? invoke<PluginReport>("set_plugin_enabled", { id, enabled, project: project ?? null })
     : Promise.reject(new Error("no plugins in the stand"));
 }
 
@@ -718,10 +1092,10 @@ let demoRegistry: Providers = {
   // supplies them, and in the stand there is no one to ask — the panel will honestly say
   // there are no models. Anthropic is the exception: the stand needs a provider to show
   // a conversation with.
-  list: PRESETS.map(({ keyless, ...preset }) => ({
+  list: PRESETS.map(({ keyless, defaultHeaders, ...preset }) => ({
     ...preset,
     // A server that never asks for a key drops the default `authorization`.
-    headers: keyless ? { authorization: "" } : {},
+    headers: defaultHeaders ? { ...defaultHeaders } : keyless ? { authorization: "" } : {},
     models: preset.id === BUILTIN_PROVIDER_ID ? demoModels : [],
   })),
 };
@@ -778,6 +1152,80 @@ export const providers = {
     inTauri
       ? invoke<Asked>("ask_provider", { id })
       : Promise.reject(new Error("model discovery is only available in the desktop app")),
+  /** Re-runs smart auto-enable selection on a saved provider's current models. */
+  pickCurrent: (id: string): Promise<Providers> =>
+    inTauri
+      ? invoke<Providers>("pick_current_models", { id })
+      : Promise.reject(new Error("smart model selection is only available in the desktop app")),
+  /** Enables a single disabled model in the provider registry. */
+  enableModel: (provider: string, model: string): Promise<Providers> => {
+    if (!inTauri) {
+      const target = demoRegistry.list.find((p) => p.id === provider);
+      const row = target?.models.find((m) => m.id === model);
+      if (row) row.enabled = true;
+      demoProvidersHandler?.();
+      return Promise.resolve(demoProviders());
+    }
+    return invoke<Providers>("enable_model", { provider, model });
+  },
+  /** Lazily fetches available OpenRouter inference endpoints for one model. */
+  openrouterEndpoints: (modelId: string, forceRefresh = false): Promise<OpenRouterEndpoint[]> => {
+    if (!inTauri) {
+      return Promise.resolve([]);
+    }
+    return invoke<OpenRouterEndpoint[]>("openrouter_model_endpoints", { modelId, forceRefresh });
+  },
+};
+
+export type ChatGptProfile = {
+  id: string;
+  clientId: string;
+  issuer: string | null;
+  sub: string | null;
+  email: string | null;
+  name: string | null;
+  scope: string | null;
+  expiresAt: number | null;
+  earliestRefreshAt: number | null;
+  signedIn: boolean;
+};
+
+export type ChatGptAuthStatus = {
+  activeProfileId: string | null;
+  profiles: ChatGptProfile[];
+};
+
+export type ChatGptLogoutResult = {
+  status: ChatGptAuthStatus;
+  remoteRevoked: boolean;
+};
+
+const EMPTY_CHATGPT_STATUS: ChatGptAuthStatus = { activeProfileId: null, profiles: [] };
+
+/**
+ * Native OpenAI "Sign in with ChatGPT" (plan usage) OAuth commands.
+ * Available only in the desktop shell where a loopback callback server can bind.
+ */
+export const chatgptAuth = {
+  available: (): boolean => inTauri,
+  status: (): Promise<ChatGptAuthStatus> =>
+    inTauri
+      ? invoke<ChatGptAuthStatus>("chatgpt_auth_status")
+      : Promise.resolve(EMPTY_CHATGPT_STATUS),
+  signIn: (profileId?: string): Promise<ChatGptAuthStatus> =>
+    inTauri
+      ? invoke<ChatGptAuthStatus>("chatgpt_sign_in", { profileId: profileId ?? null })
+      : Promise.reject(new Error("ChatGPT sign-in is only available in the desktop app")),
+  cancelSignIn: (): Promise<void> =>
+    inTauri ? invoke<void>("chatgpt_cancel_sign_in") : Promise.resolve(),
+  setActiveProfile: (profileId: string): Promise<ChatGptAuthStatus> =>
+    inTauri
+      ? invoke<ChatGptAuthStatus>("chatgpt_set_active_profile", { profileId })
+      : Promise.reject(new Error("ChatGPT sign-in is only available in the desktop app")),
+  logout: (profileId: string): Promise<ChatGptLogoutResult> =>
+    inTauri
+      ? invoke<ChatGptLogoutResult>("chatgpt_logout", { profileId })
+      : Promise.reject(new Error("ChatGPT sign-in is only available in the desktop app")),
 };
 
 /** The command is addressed to a chat: there are several, and a nameless one would not know which. */
@@ -983,6 +1431,64 @@ export function removeRouting(): Promise<void> {
   return invoke<void>("remove_routing");
 }
 
+let demoDecisionConfig: DecisionConfig = {
+  enabled: true,
+  model: null,
+  reviewThreshold: 0.6,
+  reviewTimeoutMs: 15_000,
+  toolTimeoutMs: 30_000,
+  enableTool: true,
+  allowChatFallback: true,
+};
+
+function demoResolvedDecision(config: DecisionConfig): ResolvedDecisionModel | null {
+  if (!config.enabled) return null;
+  if (config.model) {
+    const provider = demoRegistry.list.find((p) => p.id === config.model?.provider);
+    if (provider?.models.some((m) => m.id === config.model?.model)) {
+      return { model: config.model, source: "explicit" };
+    }
+    return null;
+  }
+  const decisionSpec = demoRegistry.list.find((p) => p.id === "decision");
+  const first = decisionSpec?.models.find((m) => m.enabled) ?? decisionSpec?.models[0];
+  return first
+    ? { model: { provider: "decision", model: first.id }, source: "preset" }
+    : null;
+}
+
+export function decisionSettings(): Promise<DecisionSettingsState> {
+  if (inTauri) return invoke<DecisionSettingsState>("decision_settings");
+  const config = structuredClone(demoDecisionConfig);
+  return Promise.resolve({ config, resolved: demoResolvedDecision(config) });
+}
+
+export function saveDecisionSettings(config: DecisionConfig): Promise<DecisionSettingsState> {
+  if (inTauri) return invoke<DecisionSettingsState>("save_decision_settings", { config });
+  demoDecisionConfig = structuredClone(config);
+  demoProvidersHandler?.();
+  return decisionSettings();
+}
+
+export function probeDecisionModel(
+  provider: string,
+  model: string,
+  timeoutMs?: number,
+): Promise<DecisionProbeResult> {
+  if (!inTauri) {
+    return Promise.resolve({
+      status: "failed",
+      error: "System One probes run in the desktop app only",
+      latencyMs: 0,
+    });
+  }
+  return invoke<DecisionProbeResult>("probe_decision_model", {
+    provider,
+    model,
+    timeoutMs: timeoutMs ?? null,
+  });
+}
+
 /**
  * Which of a provider's models are in memory right now (§7.1), for a server
  * that says. The stand has no server behind its providers, and an empty map
@@ -1057,6 +1563,22 @@ function answerInDemo(session: SessionId, command: Command): void {
   }
   if (command.type === "updateTodos") {
     const events: AgentEvent[] = [{ type: "todosUpdated", items: command.items }];
+    window.setTimeout(() => demoHandler?.({ session, epoch: 0, events }), 0);
+    return;
+  }
+  if (command.type === "setContract") {
+    const state: ContractState | null = command.contract
+      ? {
+          contract: command.contract,
+          results: command.contract.checks.map((c) => ({
+            command: c.command,
+            status: "pending",
+            exitCode: null,
+            output: null,
+          })),
+        }
+      : null;
+    const events: AgentEvent[] = [{ type: "contractUpdated", contract: state }];
     window.setTimeout(() => demoHandler?.({ session, epoch: 0, events }), 0);
     return;
   }
@@ -1150,7 +1672,6 @@ export const commands = {
   }),
   cancel: (): Command => ({ type: "cancel" }),
   setMode: (mode: Mode): Command => ({ type: "setMode", mode }),
-  setProfile: (profile: Profile): Command => ({ type: "setProfile", profile }),
   setModel: (model: string): Command => ({ type: "setModel", model }),
   setEffort: (effort: Effort): Command => ({ type: "setEffort", effort }),
   answerPermission: (requestId: string, answer: PermissionAnswer): Command => ({
@@ -1179,6 +1700,8 @@ export const commands = {
   loginMcpServer: (server: string): Command => ({ type: "loginMcpServer", server }),
   logoutMcpServer: (server: string): Command => ({ type: "logoutMcpServer", server }),
   approveProjectSettings: (): Command => ({ type: "approveProjectSettings" }),
+  approveSandboxManifest: (): Command => ({ type: "approveSandboxManifest" }),
+  rejectSandboxManifest: (): Command => ({ type: "rejectSandboxManifest" }),
   setAutoCompact: (on: boolean): Command => ({ type: "setAutoCompact", on }),
   revertHunk: (path: string, hunkIndex: number): Command => ({
     type: "revertHunk",
@@ -1202,7 +1725,70 @@ export const commands = {
   compact: (): Command => ({ type: "compact" }),
   editSummary: (text: string): Command => ({ type: "editSummary", text }),
   updateTodos: (items: TodoItem[]): Command => ({ type: "updateTodos", items }),
+  setContract: (contract: TaskContract | null): Command => ({ type: "setContract", contract }),
+  startVerify: (prompt: string | null = null, strict = false): Command => ({
+    type: "startVerify",
+    prompt,
+    strict,
+  }),
+  abortVerify: (): Command => ({ type: "abortVerify" }),
+  resolveVerifyPrompt: (requestId: string, reply: VerifyPromptReply): Command => ({
+    type: "resolveVerifyPrompt",
+    requestId,
+    reply,
+  }),
 };
+
+// --- Yaca Verify ----------------------------------------------------------
+
+export async function subscribeVerify(
+  session: SessionId,
+  onEvent: (event: VerifyStreamEvent) => void,
+): Promise<() => void> {
+  if (!inTauri) return () => {};
+  let active = true;
+  const channel = new Channel<VerifyStreamEvent>();
+  channel.onmessage = (event) => {
+    if (active) onEvent(event);
+  };
+  await invoke("verify_subscribe", { session, channel });
+  return () => {
+    active = false;
+  };
+}
+
+export function abortVerify(session: SessionId): Promise<void> {
+  if (!inTauri) return Promise.resolve();
+  return invoke<void>("verify_abort", { session });
+}
+
+export function ackVerifyFrame(session: SessionId, sessionFrameId: number): Promise<void> {
+  if (!inTauri) return Promise.resolve();
+  return invoke<void>("verify_ack_frame", { session, sessionFrameId });
+}
+
+export function verifySettings(): Promise<VerifyUserSettings> {
+  if (!inTauri) {
+    return Promise.resolve({
+      envPolicy: "block_and_shadow",
+      blockEgress: true,
+      egressAllowlist: [],
+      browserPath: null,
+      strictMode: false,
+    });
+  }
+  return invoke<VerifyUserSettings>("verify_settings");
+}
+
+export function saveVerifySettings(settings: VerifyUserSettings): Promise<VerifyUserSettings> {
+  if (!inTauri) return Promise.resolve(settings);
+  return invoke<VerifyUserSettings>("save_verify_settings", { settings });
+}
+
+export function verifyArtifactData(session: SessionId, path: string): Promise<string> {
+  if (!inTauri) return Promise.reject("unavailable outside Tauri");
+  return invoke<string>("verify_artifact_data", { session, path });
+}
 
 // --- updates -------------------------------------------------------------
 
@@ -1333,18 +1919,27 @@ let demoProvidersHandler: (() => void) | null = null;
  */
 export const DEFAULT_PREFS: Preferences = {
   theme: "paper",
+  uiZoomPercent: 100,
   lineNumbers: true,
   compact: false,
   language: "system",
   notifications: true,
   respectRobots: true,
   summarizeWebFetch: false,
+  webSearch: true,
   coAuthorCommits: false,
   shell: "auto",
   checkUpdates: true,
   autoCompact: true,
   sandbox: false,
+  sandboxNetwork: "offline",
   computerUse: true,
+  computerUseMode: "native",
+  cuaDriver: {
+    binaryPath: null,
+    overlay: true,
+    extraTools: false,
+  },
   computerUseGlow: true,
   computerUseGlowBrightness: "soft",
   computerUseGlowStyle: "aurora",
@@ -1355,7 +1950,22 @@ export const DEFAULT_PREFS: Preferences = {
   computerUseClickRipple: true,
   computerUseShowInRecordings: false,
   editableTodos: false,
+  bypassPermissions: false,
 };
+
+/** Probes the host OS sandbox backend, resolved shell, pool, and WFP broker status. */
+export function sandboxStatus(): Promise<SandboxStatus> {
+  return inTauri
+    ? invoke<SandboxStatus>("sandbox_status")
+    : Promise.resolve({
+        home: "%LOCALAPPDATA%\\Yaca\\sandbox",
+        policyPath: "%LOCALAPPDATA%\\Yaca\\sandbox\\policy.toml",
+        backend: "win32-appcontainer",
+        shell: "cmd.exe",
+        poolSize: 4,
+        networkBrokerReady: false,
+      });
+}
 
 /** Whether this OS build renders the native Computer Use glow & floating bar overlay. */
 export function computerOverlaySupported(): Promise<boolean> {
@@ -1375,6 +1985,19 @@ export function computerOverlayPreview(active: boolean): Promise<boolean> {
 /** Returns whether Computer Use overlay preview mode is currently active. */
 export function computerOverlayPreviewActive(): Promise<boolean> {
   return inTauri ? invoke<boolean>("computer_overlay_preview_active") : Promise.resolve(false);
+}
+
+/** Probes whether the local `cua-driver` binary is installed and returns its version and path. */
+export function cuaDriverStatus(binaryPath: string | null): Promise<CuaDriverStatus> {
+  return inTauri
+    ? invoke<CuaDriverStatus>("cua_driver_status", { binaryPath })
+    : Promise.resolve({
+        installed: false,
+        binaryPath: null,
+        version: null,
+        error: "Desktop shell required to inspect local cua-driver installation.",
+        installCommand: "irm https://cua.ai/driver/install.ps1 | iex",
+      });
 }
 
 /** Fires when the native overlay stops preview mode (e.g. via physical Esc or Stop button). */
@@ -1437,7 +2060,6 @@ export function onPreferences(
 export function emptySettings(): Settings {
   return {
     mode: null,
-    profile: null,
     provider: null,
     model: null,
     compactModel: null,
@@ -1452,8 +2074,17 @@ export function emptySettings(): Settings {
 /** In the stand the project settings live in the page's memory, like the project list. */
 let demoSettings: Settings = emptySettings();
 
-export type ModelDefaults = Pick<Settings, "provider" | "model" | "compactModel" | "subagentModel"> & { names?: Record<string, string> };
-let demoModelDefaults: ModelDefaults = { provider: null, model: null, compactModel: null, subagentModel: null };
+export type ModelDefaults = Pick<Settings, "provider" | "model" | "compactModel" | "subagentModel"> & {
+  names?: Record<string, string>;
+  fallback?: FallbackConfig;
+};
+let demoModelDefaults: ModelDefaults = {
+  provider: null,
+  model: null,
+  compactModel: null,
+  subagentModel: null,
+  fallback: { enabled: false, models: [] },
+};
 
 export function globalModels(): Promise<ModelDefaults> {
   return inTauri ? invoke<ModelDefaults>("global_models") : Promise.resolve(structuredClone(demoModelDefaults));
@@ -1648,18 +2279,192 @@ export const browser = {
     invoke("browser_project_docs", { project }),
   zoom: (session: SessionId, percent: number): Promise<void> =>
     invoke("browser_zoom", { session, percent }),
-  screenshot: async (session: SessionId, title: string): Promise<void> => {
-    const destination = await save({
-      title,
-      defaultPath: "screenshot.png",
-      filters: [{ name: "PNG", extensions: ["png"] }],
-    });
-    if (destination !== null) await invoke("browser_screenshot", { session, destination });
-  },
+  screenshot: (session: SessionId, title: string): Promise<boolean> =>
+    inTauri ? invoke<boolean>("browser_screenshot", { session, title }) : Promise.resolve(false),
   chatContext: (session: SessionId): Promise<string> =>
     invoke("browser_chat_context", { session }),
   onState: (handler: (state: BrowserState) => void): Promise<UnlistenFn> =>
     inTauri
       ? listen<BrowserState>(BROWSER_CHANNEL, (event) => handler(event.payload))
       : Promise.resolve(() => {}),
+};
+
+// --- workspace files side panel ---------------------------------------------
+
+export type DirEntry = {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+  isSymlink: boolean;
+};
+
+export type WorkspaceTextFile = {
+  path: string;
+  lines: string[];
+  totalLines: number;
+  size: number;
+  truncated: boolean;
+  isBinary: boolean;
+  deleted: boolean;
+};
+
+export type GitStatusKind =
+  | "modified"
+  | "added"
+  | "deleted"
+  | "renamed"
+  | "untracked"
+  | "conflicted";
+
+export type GitFileStatus = {
+  path: string;
+  status: GitStatusKind;
+};
+
+export type GitStatusReport = {
+  isGitRepo: boolean;
+  branch: string | null;
+  entries: GitFileStatus[];
+};
+
+export type GitFileDiff = {
+  path: string;
+  status: GitStatusKind | null;
+  hunks: Hunk[];
+  added: number;
+  removed: number;
+  isBinary: boolean;
+  truncated: boolean;
+};
+
+export const workspaceFiles = {
+  listDir: (project: string, dir = "", session?: string | null): Promise<DirEntry[]> => {
+    if (!inTauri) {
+      if (dir === "" || dir === ".") {
+        return Promise.resolve([
+          { name: "src", path: "src", isDir: true, size: 0, isSymlink: false },
+          { name: "README.md", path: "README.md", isDir: false, size: 512, isSymlink: false },
+        ]);
+      }
+      if (dir === "src") {
+        return Promise.resolve([
+          { name: "app.ts", path: DEMO_FILE_PATH, isDir: false, size: 1024, isSymlink: false },
+        ]);
+      }
+      return Promise.resolve([]);
+    }
+    return invoke<DirEntry[]>("fs_list_dir", { project, dir, session: session ?? null });
+  },
+
+  search: (project: string, query: string, limit = 100, session?: string | null): Promise<string[]> => {
+    if (!inTauri) {
+      const sample = [DEMO_FILE_PATH, "README.md"];
+      const needle = query.trim().toLowerCase();
+      return Promise.resolve(needle ? sample.filter((p) => p.toLowerCase().includes(needle)) : sample);
+    }
+    return invoke<string[]>("fs_search_files", { project, query, limit, session: session ?? null });
+  },
+
+  readFile: (project: string, path: string, session?: string | null): Promise<WorkspaceTextFile> => {
+    if (!inTauri) {
+      const view = demoFileView(path);
+      if (!view) {
+        return Promise.resolve({
+          path,
+          lines: [],
+          totalLines: 0,
+          size: 0,
+          truncated: false,
+          isBinary: false,
+          deleted: true,
+        });
+      }
+      const lines = view.segments
+        .flatMap((s) => (s.kind === "hunk" ? s.hunk.lines : s.lines))
+        .filter((l) => l.kind !== "del")
+        .map((l) => l.text);
+      return Promise.resolve({
+        path,
+        lines,
+        totalLines: lines.length,
+        size: lines.join("\n").length,
+        truncated: view.truncated,
+        isBinary: false,
+        deleted: false,
+      });
+    }
+    return invoke<WorkspaceTextFile>("fs_read_file", { project, path, session: session ?? null });
+  },
+
+  gitStatus: (project: string, session?: string | null): Promise<GitStatusReport> => {
+    if (!inTauri) {
+      return Promise.resolve({
+        isGitRepo: true,
+        branch: "main",
+        entries: [{ path: DEMO_FILE_PATH, status: "modified" }],
+      });
+    }
+    return invoke<GitStatusReport>("fs_git_status", { project, session: session ?? null });
+  },
+
+  gitDiff: (project: string, path: string, session?: string | null): Promise<GitFileDiff> => {
+    if (!inTauri) {
+      const view = demoFileView(path);
+      const hunks = view ? view.segments.filter((s) => s.kind === "hunk").map((s) => s.hunk) : [];
+      let added = 0;
+      let removed = 0;
+      for (const h of hunks) {
+        for (const l of h.lines) {
+          if (l.kind === "add") added += 1;
+          if (l.kind === "del") removed += 1;
+        }
+      }
+      return Promise.resolve({
+        path,
+        status: hunks.length > 0 ? "modified" : null,
+        hunks,
+        added,
+        removed,
+        isBinary: false,
+        truncated: false,
+      });
+    }
+    return invoke<GitFileDiff>("fs_git_diff", { project, path, session: session ?? null });
+  },
+
+  sessionDiff: (session: string, path: string): Promise<FileView | null> => {
+    if (!inTauri) return Promise.resolve(demoFileView(path));
+    return invoke<FileView | null>("fs_session_diff", { session, path });
+  },
+
+  createFile: (project: string, path: string, session?: string | null): Promise<string> =>
+    inTauri
+      ? invoke<string>("fs_create_file", { project, path, session: session ?? null })
+      : Promise.resolve(path),
+
+  createDir: (project: string, path: string, session?: string | null): Promise<string> =>
+    inTauri
+      ? invoke<string>("fs_create_dir", { project, path, session: session ?? null })
+      : Promise.resolve(path),
+
+  rename: (project: string, from: string, to: string, session?: string | null): Promise<string> =>
+    inTauri
+      ? invoke<string>("fs_rename", { project, from, to, session: session ?? null })
+      : Promise.resolve(to),
+
+  remove: (project: string, path: string, session?: string | null): Promise<void> =>
+    inTauri
+      ? invoke<void>("fs_delete", { project, path, session: session ?? null })
+      : Promise.resolve(),
+
+  fullPath: (project: string, path: string, session?: string | null): Promise<string> =>
+    inTauri
+      ? invoke<string>("fs_full_path", { project, path, session: session ?? null })
+      : Promise.resolve(`${project}/${path}`),
+
+  revealInExplorer: (project: string, path: string, session?: string | null): Promise<void> =>
+    inTauri
+      ? invoke<void>("fs_reveal_in_explorer", { project, path, session: session ?? null })
+      : Promise.resolve(),
 };

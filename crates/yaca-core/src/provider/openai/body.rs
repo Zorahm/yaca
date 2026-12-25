@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use crate::intent::Effort;
 use crate::message::{ContentBlock, Message, Role};
+use crate::provider::cloud;
 use crate::provider::{ProviderRequest, ToolSchema};
 
 /// Which field the response ceiling is sent in.
@@ -56,13 +57,27 @@ fn model_replays_reasoning(model: &str) -> bool {
         || lower.contains("minimax-m2")
 }
 
-pub(super) fn build_body(req: &ProviderRequest, max_field: MaxField, deepseek: bool) -> Value {
-    let deepseek_style = deepseek || is_deepseek_model(&req.model);
+pub(super) fn build_body(
+    req: &ProviderRequest,
+    max_field: MaxField,
+    deepseek: bool,
+    cloud_kind: Option<&cloud::RequestKind>,
+    openrouter_provider: Option<Value>,
+) -> Value {
+    let model = match cloud_kind {
+        Some(cloud::RequestKind::Vertex) => cloud::normalize_vertex_model(&req.model),
+        Some(cloud::RequestKind::Yandex { folder_id }) => {
+            cloud::normalize_yandex_model(&req.model, folder_id.as_deref())
+        }
+        None => req.model.clone(),
+    };
+    let is_vertex = matches!(cloud_kind, Some(cloud::RequestKind::Vertex));
+    let deepseek_style = !is_vertex && (deepseek || is_deepseek_model(&model));
     let thinking_disabled = deepseek_style && (!req.thinking || req.effort == Some(Effort::None));
     let replay_reasoning =
-        (deepseek || model_replays_reasoning(&req.model)) && !thinking_disabled && !req.tools.is_empty();
+        (deepseek || model_replays_reasoning(&model)) && !thinking_disabled && !req.tools.is_empty();
     let mut body = json!({
-        "model": req.model,
+        "model": model,
         "stream": true,
         "stream_options": { "include_usage": true },
         "messages": wire_messages(req, replay_reasoning),
@@ -75,7 +90,16 @@ pub(super) fn build_body(req: &ProviderRequest, max_field: MaxField, deepseek: b
     if thinking_disabled {
         body["thinking"] = json!({ "type": "disabled" });
     } else if let Some(effort) = req.effort.filter(|effort| *effort != Effort::Auto) {
-        body["reasoning_effort"] = json!(effort.as_api());
+        if is_vertex && effort == Effort::None {
+            if cloud::vertex_supports_minimal(&model) {
+                body["reasoning_effort"] = json!("minimal");
+            }
+        } else {
+            body["reasoning_effort"] = json!(effort.as_api());
+        }
+    }
+    if let Some(provider) = openrouter_provider {
+        body["provider"] = provider;
     }
     body
 }
@@ -99,7 +123,10 @@ fn wire_tools(tools: &[ToolSchema]) -> Value {
 }
 
 fn wire_messages(req: &ProviderRequest, replay_reasoning: bool) -> Value {
-    let mut out = vec![json!({ "role": "system", "content": req.system })];
+    let mut out = Vec::new();
+    if !req.system.is_empty() {
+        out.push(json!({ "role": "system", "content": req.system }));
+    }
     for msg in &req.messages {
         match msg.role {
             Role::User => push_user(&mut out, msg),
@@ -186,15 +213,30 @@ fn push_assistant(out: &mut Vec<Value>, msg: &Message, replay_reasoning: bool) {
                 }
                 text.push_str(t);
             }
-            ContentBlock::ToolUse { id, name, input } => calls.push(json!({
-                "id": id,
-                "type": "function",
-                "function": {
-                    "name": name,
-                    // Arguments here are a string, not an object.
-                    "arguments": input.to_string(),
-                },
-            })),
+            ContentBlock::ToolUse {
+                id,
+                name,
+                input,
+                thought_signature,
+            } => {
+                let mut call = json!({
+                    "id": id,
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        // Arguments here are a string, not an object.
+                        "arguments": input.to_string(),
+                    },
+                });
+                if let Some(sig) = thought_signature.as_deref().filter(|s| !s.is_empty()) {
+                    call["extra_content"] = json!({
+                        "google": {
+                            "thought_signature": sig,
+                        },
+                    });
+                }
+                calls.push(call);
+            }
             ContentBlock::Thinking {
                 thinking,
                 signature: None,
@@ -225,7 +267,7 @@ mod tests {
     use super::*;
 
     fn build_body(req: &ProviderRequest, max_field: MaxField) -> Value {
-        super::build_body(req, max_field, false)
+        super::build_body(req, max_field, false, None, None)
     }
 
     fn req() -> ProviderRequest {
@@ -280,12 +322,31 @@ mod tests {
             id: "call_1".into(),
             name: "Read".into(),
             input: serde_json::json!({ "path": "src/a.rs" }),
+            thought_signature: None,
         }])];
         let body = build_body(&r, MaxField::default());
         let call = &body["messages"][1]["tool_calls"][0];
         assert_eq!(call["id"], "call_1");
         assert_eq!(call["function"]["name"], "Read");
         assert_eq!(call["function"]["arguments"], r#"{"path":"src/a.rs"}"#);
+        assert!(call.get("extra_content").is_none());
+    }
+
+    #[test]
+    fn a_tool_call_replays_google_thought_signature_when_present() {
+        let mut r = req();
+        r.messages = vec![Message::assistant(vec![ContentBlock::ToolUse {
+            id: "call_sig".into(),
+            name: "Read".into(),
+            input: serde_json::json!({ "path": "src/a.rs" }),
+            thought_signature: Some("opaque-sig-123".into()),
+        }])];
+        let body = build_body(&r, MaxField::default());
+        let call = &body["messages"][1]["tool_calls"][0];
+        assert_eq!(
+            call["extra_content"]["google"]["thought_signature"],
+            "opaque-sig-123"
+        );
     }
 
     #[test]
@@ -404,6 +465,7 @@ mod tests {
                     id: "call_1".into(),
                     name: "Read".into(),
                     input: json!({ "path": "a.rs" }),
+                    thought_signature: None,
                 },
             ]),
             Message::tool_results(vec![ContentBlock::ToolResult {
@@ -413,7 +475,7 @@ mod tests {
             }]),
         ]);
 
-        let body = super::build_body(&r, MaxField::default(), true);
+        let body = super::build_body(&r, MaxField::default(), true, None, None);
         let messages = &body["messages"];
         assert_eq!(messages[2]["reasoning_content"], "");
         assert_eq!(messages[4]["reasoning_content"], "Read a.rs");
@@ -424,14 +486,14 @@ mod tests {
             .is_none());
 
         r.effort = Some(Effort::None);
-        let body = super::build_body(&r, MaxField::default(), true);
+        let body = super::build_body(&r, MaxField::default(), true, None, None);
         assert_eq!(body["thinking"]["type"], "disabled");
         assert!(body.get("reasoning_effort").is_none());
         assert!(body["messages"][4].get("reasoning_content").is_none());
 
         r.effort = None;
         r.tools.clear();
-        let body = super::build_body(&r, MaxField::default(), true);
+        let body = super::build_body(&r, MaxField::default(), true, None, None);
         assert!(body["messages"][4].get("reasoning_content").is_none());
     }
 
@@ -453,6 +515,7 @@ mod tests {
                 id: "call_1".into(),
                 name: "Read".into(),
                 input: json!({ "path": "a.rs" }),
+                thought_signature: None,
             },
         ]));
 
@@ -500,5 +563,92 @@ mod tests {
             asked.get("max_tokens").is_none(),
             "sending both fields at once is a 400"
         );
+    }
+
+    #[test]
+    fn vertex_normalizes_model_maps_none_to_minimal_and_omits_temperature_and_caching() {
+        let mut r = req();
+        r.model = "gemini-helium".into();
+        r.effort = Some(Effort::None);
+        let body = super::build_body(
+            &r,
+            MaxField::default(),
+            false,
+            Some(&cloud::RequestKind::Vertex),
+            None,
+        );
+        assert_eq!(body["model"], "google/gemini-helium");
+        assert_eq!(body["reasoning_effort"], "minimal");
+        assert!(body.get("temperature").is_none());
+        assert!(body.get("cached_content").is_none());
+        assert!(body.get("prompt_cache_key").is_none());
+
+        r.model = "google/gemini-4-hydrogen".into();
+        let hydrogen = super::build_body(
+            &r,
+            MaxField::default(),
+            false,
+            Some(&cloud::RequestKind::Vertex),
+            None,
+        );
+        assert_eq!(hydrogen["model"], "google/gemini-4-hydrogen");
+        assert!(hydrogen.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn yandex_normalizes_model_uri_without_duplication() {
+        let mut r = req();
+        r.model = "aliceai-llm".into();
+        let kind = cloud::RequestKind::Yandex {
+            folder_id: Some("b1g-abc".into()),
+        };
+        let body = super::build_body(&r, MaxField::default(), false, Some(&kind), None);
+        assert_eq!(body["model"], "gpt://b1g-abc/aliceai-llm");
+
+        r.model = "gpt://b1g-abc/aliceai-llm".into();
+        let same = super::build_body(&r, MaxField::default(), false, Some(&kind), None);
+        assert_eq!(same["model"], "gpt://b1g-abc/aliceai-llm");
+    }
+
+    #[test]
+    fn thought_signature_roundtrips_from_events_through_accumulator_into_body() {
+        use crate::id::TurnId;
+        use crate::provider::http::StreamDecoder;
+        use crate::provider::openai::events::Decoder;
+        use crate::session::accumulator::Accumulator;
+
+        let mut decoder = Decoder::default();
+        let mut acc = Accumulator::new(TurnId::from("turn_sig"));
+        for chunk in [
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_v1",
+               "function":{"name":"Read","arguments":"{\"path\":"},
+               "extra_content":{"google":{"thought_signature":"sig-roundtrip"}}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,
+               "function":{"arguments":"\"a.rs\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+            "[DONE]",
+        ] {
+            for ev in decoder.payload(chunk).unwrap() {
+                acc.push(ev);
+            }
+        }
+        let completion = acc.finish();
+        assert_eq!(completion.blocks.len(), 1);
+
+        let mut r = req();
+        r.model = "gemini-helium".into();
+        r.messages = vec![Message::assistant(completion.blocks)];
+        let body = super::build_body(
+            &r,
+            MaxField::default(),
+            false,
+            Some(&cloud::RequestKind::Vertex),
+            None,
+        );
+        let call = &body["messages"][1]["tool_calls"][0];
+        assert_eq!(
+            call["extra_content"]["google"]["thought_signature"],
+            "sig-roundtrip"
+        );
+        assert_eq!(call["function"]["arguments"], r#"{"path":"a.rs"}"#);
     }
 }

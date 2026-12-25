@@ -1,12 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { ModelDefaults, ModelInfo } from "../../core/client";
 import { t } from "../../i18n";
+import { ModelSelector } from "../ModelSelector";
 import { chatModels, modelKey, modelLabel } from "../modelSearch";
 import { SettingsHeader, SettingsSection } from "./Primitives";
-import { Row, Select } from "./Row";
-import { RoutingSection } from "./RoutingSection";
-
-const NONE = "<none>";
+import { Row } from "./Row";
+import { FallbackSection } from "./FallbackSection";
 
 export function ModelChoices({
   values,
@@ -20,66 +19,38 @@ export function ModelChoices({
   onPatch: (change: Partial<ModelDefaults>) => void;
 }) {
   const choices = chatModels(models);
-  const selected = choices.find(
-    (m) => m.id === values.model && (!values.provider || m.providerId === values.provider),
-  );
-  const mainValue = selected
-    ? modelKey(selected)
-    : values.model
-      ? `${values.provider ?? ""}\n${values.model}`
-      : NONE;
-  const mainOptions = choices.map((m) => ({
-    value: modelKey(m),
-    label: `${modelLabel(m)} · ${m.providerId}`,
-  }));
-  if (mainValue !== NONE && !mainOptions.some((o) => o.value === mainValue)) {
-    mainOptions.unshift({
-      value: mainValue,
-      label: t("models.unavailable", { id: values.model! }),
-    });
-  }
+  const dedupedChoices = Array.from(new Map(choices.map((m) => [m.id, m])).values());
 
   return (
     <div className="set-rows">
       <Row name={t("models.default")} hint={t("models.default_hint")}>
-        <Select
+        <ModelSelector
+          models={choices}
+          value={values.model ? { model: values.model, provider: values.provider } : null}
           label={t("models.default")}
-          value={mainValue}
-          options={[
-            { value: NONE, label: t(inherited ? "settings.inherit" : "models.first_configured") },
-            ...mainOptions,
-          ]}
-          onChange={(value) => {
-            const model = choices.find((m) => modelKey(m) === value);
-            onPatch({ model: model?.id ?? null, provider: model?.providerId ?? null });
-          }}
+          variant="select"
+          noneLabel={t(inherited ? "settings.inherit" : "models.first_configured")}
+          unavailableLabel={values.model ? t("models.unavailable", { id: values.model }) : undefined}
+          onChange={(model) => onPatch({ model: model?.id ?? null, provider: model?.providerId ?? null })}
         />
       </Row>
       {(["compactModel", "subagentModel"] as const).map((field) => {
         const label = t(field === "compactModel" ? "models.compact" : "models.subagent");
-        const options = Array.from(
-          new Map(
-            choices.map((m) => [m.id, { value: m.id, label: `${modelLabel(m)} · ${m.providerId}` }]),
-          ).values(),
-        );
         const value = values[field];
-        if (value && !options.some((o) => o.value === value)) {
-          options.unshift({ value, label: t("models.unavailable", { id: value }) });
-        }
         return (
           <Row
             key={field}
             name={label}
             hint={t(field === "compactModel" ? "models.compact_hint" : "models.subagent_hint")}
           >
-            <Select
+            <ModelSelector
+              models={dedupedChoices}
+              value={value ? { model: value } : null}
               label={label}
-              value={value ?? NONE}
-              options={[
-                { value: NONE, label: t(inherited ? "settings.inherit" : "models.compact_same") },
-                ...options,
-              ]}
-              onChange={(next) => onPatch({ [field]: next === NONE ? null : next })}
+              variant="select"
+              noneLabel={t(inherited ? "settings.inherit" : "models.compact_same")}
+              unavailableLabel={value ? t("models.unavailable", { id: value }) : undefined}
+              onChange={(next) => onPatch({ [field]: next?.id ?? null })}
             />
           </Row>
         );
@@ -93,19 +64,15 @@ export function ModelsSection({
   error,
   onRetry,
   models,
+  scopeBar,
   onPatch,
-  onChanged,
-  routingDraft,
-  onRoutingDraftChange,
 }: {
   values: ModelDefaults | null;
   error: string | null;
   onRetry: () => void;
   models: ModelInfo[];
+  scopeBar?: ReactNode;
   onPatch: (change: Partial<ModelDefaults>) => void;
-  onChanged: () => void;
-  routingDraft: string | null;
-  onRoutingDraftChange: (draft: string | null) => void;
 }) {
   const local = chatModels(models).filter(
     (m) =>
@@ -116,6 +83,7 @@ export function ModelsSection({
   return (
     <>
       <SettingsHeader title={t("settings.models")} lede={t("settings.models_hint")} />
+      {scopeBar}
 
       {error !== null && (
         <div className="set-error" role="alert">
@@ -140,11 +108,10 @@ export function ModelsSection({
             <ModelChoices values={values} models={models} onPatch={onPatch} />
           </SettingsSection>
 
-          <RoutingSection
+          <FallbackSection
+            config={values.fallback ?? { enabled: false, models: [] }}
             models={models}
-            onChanged={onChanged}
-            draft={routingDraft}
-            onDraftChange={onRoutingDraftChange}
+            onChange={(fallback) => onPatch({ fallback })}
           />
 
           <SettingsSection title={t("settings.local_models")} hint={t("settings.local_models_hint")}>

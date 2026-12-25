@@ -131,6 +131,7 @@
     <string name="scope_command_prefix">%1$s で始まるコマンド</string>
     <string name="scope_domain">%1$s からのすべて</string>
     <string name="scope_mcp_server">%1$s へのすべての呼び出し</string>
+    <string name="scope_sandbox_git_branch">ブランチ %1$s へのプッシュ</string>
     <string name="kind_run_command">コマンドを実行</string>
     <string name="kind_delete_file">ファイルを削除</string>
     <string name="kind_delete_directory">フォルダーを削除</string>
@@ -140,6 +141,8 @@
     <string name="kind_mcp_write">ツールサーバーのデータを変更</string>
     <string name="kind_read_file">保護されたファイルを読み取る</string>
     <string name="kind_computer_use">デスクトップを操作</string>
+    <string name="kind_sandbox_network">サンドボックスからネットワークに接続</string>
+    <string name="kind_sandbox_git_push">サンドボックスからブランチをプッシュ</string>
     <string name="invariant_git_commit">git へのコミット。毎回確認し、記憶しません。</string>
     <string name="invariant_git_push">リモートへのプッシュ。毎回確認し、記憶しません。</string>
     <string name="invariant_git_unresolved">git に未解決の競合があります。毎回確認します。</string>

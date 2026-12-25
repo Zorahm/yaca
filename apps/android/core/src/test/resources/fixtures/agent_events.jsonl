@@ -16,6 +16,8 @@
 {"type":"toolCallDenied","callId":"call-5","reason":"Use the helper module.","stopped":false}
 {"type":"toolCallDenied","callId":"call-6","reason":null,"stopped":true}
 {"type":"todosUpdated","items":[{"content":"Read src/greet.rs","status":"pending"},{"content":"Change the greeting","status":"inProgress"},{"content":"Run the tests","status":"completed"}]}
+{"type":"contractUpdated","contract":{"contract":{"goal":"Update greeting without touching auth","scope":["src/**"],"never":["src/auth/**"],"constraints":["Keep public API unchanged"],"checks":[{"command":"cargo test","timeoutSecs":60}],"criteria":["Tests pass"]},"results":[{"command":"cargo test","status":"passed","exitCode":0}]}}
+{"type":"contractUpdated","contract":null}
 {"type":"titleSet","title":"Greeting rename"}
 {"type":"textShown","path":"src/greet.rs","command":null,"firstLine":1,"lines":3,"total":3,"text":"pub fn greet() -> &'static str {\n    \"hello\"\n}\n"}
 {"type":"textShown","path":"command 3","command":"cargo test","firstLine":1,"lines":2,"total":40,"text":"running 2 tests\ntest greet ... ok\n"}
@@ -27,13 +29,14 @@
 {"type":"subagentTextDelta","subagentId":"sub-1","callId":"call-1","blockId":"blk-4","text":"No issues found in src/greet.rs."}
 {"type":"routeDecided","route":"long-context","provider":"anthropic","model":"model-0","matched":["context>100k"]}
 {"type":"routeDecided","route":null,"provider":"anthropic","model":"model-1","matched":[]}
-{"type":"usageUpdated","usage":{"last":{"input":1200,"output":340,"cacheWrite":0,"cacheRead":900},"total":{"input":4800,"output":1360,"cacheWrite":0,"cacheRead":3600},"contextUsed":48220,"contextMax":200000,"breakdown":{"systemPrompt":3100,"instructions":900,"memory":0,"skills":420,"tools":6800,"mcpTools":0,"mcpNotes":0,"subagents":0,"decision":0,"messages":37000,"reserved":32000},"costUsd":0.0427,"spend":{"main":{"tokens":{"input":3600,"output":1020,"cacheWrite":0,"cacheRead":2700},"costUsd":0.0327},"subagents":{"tokens":{"input":1200,"output":340,"cacheWrite":0,"cacheRead":900},"costUsd":0.008},"decision":{"tokens":{"input":400,"output":60,"cacheWrite":0,"cacheRead":0},"costUsd":0.002},"other":{"tokens":{"input":0,"output":0,"cacheWrite":0,"cacheRead":0},"costUsd":0.0}}}}
+{"type":"usageUpdated","usage":{"last":{"input":1200,"output":340,"cacheWrite":0,"cacheRead":900},"total":{"input":4800,"output":1360,"cacheWrite":0,"cacheRead":3600},"contextUsed":48220,"contextMax":200000,"breakdown":{"systemPrompt":3100,"instructions":900,"memory":0,"skills":420,"tools":6800,"mcpTools":0,"mcpNotes":0,"subagents":0,"decision":0,"messages":37000,"reserved":32000},"costUsd":0.0427,"spend":{"main":{"tokens":{"input":3600,"output":1020,"cacheWrite":0,"cacheRead":2700},"costUsd":0.0327},"subagents":{"tokens":{"input":1200,"output":340,"cacheWrite":0,"cacheRead":900},"costUsd":0.008},"decision":{"tokens":{"input":400,"output":60,"cacheWrite":0,"cacheRead":0},"costUsd":0.002},"other":{"tokens":{"input":0,"output":0,"cacheWrite":0,"cacheRead":0},"costUsd":0.0}},"subscriptionCovered":false}}
 {"type":"turnCancelled","turnId":"turn-3","at":1767000005000}
 {"type":"error","code":"rate_limited","message":"Too many requests; the provider asked to wait.","retryable":true}
 {"type":"error","code":"invalid_request","message":"The model does not accept this input.","retryable":false}
 {"type":"retryScheduled","attempt":2,"of":5,"delayMs":4000,"reason":"rate_limited"}
 {"type":"contextCompacted","summary":"The human asked for the greeting to say hello to the world.","freed":84000}
 {"type":"summaryEdited","summary":"The human asked for the greeting to say hello, world."}
+{"type":"contextBudgetReached","usedTokens":82000,"limitTokens":100000}
 {"type":"filesFound","query":"gre","paths":["src/greet.rs"]}
 {"type":"hookReported","plugin":"lint-on-stop","event":"Stop","text":"2 warnings","blocked":false}
 {"type":"hookReported","plugin":"guard","event":"UserPromptSubmit","text":"The prompt contains a token.","blocked":true}
@@ -49,10 +52,10 @@
 {"type":"turnFinished","turnId":"turn-5","stopReason":"refusal","at":1767000050000}
 {"type":"turnFinished","turnId":"turn-6","stopReason":"pauseTurn","at":1767000060000}
 {"type":"turnFinished","turnId":"turn-7","stopReason":"failed","at":1767000070000}
-{"type":"stateChanged","state":{"projectRoot":"C:/Projects/yaca-demo","deliveryRoot":"C:/Projects/yaca-demo","provider":"anthropic","model":"model-0","mode":"plan","profile":"code","effort":"auto","busy":true,"bypass":false,"isolation":null,"projectTrustPending":null,"autoCompact":true}}
-{"type":"stateChanged","state":{"projectRoot":"C:/Projects/yaca-demo","deliveryRoot":"C:/Projects/yaca-demo","provider":"anthropic","model":"model-1","mode":"manual","profile":"chat","effort":"none","busy":false,"bypass":false,"isolation":{"branch":"yaca/session-2","path":"C:/Projects/yaca-demo-wt"},"projectTrustPending":null,"autoCompact":true}}
-{"type":"stateChanged","state":{"projectRoot":"C:/Projects/yaca-demo","deliveryRoot":"C:/Projects/yaca-demo","provider":"anthropic","model":"model-2","mode":"auto","profile":"code","effort":"minimal","busy":true,"bypass":false,"isolation":null,"projectTrustPending":null,"autoCompact":true}}
-{"type":"stateChanged","state":{"projectRoot":"C:/Projects/yaca-demo","deliveryRoot":"C:/Projects/yaca-demo","provider":"anthropic","model":"model-3","mode":"edits","profile":"chat","effort":"low","busy":false,"bypass":true,"isolation":{"branch":"yaca/session-2","path":"C:/Projects/yaca-demo-wt"},"projectTrustPending":null,"autoCompact":true}}
+{"type":"stateChanged","state":{"projectRoot":"C:/Projects/yaca-demo","deliveryRoot":"C:/Projects/yaca-demo","provider":"anthropic","model":"model-0","mode":"plan","effort":"auto","busy":true,"bypass":false,"isolation":null,"projectTrustPending":null,"autoCompact":true}}
+{"type":"stateChanged","state":{"projectRoot":"C:/Projects/yaca-demo","deliveryRoot":"C:/Projects/yaca-demo","provider":"anthropic","model":"model-1","mode":"manual","effort":"none","busy":false,"bypass":false,"isolation":{"branch":"yaca/session-2","path":"C:/Projects/yaca-demo-wt"},"projectTrustPending":null,"autoCompact":true}}
+{"type":"stateChanged","state":{"projectRoot":"C:/Projects/yaca-demo","deliveryRoot":"C:/Projects/yaca-demo","provider":"anthropic","model":"model-2","mode":"auto","effort":"minimal","busy":true,"bypass":false,"isolation":null,"projectTrustPending":null,"autoCompact":true}}
+{"type":"stateChanged","state":{"projectRoot":"C:/Projects/yaca-demo","deliveryRoot":"C:/Projects/yaca-demo","provider":"anthropic","model":"model-3","mode":"edits","effort":"low","busy":false,"bypass":true,"isolation":{"branch":"yaca/session-2","path":"C:/Projects/yaca-demo-wt"},"projectTrustPending":null,"autoCompact":true}}
 {"type":"permissionRequested","request":{"id":"req-1","callId":"call-1","kind":"runCommand","target":"cargo","detail":"cargo test -p yaca-remote --test fixtures","note":"crates/yaca-remote","sizeBytes":null,"files":null,"invariant":null,"unsaved":null,"server":null,"scopes":[{"type":"tool","name":"Edit"},{"type":"directory","path":"src"},{"type":"commandPrefix","prefix":"cargo"},{"type":"domain","host":"docs.rs"},{"type":"mcpServer","server":"asana"}],"position":1,"total":17}}
 {"type":"permissionResolved","requestId":"req-1"}
 {"type":"permissionRequested","request":{"id":"req-2","callId":"call-2","kind":"deleteFile","target":"old.rs","detail":"src/old.rs","note":null,"sizeBytes":2048,"files":null,"invariant":null,"unsaved":null,"server":null,"scopes":[],"position":2,"total":17}}

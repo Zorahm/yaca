@@ -4,9 +4,9 @@ import type { HooksSettings } from "./HooksSettings";
 import type { McpServerSettings } from "./McpServerSettings";
 import type { Mode } from "./Mode";
 import type { PermissionSettings } from "./PermissionSettings";
-import type { Profile } from "./Profile";
 import type { ShadowSettings } from "./ShadowSettings";
 import type { VerifySettings } from "./VerifySettings";
+import type { WebSearchSettings } from "./WebSearchSettings";
 
 export type Settings = { 
 /**
@@ -15,11 +15,6 @@ export type Settings = {
  * one you get without asking for it.
  */
 mode: Mode | null, 
-/**
- * What a session in this project is for (§7.1, §10): code, or documents.
- * Absent means code.
- */
-profile: Profile | null, 
 /**
  * The provider a session starts with (§10).
  */
@@ -68,4 +63,8 @@ mcpServers: { [key in string]?: McpServerSettings },
 /**
  * Optional hard spending and token caps enforced per turn and per session.
  */
-budget?: BudgetSettings, };
+budget?: BudgetSettings, 
+/**
+ * Configuration for local keyless web search (`WebSearch`).
+ */
+webSearch?: WebSearchSettings, };

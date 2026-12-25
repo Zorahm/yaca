@@ -8,6 +8,7 @@
   padding: 8px;
 }
 
+.browser-dock:has(+ .files-dock),
 .browser-dock:has(+ .panel-dock) {
   padding-inline-end: 0;
 }

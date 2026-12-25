@@ -10,40 +10,51 @@
 import { useContext, useEffect, useState } from "react";
 
 import { attachmentLook, type AttachmentLook } from "../core/client";
-import { PreviewRoot } from "./viewer/context";
+import { PreviewRoot, PreviewSession } from "./viewer/context";
 
-/** One question per path: the feed re-renders more often than files change. */
+/** One question per `(session, root, path, revision)`: re-renders stay cached while new tool calls bust stale previews. */
 const asked = new Map<string, Promise<AttachmentLook>>();
+const MAX_CACHE = 256;
 
 /** The core did not answer, so only the name can be shown. */
 const UNKNOWN: AttachmentLook = { kind: "file", preview: null };
 
-function lookOf(root: string, path: string): Promise<AttachmentLook> {
-  const key = `${root}\n${path}`;
+function lookOf(
+  root: string,
+  path: string,
+  session: string | null,
+  revision?: string,
+): Promise<AttachmentLook> {
+  const key = `${session ?? ""}\n${root}\n${path}\n${revision ?? ""}`;
   let answer = asked.get(key);
   if (answer === undefined) {
-    answer = attachmentLook(root, path).catch(() => UNKNOWN);
+    if (asked.size >= MAX_CACHE) {
+      const oldest = asked.keys().next().value;
+      if (oldest !== undefined) asked.delete(oldest);
+    }
+    answer = attachmentLook(root, path, session).catch(() => UNKNOWN);
     asked.set(key, answer);
   }
   return answer;
 }
 
 /** `undefined` — the answer is still on its way. */
-export function useLook(path: string): AttachmentLook | undefined {
+export function useLook(path: string, revision?: string): AttachmentLook | undefined {
   const root = useContext(PreviewRoot);
+  const session = useContext(PreviewSession);
   const [look, setLook] = useState<AttachmentLook | undefined>(undefined);
 
   useEffect(() => {
     if (root === null) return setLook(UNKNOWN);
     let alive = true;
     setLook(undefined);
-    void lookOf(root, path).then((answer) => {
+    void lookOf(root, path, session, revision).then((answer) => {
       if (alive) setLook(answer);
     });
     return () => {
       alive = false;
     };
-  }, [root, path]);
+  }, [root, session, path, revision]);
 
   return look;
 }

@@ -47,26 +47,6 @@ pub use meta::SessionMeta;
 pub use recorder::Recorder;
 pub use search::{Match, MatchKind, SearchHit};
 
-pub(crate) fn copy_workspace(source: &Path, destination: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(destination)?;
-    for entry in std::fs::read_dir(source)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        let target = destination.join(entry.file_name());
-        if kind.is_dir() {
-            copy_workspace(&entry.path(), &target)?;
-        } else if kind.is_file() {
-            std::fs::copy(entry.path(), target)?;
-        } else {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "chat workspace contains a link or special file",
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// The folder under a project's chats folder that holds the sessions' command
 /// logs, one folder per session ([`SessionStore::logs_dir`]).
 const LOGS_DIR: &str = "logs";
@@ -81,17 +61,10 @@ pub struct SessionStore {
 }
 
 impl SessionStore {
-    /// Private working directory for a document chat. The hash keeps an id
-    /// supplied by a client from being interpreted as a filesystem path.
-    pub fn chat_workspace(&self, id: &SessionId) -> PathBuf {
-        self.root
-            .join("workspaces")
-            .join(blake3::hash(id.to_string().as_bytes()).to_hex().as_str())
-    }
     /// Where the whole output of the session's commands is kept when the
     /// model was shown only part of it (`tool::bash`). Next to the journals
     /// rather than in the project: a log is the conversation's, and it goes
-    /// when the conversation is deleted. Hashed like [`Self::chat_workspace`].
+    /// when the conversation is deleted.
     pub fn logs_dir(&self, id: &SessionId) -> PathBuf {
         self.root
             .join(LOGS_DIR)
@@ -115,7 +88,7 @@ impl SessionStore {
         }
     }
 
-    /// Every session of the project, most recently touched first.
+    /// Every session of the project, pinned first, then most recently touched.
     ///
     /// Grouping by day is the panel's job: a day is a local-calendar fact, and
     /// the interface is the side that knows the viewer's timezone.
@@ -125,7 +98,7 @@ impl SessionStore {
             .into_iter()
             .filter_map(|id| self.meta(&id))
             .collect();
-        out.sort_by_key(|m| std::cmp::Reverse(m.updated_at));
+        out.sort_by_key(|m| (std::cmp::Reverse(m.pinned), std::cmp::Reverse(m.updated_at)));
         out
     }
 
@@ -193,6 +166,23 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Pins or unpins a session that is not currently open.
+    ///
+    /// Running sessions must go through [`SessionHandle::set_pinned`] so an
+    /// end-of-turn flush does not overwrite the change.
+    pub fn set_pinned(&self, id: &SessionId, pinned: bool) -> Result<(), CoreError> {
+        if !SessionId::is_valid(id.as_str()) {
+            return Err(CoreError::Config(format!("invalid session id {id}")));
+        }
+        let mut meta = self
+            .meta(id)
+            .ok_or_else(|| CoreError::Config(format!("session {id} not found")))?;
+        history::MessageLog::open(&self.root, id)?.append(&Record::Pinned { pinned });
+        meta.set_pinned(pinned);
+        meta.save(&self.root)?;
+        Ok(())
+    }
+
     /// §9: delete. Every file and folder of the chat, and no complaint about
     /// the ones that were already gone — the goal was that the session not be
     /// there.
@@ -203,15 +193,6 @@ impl SessionStore {
         if !SessionId::is_valid(id.as_str()) {
             return Err(CoreError::Config(format!("invalid session id {id}")));
         }
-        let workspace = self.chat_workspace(id);
-        match std::fs::remove_dir_all(workspace) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(CoreError::Io(e)),
-        }
-        // The `workspaces` folder is shared by the project's chats; an empty
-        // one is nobody's, and the next chat makes it again.
-        let _ = std::fs::remove_dir(self.root.join("workspaces"));
         match std::fs::remove_dir_all(self.logs_dir(id)) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -298,24 +279,10 @@ impl SessionStore {
             records = history::through(records, turn);
             events = events_through(events, turn);
         }
+        // A duplicate starts as an ordinary session rather than inheriting pin status.
+        records.retain(|r| !matches!(r, Record::Pinned { .. }));
 
         let copy = SessionId::new();
-        let workspace = self.chat_workspace(id);
-        if workspace.is_dir() {
-            let destination = self.chat_workspace(&copy);
-            copy_workspace(&workspace, &destination)?;
-            let source = std::fs::canonicalize(&workspace)?;
-            let destination = std::fs::canonicalize(&destination)?;
-            for event in &mut events {
-                if let AgentEvent::UserMessage { attachments, .. } = event {
-                    for attachment in attachments {
-                        if let Ok(relative) = Path::new(attachment.as_str()).strip_prefix(&source) {
-                            *attachment = destination.join(relative).to_string_lossy().into_owned();
-                        }
-                    }
-                }
-            }
-        }
         if source.title_custom {
             let already_named = records.iter().rev().find_map(|r| match r {
                 Record::Renamed { title } => Some(title.as_str()),
@@ -337,6 +304,8 @@ impl SessionStore {
         )?;
 
         let mut meta = fold(copy, &source.model, &events, &records);
+        meta.provider = source.provider.clone();
+        meta.additional_roots = source.additional_roots.clone();
         // The title is the first message, and the first message came along.
         // Marking the copy is the panel's business, not a suffix glued on here.
         meta.title = source.title.clone();
@@ -445,6 +414,12 @@ fn fold(id: SessionId, model: &str, events: &[AgentEvent], records: &[Record]) -
         if !title.trim().is_empty() {
             meta.rename(title);
         }
+    }
+    if let Some(pinned) = records.iter().rev().find_map(|r| match r {
+        Record::Pinned { pinned } => Some(*pinned),
+        _ => None,
+    }) {
+        meta.set_pinned(pinned);
     }
     if let Some(AgentEvent::TurnStarted { at, .. }) = events
         .iter()
@@ -735,10 +710,36 @@ mod tests {
         assert!(s.events(&evil).is_empty());
         assert!(s.feed(&evil).is_empty());
         assert!(s.rename(&evil, "x").is_err());
+        assert!(s.set_pinned(&evil, true).is_err());
         assert!(s.delete(&evil).is_err());
         assert!(s.duplicate(&evil, None).is_err());
         assert!(s.export_markdown(&evil).is_err());
         assert!(rebuild(dir.path(), &evil).is_none());
         assert!(victim.exists(), "traversal must not delete outside file");
+    }
+
+    #[test]
+    fn pinning_sorts_first_survives_rebuild_and_stays_off_duplicates() {
+        let dir = TempDir::new();
+        let older = write_session(&dir, "ses_a", "older", &["t1"]);
+        let newer = write_session(&dir, "ses_b", "newer", &["t1", "t2"]);
+        let s = store(&dir);
+
+        s.set_pinned(&older, true).unwrap();
+        let listed = s.list();
+        assert_eq!(listed[0].id, older);
+        assert!(listed[0].pinned);
+        assert_eq!(listed[1].id, newer);
+        assert!(!listed[1].pinned);
+
+        std::fs::remove_file(SessionMeta::path(dir.path(), &older)).unwrap();
+        assert!(s.meta(&older).unwrap().pinned);
+
+        let copy = s.duplicate(&older, None).unwrap();
+        assert!(!copy.pinned);
+
+        s.set_pinned(&older, false).unwrap();
+        assert_eq!(s.list()[0].id, newer);
+        assert!(!s.meta(&older).unwrap().pinned);
     }
 }

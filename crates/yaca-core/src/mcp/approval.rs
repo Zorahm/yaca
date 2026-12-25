@@ -29,9 +29,10 @@ type ApprovalBook = BTreeMap<String, BTreeMap<String, String>>;
 
 impl Approvals {
     pub(crate) fn new(config_dir: Option<&Path>, project: &Path) -> Self {
+        let canonical = std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
         Approvals {
             file: config_dir.map(|dir| dir.join(APPROVALS_FILE)),
-            project: project.to_string_lossy().to_string(),
+            project: canonical.to_string_lossy().to_string(),
         }
     }
 
@@ -97,6 +98,8 @@ mod tests {
             source: McpSource::ProjectFile,
             plugin: None,
             app: None,
+            launch_error: None,
+            requires_project_trust: false,
             settings: stdio("server-files"),
         };
         assert!(!approvals.covers(&spec));
@@ -118,6 +121,8 @@ mod tests {
             source: McpSource::ProjectFile,
             plugin: None,
             app: None,
+            launch_error: None,
+            requires_project_trust: false,
             settings: stdio("server-files"),
         };
         approvals.record(&spec);

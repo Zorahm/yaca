@@ -151,6 +151,10 @@ pub const KEPT_SKILLS_HEADER: &str =
 pub const KEPT_TODOS_HEADER: &str =
     "[Current task list, kept through the compaction. Continue tracking progress with TodoWrite.]";
 
+/// Opens the active task contract block kept through a compaction, after the summary.
+pub const KEPT_CONTRACT_HEADER: &str =
+    "[Active task contract, kept through the compaction. Continue obeying scope, never, and done_when rules.]";
+
 /// The kept skills of a compacted history: the text blocks after the summary in
 /// its first message. What an edited summary has to carry over.
 pub fn kept_skills(history: &[Message]) -> Vec<String> {
@@ -162,7 +166,10 @@ pub fn kept_skills(history: &[Message]) -> Vec<String> {
         .iter()
         .skip(1)
         .filter_map(|b| match b {
-            ContentBlock::Text { text } if !text.starts_with(KEPT_TODOS_HEADER) => {
+            ContentBlock::Text { text }
+                if !text.starts_with(KEPT_TODOS_HEADER)
+                    && !text.starts_with(KEPT_CONTRACT_HEADER) =>
+            {
                 Some(text.clone())
             }
             _ => None,
@@ -298,6 +305,18 @@ pub fn rebuilt_with_todos(
     todos: &[crate::event::TodoItem],
     tail: Vec<Message>,
 ) -> Vec<Message> {
+    rebuilt_with_state(summary, skills, todos, None, tail)
+}
+
+/// [`rebuilt`] with both the active task list and active task contract preserved
+/// across compaction.
+pub fn rebuilt_with_state(
+    summary: &str,
+    skills: &[String],
+    todos: &[crate::event::TodoItem],
+    contract: Option<&crate::contract::TaskContract>,
+    tail: Vec<Message>,
+) -> Vec<Message> {
     let mut out = Vec::with_capacity(tail.len() + 1);
     let mut first = Message::user_text(format!("{SUMMARY_HEADER}\n\n{}", summary.trim()));
     first.content.extend(
@@ -310,6 +329,14 @@ pub fn rebuilt_with_todos(
             text: format!(
                 "{KEPT_TODOS_HEADER}\n{}",
                 super::todos::format_summary(todos)
+            ),
+        });
+    }
+    if let Some(contract) = contract {
+        first.content.push(ContentBlock::Text {
+            text: format!(
+                "{KEPT_CONTRACT_HEADER}\n{}",
+                crate::contract::format_summary(contract)
             ),
         });
     }

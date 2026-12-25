@@ -19,7 +19,6 @@ use crate::change::ChangeKind;
 use crate::error::ToolError;
 use crate::intent::Intent;
 use crate::permission::PermissionNeed;
-use crate::profile::Profile;
 use crate::workspace::Workspace;
 
 /// How much of one cell's outputs the model is shown. A training loop that
@@ -316,11 +315,6 @@ impl Tool for NotebookEdit {
 
     fn intents(&self) -> &'static [Intent] {
         &[Intent::Agent]
-    }
-
-    /// A notebook is a programmer's file, and a chat about documents has none.
-    fn profiles(&self) -> &'static [Profile] {
-        &[Profile::Code]
     }
 
     fn target(&self, input: &Value) -> Option<String> {

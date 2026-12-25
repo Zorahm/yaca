@@ -14,7 +14,7 @@ use yaca_core::event::AgentEvent;
 use yaca_core::provider::mock::{script_text, MockProvider, Turn};
 use yaca_core::{Command, Mode, PermissionAnswer, PermissionKind, SessionConfig};
 
-use common::{ask, calls, is_turn_over, session_with_roots, tool_result_of, until, TempProject};
+use common::{ask, calls, is_turn_over, session_with_roots, until, TempProject};
 
 /// How the model names a root: no verbatim prefix, forward slashes.
 fn model_root(root: &Path) -> String {
@@ -128,14 +128,14 @@ async fn an_edit_in_the_project_is_not_asked_about_in_auto_mode() {
 }
 
 #[tokio::test]
-async fn a_write_outside_both_roots_asks_permission_in_code_and_is_refused_in_chat() {
+async fn a_write_outside_both_roots_asks_permission() {
     let project = TempProject::new();
     let other = TempProject::new();
     let outside = TempProject::new();
     let target = model_path(outside.path(), "external.txt");
 
-    // In Code profile, writing outside workspace roots is allowed via
-    // permission (marked unsaved because checkpoints cover only the primary root).
+    // Writing outside workspace roots is allowed via permission (marked unsaved
+    // because checkpoints cover only the primary root).
     let provider = Arc::new(MockProvider::new(vec![
         Turn::Events(calls(&[(
             "w1",
@@ -173,31 +173,6 @@ async fn a_write_outside_both_roots_asks_permission_in_code_and_is_refused_in_ch
         std::fs::read_to_string(outside.path().join("external.txt")).unwrap(),
         "x\n"
     );
-
-    // In Chat profile, paths outside the chat workspace remain strictly refused.
-    let chat_target = model_path(outside.path(), "stolen.txt");
-    let chat_provider = Arc::new(MockProvider::new(vec![
-        Turn::Events(calls(&[(
-            "w2",
-            "Write",
-            json!({ "path": chat_target, "content": "y\n" }),
-        )])),
-        Turn::Events(script_text("Could not write there.")),
-    ]));
-    let mut cfg = SessionConfig::new(project.path());
-    cfg.mode = Mode::Auto;
-    cfg.profile = yaca_core::Profile::Chat;
-    cfg.journal = None;
-    let chat_handle = yaca_core::spawn(cfg, chat_provider.clone()).unwrap();
-    let mut chat_rx = chat_handle.subscribe();
-
-    ask(&chat_handle, "write it").await;
-    let chat_events = until(&mut chat_rx, is_turn_over).await;
-    let (text, is_error) = tool_result_of(&chat_provider, "w2");
-    assert!(is_error, "{text}");
-    assert!(text.contains("outside the project"), "{text}");
-    assert!(permission_requests(&chat_events).is_empty());
-    assert!(!outside.path().join("stolen.txt").exists());
 }
 
 #[tokio::test]

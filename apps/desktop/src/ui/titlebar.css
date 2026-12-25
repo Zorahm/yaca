@@ -30,9 +30,20 @@
   display: flex;
 }
 
-/* Reserve horizontal room for the 3 Windows controls (3 × 46 px + 6 px). */
+.title-controls-overlay::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 1px;
+  height: 18px;
+  background: var(--line);
+  transform: translateY(-50%);
+}
+
+/* Reserve horizontal room for the 3 Windows controls (3 × 46 px) plus divider gap. */
 .win-pad {
-  padding-right: 144px;
+  padding-right: 154px;
 }
 
 .window-framed:has(.title-controls-overlay) .settings-overlay .set-up {
@@ -67,6 +78,6 @@ body:has(.window-framed) .viewer-head {
 /* Windows' own red, on every theme: it is the one colour in the bar that
    belongs to the system and not to the paper. */
 .title-close:hover {
-  background: #c42b1c;
+  background: var(--win-close-hover);
   color: var(--on-accent);
 }

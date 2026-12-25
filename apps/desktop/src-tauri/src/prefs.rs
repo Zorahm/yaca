@@ -22,7 +22,7 @@
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
-use yaca_core::ShellChoice;
+use yaca_core::{ComputerUseMode, CuaDriverConfig, ShellChoice};
 
 /// Which of the two themes, or the one the OS asks for (§2).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -148,6 +148,10 @@ impl OverlayBarDock {
 #[serde(default, rename_all = "camelCase")]
 pub struct Preferences {
     pub theme: Theme,
+    /// Native webview zoom in percent (100 = no zoom). A whole percent rather
+    /// than a float so the struct keeps `Eq`; read through [`Preferences::ui_zoom_scale`],
+    /// which clamps whatever a hand-edited file holds.
+    pub ui_zoom_percent: u16,
     /// The diff's gutter: 52 px with numbers, 14 without (§2, §6.3).
     pub line_numbers: bool,
     /// Diff line height 20 px instead of 22 (§0, §6.3).
@@ -171,6 +175,8 @@ pub struct Preferences {
     /// file it has no business reading.
     pub respect_robots: bool,
     pub summarize_web_fetch: bool,
+    /// Enable keyless local web search (`WebSearch`) in new chats.
+    pub web_search: bool,
     /// Ask the model to credit Yaca in commits. Fixed when a chat opens so its
     /// cached system prompt stays stable; older settings keep this opt-in off.
     pub co_author_commits: bool,
@@ -189,14 +195,23 @@ pub struct Preferences {
     /// Automatically compact conversation history when the context window nears
     /// full. Manual compaction remains available when turned off.
     pub auto_compact: bool,
-    /// Run shell commands inside an OS sandbox (`bwrap` on Linux,
-    /// `sandbox-exec` on macOS, strict Job Object UI limits on Windows).
+    /// Run shell commands inside an OS sandbox (Windows AppContainer + Job
+    /// Objects, `bwrap` on Linux, `sandbox-exec` on macOS).
     pub sandbox: bool,
-    /// Enable native OS Computer Use tools (screenshots, accessibility tree,
+    /// Network isolation mode for sandboxed commands (`offline` zero-UAC
+    /// default or `allowlist-proxy`).
+    pub sandbox_network: yaca_core::NetworkMode,
+    /// Enable OS-level Computer Use tools (screenshots, accessibility tree,
     /// mouse/keyboard emulation, and window management) in new chats.
     /// Every action still requires explicit human permission, and pressing
     /// physical Esc halts input immediately.
     pub computer_use: bool,
+    /// Active Computer Use backend: built-in native driver (`Native`) or
+    /// external `cua-driver` MCP server (`CuaDriver`).
+    pub computer_use_mode: ComputerUseMode,
+    /// Configuration for the `cua-driver` MCP server when
+    /// `computer_use_mode` is `CuaDriver`.
+    pub cua_driver: CuaDriverConfig,
     /// Show the animated edge glow around the window the agent is controlling.
     pub computer_use_glow: bool,
     /// Brightness preset for the Computer Use edge glow.
@@ -221,24 +236,44 @@ pub struct Preferences {
     /// Allow adding, removing, and switching task statuses directly in the
     /// feed's todo list. Off by default for a clean read-only checklist.
     pub editable_todos: bool,
+    /// Bypass ordinary permission prompts across open and new chats.
+    /// Invariants (secrets, project config, workspace bounds) and standing
+    /// refusals still apply.
+    pub bypass_permissions: bool,
+}
+
+pub const UI_ZOOM_DEFAULT_PERCENT: u16 = 100;
+const UI_ZOOM_MIN_PERCENT: u16 = 70;
+const UI_ZOOM_MAX_PERCENT: u16 = 200;
+
+impl Preferences {
+    /// The webview zoom factor, clamped to the range the UI supports.
+    pub fn ui_zoom_scale(&self) -> f64 {
+        f64::from(self.ui_zoom_percent.clamp(UI_ZOOM_MIN_PERCENT, UI_ZOOM_MAX_PERCENT)) / 100.0
+    }
 }
 
 impl Default for Preferences {
     fn default() -> Self {
         Preferences {
             theme: Theme::default(),
+            ui_zoom_percent: UI_ZOOM_DEFAULT_PERCENT,
             line_numbers: true,
             compact: false,
             language: Language::default(),
             notifications: true,
             respect_robots: true,
             summarize_web_fetch: false,
+            web_search: true,
             co_author_commits: false,
             shell: ShellChoice::default(),
             check_updates: true,
             auto_compact: true,
             sandbox: false,
+            sandbox_network: yaca_core::NetworkMode::Offline,
             computer_use: true,
+            computer_use_mode: ComputerUseMode::default(),
+            cua_driver: CuaDriverConfig::default(),
             computer_use_glow: true,
             computer_use_glow_brightness: GlowBrightness::default(),
             computer_use_glow_style: GlowStyle::default(),
@@ -249,6 +284,7 @@ impl Default for Preferences {
             computer_use_click_ripple: true,
             computer_use_show_in_recordings: false,
             editable_todos: false,
+            bypass_permissions: false,
         }
     }
 }
@@ -282,17 +318,35 @@ pub fn preferences(state: tauri::State<'_, crate::state::AppState>) -> Preferenc
 pub fn apply_preferences(app: &tauri::AppHandle, prefs: Preferences) -> Result<(), String> {
     use tauri::{Emitter, Manager};
 
-    app.state::<crate::state::AppState>().set_prefs(prefs.clone());
+    let state = app.state::<crate::state::AppState>();
+    let prev_bypass = state.prefs().bypass_permissions;
+    state.set_prefs(prefs.clone());
     app.state::<crate::computer_overlay::OverlayManager>()
         .apply_prefs(&prefs);
     let _ = app.emit(PREFS_CHANNEL, prefs.clone());
 
+    if prev_bypass != prefs.bypass_permissions {
+        let on = prefs.bypass_permissions;
+        let handles: Vec<_> = state
+            .live()
+            .into_iter()
+            .map(|(handle, _)| handle)
+            .collect();
+        if !handles.is_empty() {
+            tauri::async_runtime::spawn(async move {
+                for handle in handles {
+                    let _ = handle.send(yaca_core::Command::SetBypass { on }).await;
+                }
+            });
+        }
+    }
+
     let dir = crate::config_dir()?;
-    let mut settings = crate::settings::AppSettings::load(&dir);
-    settings.set_prefs(prefs);
-    settings
-        .save(&dir)
-        .map_err(|e| format!("could not write settings: {e}"))
+    crate::settings::AppSettings::update(&dir, |settings| {
+        settings.set_prefs(prefs);
+    })
+    .map(|_| ())
+    .map_err(|e| format!("could not write settings: {e}"))
 }
 
 #[tauri::command]
@@ -316,10 +370,13 @@ mod tests {
         assert!(!prefs.compact);
         assert!(prefs.notifications);
         assert!(prefs.respect_robots);
+        assert!(prefs.web_search);
         assert!(!prefs.co_author_commits);
         assert_eq!(prefs.shell, ShellChoice::Auto);
         assert!(prefs.check_updates);
         assert!(prefs.computer_use);
+        assert_eq!(prefs.computer_use_mode, ComputerUseMode::Native);
+        assert_eq!(prefs.cua_driver, CuaDriverConfig::default());
         assert!(prefs.computer_use_glow);
         assert_eq!(prefs.computer_use_glow_brightness, GlowBrightness::Soft);
         assert_eq!(prefs.computer_use_glow_style, GlowStyle::Aurora);
@@ -328,6 +385,17 @@ mod tests {
         assert!(prefs.computer_use_click_ripple);
         assert!(!prefs.computer_use_show_in_recordings);
         assert!(!prefs.editable_todos);
+        assert!(!prefs.bypass_permissions);
+    }
+
+    #[test]
+    fn zoom_defaults_to_one_and_is_clamped() {
+        let old: Preferences = serde_json::from_str(r#"{ "theme": "night" }"#).unwrap();
+        assert_eq!(old.ui_zoom_scale(), 1.0);
+        let wild: Preferences = serde_json::from_str(r#"{ "uiZoomPercent": 900 }"#).unwrap();
+        assert_eq!(wild.ui_zoom_scale(), 2.0);
+        let tiny: Preferences = serde_json::from_str(r#"{ "uiZoomPercent": 5 }"#).unwrap();
+        assert_eq!(tiny.ui_zoom_scale(), 0.7);
     }
 
     /// A file from a build that knew fewer fields keeps the rest as they were.
@@ -338,7 +406,29 @@ mod tests {
         assert!(prefs.line_numbers, "an unnamed field is not an off field");
         assert!(prefs.notifications);
         assert!(prefs.respect_robots);
+        assert!(prefs.web_search);
         assert!(!prefs.co_author_commits);
+        assert_eq!(prefs.computer_use_mode, ComputerUseMode::Native);
+        assert!(prefs.cua_driver.overlay);
+        assert!(!prefs.cua_driver.extra_tools);
+        assert!(prefs.cua_driver.binary_path.is_none());
+    }
+
+    #[test]
+    fn cua_driver_settings_survive_a_round_trip() {
+        let prefs = Preferences {
+            computer_use_mode: ComputerUseMode::CuaDriver,
+            cua_driver: CuaDriverConfig {
+                binary_path: Some("/usr/local/bin/cua-driver".into()),
+                overlay: false,
+                extra_tools: true,
+            },
+            ..Preferences::default()
+        };
+        let json = serde_json::to_string(&prefs).unwrap();
+        assert!(json.contains(r#""computerUseMode":"cuaDriver""#));
+        assert!(json.contains(r#""cuaDriver":{"#));
+        assert_eq!(serde_json::from_str::<Preferences>(&json).unwrap(), prefs);
     }
 
     #[test]

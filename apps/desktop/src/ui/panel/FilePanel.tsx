@@ -1,16 +1,15 @@
 /**
- * File panel: the file whole, as it lies now, at full height.
+ * File panel: universal previewer for workspace files at full height.
  *
- * Opened by clicking the file name in an action row, whether the file was created, changed or
- * only read. There is no diff here: what exactly the call changed is shown by its expanded row
- * in the feed, while the panel answers a different question: what is in the file in the end.
- *
- * This is a viewer, not an editor: line numbers and highlighting, no folding of blocks and no
- * cursor. The file name sits on the panel's tab; under the header is a line with the path and
- * three actions on the file: search by text, copy, and expanding the panel to the whole window.
- *
- * The text comes from the core (`fileViewLoaded`) as segments with hunks; the lines of the new
- * side are taken from them, and removed lines are dropped.
+ * Opened by clicking a file name in an action row, checkpoint, report, or
+ * attachment. Supports:
+ * - Raster images (PNG, JPEG, GIF, WebP, BMP, ICO, AVIF) via interactive `ImageFileView`
+ * - Binary/rich formats (PDF, audio, video, fonts, Office DOCX/XLSX/PPTX, ZIP/JAR archives,
+ *   plus honest metadata cards for unknown binaries) via `BinaryFilePreview`
+ * - Text-backed viewable formats with Render + Code (+ Diff when modified in session):
+ *   HTML, SVG, Markdown, CSV/TSV, JSON/JSONL, Jupyter Notebooks (`.ipynb`)
+ * - All source code & text files with syntax highlighting, search (`Ctrl+F`), line jumps,
+ *   and session diff / hunk revert.
  */
 
 import {
@@ -32,6 +31,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { DiffLine, FileView } from "../../core/client";
+import { inTauri } from "../../core/demo";
 import type { Feed } from "../../core/feed";
 import { t } from "../../i18n";
 import { Diff } from "../Diff";
@@ -39,7 +39,21 @@ import { plainPath } from "../format";
 import { MarkdownDoc } from "../MarkdownDoc";
 import { useCopy } from "../useCopy";
 import { FileDiffView } from "./FileDiffView";
+import {
+  classifyFile,
+  defaultTextView,
+  isBinaryPreviewCategory,
+  supportsRenderView,
+  type FileCategory,
+} from "./fileKind";
+import { ImageFileView } from "./ImageFileView";
 import { Panel } from "./Panel";
+import { BinaryFilePreview } from "./previews/BinaryFilePreview";
+import { HtmlPreview } from "./previews/HtmlPreview";
+import { JsonPreview } from "./previews/JsonPreview";
+import { NotebookPreview } from "./previews/NotebookPreview";
+import { SvgPreview } from "./previews/SvgPreview";
+import { TablePreview } from "./previews/TablePreview";
 
 export function FilePanel({
   path,
@@ -48,6 +62,8 @@ export function FilePanel({
   onRead,
   onRevertHunk,
   touchedFiles,
+  gallery,
+  reloadKey,
   onSelectFile,
   onBackToAgents,
 }: {
@@ -58,44 +74,54 @@ export function FilePanel({
   onRead: (path: string) => void;
   onRevertHunk?: (path: string, hunkIndex: number) => void;
   touchedFiles?: string[];
+  gallery?: string[];
+  reloadKey?: number;
   onSelectFile?: (path: string) => void;
   onBackToAgents?: (() => void) | null;
 }) {
-  // The request goes out when the panel shows another file and when the agent writes the file
-  // again: `writes` grows with every write, and the view has to follow it. The callback is read
-  // through a ref so that a parent re-render does not send the request again: otherwise the
-  // core's answer and the re-render would feed each other.
+  const category = classifyFile(path, feed);
+  const isImage = category === "raster-image";
+  const isBinaryPreview = isBinaryPreviewCategory(category);
+
+  // The request goes out when the panel shows another text file and when the agent writes
+  // again: `writes` grows with every write, and the view has to follow it. The callback is
+  // read through a ref so a parent re-render does not loop with the core's answer.
   const readRef = useRef(onRead);
   useEffect(() => {
     readRef.current = onRead;
   });
   useEffect(() => {
-    readRef.current(path);
-  }, [path, feed.writes]);
+    if (!isImage && !isBinaryPreview) readRef.current(path);
+  }, [path, feed.writes, reloadKey, isImage, isBinaryPreview]);
 
-  // `undefined`: the core has not answered for this file yet; `null`: nothing to show, the file
-  // is missing, binary, or lies outside the project.
+  // `undefined`: the core has not answered for this file yet; `null`: missing, binary, or
+  // outside the project.
   const viewed = feed.fileView;
   const shown = viewed !== null && viewed.path === path ? viewed.view : undefined;
   const lines = useMemo(() => (shown ? currentLines(shown) : []), [shown]);
-  // A deleted file arrives with a `deleted` fact (or `null` view when missing).
-  const gone = shown === null || (shown !== undefined && shown.fact?.kind === "deleted");
+  const deleted = shown !== undefined && shown !== null && shown.fact?.kind === "deleted";
+  const gone = shown === null || deleted;
   const ready = shown !== undefined && shown !== null && !gone;
 
   const [full, setFull] = useState(false);
-  // The rendered view exists only for Markdown; the diff view exists when the
-  // session has uncommitted hunks for this file.
-  const markdown = /\.(md|markdown|mdown|mkd)$/i.test(path);
+  const canRender = supportsRenderView(category);
   const hasDiff =
     shown !== undefined &&
     shown !== null &&
     shown.fact !== null &&
     shown.segments.some((s) => s.kind === "hunk");
-  const [view, setView] = useState<"diff" | "code" | "render">("code");
+
+  const [view, setView] = useState<"diff" | "code" | "render">(() =>
+    location ? "code" : defaultTextView(category),
+  );
+  useEffect(() => {
+    setView(location ? "code" : defaultTextView(category));
+  }, [path, category, location]);
+
   const effectiveView =
     view === "diff" && !hasDiff
       ? "code"
-      : view === "render" && !markdown
+      : view === "render" && !canRender
         ? "code"
         : view;
   const rendered = effectiveView === "render";
@@ -103,13 +129,16 @@ export function FilePanel({
   const viewModes: ("diff" | "code" | "render")[] = [
     ...(hasDiff ? (["diff"] as const) : []),
     "code",
-    ...(markdown ? (["render"] as const) : []),
+    ...(canRender ? (["render"] as const) : []),
   ];
   const text = useMemo(() => lines.map((line) => line.text).join("\n"), [lines]);
   const { copied, copy } = useCopy();
 
   // `null`: search is closed. An open search with an empty string finds nothing.
   const [query, setQuery] = useState<string | null>(null);
+  useEffect(() => {
+    if (showingDiff) setQuery(null);
+  }, [showingDiff]);
   useEffect(() => {
     if (location) {
       setView("code");
@@ -118,8 +147,6 @@ export function FilePanel({
   }, [location]);
   const [step, setStep] = useState(0);
   const found = useMemo(() => find(lines, query ?? ""), [lines, query]);
-  // A different query or a different file means a different list of hits; a step taken on the
-  // old list means nothing in the new one.
   useEffect(() => setStep(0), [found]);
   const hits = useMemo(() => new Set(found), [found]);
   const move = (by: number) =>
@@ -130,7 +157,39 @@ export function FilePanel({
   const fileIndex = touchedFiles ? touchedFiles.indexOf(path) : -1;
   const canNav = Boolean(touchedFiles && touchedFiles.length > 1 && onSelectFile);
   const canPrev = canNav && fileIndex > 0;
-  const canNext = canNav && touchedFiles !== undefined && (fileIndex === -1 ? touchedFiles.length > 0 : fileIndex < touchedFiles.length - 1);
+  const canNext =
+    canNav &&
+    touchedFiles !== undefined &&
+    (fileIndex === -1 ? touchedFiles.length > 0 : fileIndex < touchedFiles.length - 1);
+
+  if (isImage) {
+    return (
+      <ImageFileView
+        path={path}
+        reloadKey={(reloadKey ?? 0) + feed.writes}
+        gallery={gallery}
+        touchedFiles={touchedFiles}
+        onSelectFile={onSelectFile}
+        onBackToAgents={onBackToAgents}
+      />
+    );
+  }
+
+  // Known binary formats (PDF, audio, video, fonts, Office, ZIP) go straight to
+  // BinaryFilePreview. Unknown extensions where `ReadFileView` returned `null` (not
+  // deleted) also fall back to BinaryFilePreview in Tauri so binary files get an honest
+  // metadata/preview view instead of a generic error.
+  if (isBinaryPreview || (shown === null && !deleted && inTauri)) {
+    return (
+      <BinaryFilePreview
+        path={path}
+        reloadKey={(reloadKey ?? 0) + feed.writes}
+        touchedFiles={touchedFiles}
+        onSelectFile={onSelectFile}
+        onBackToAgents={onBackToAgents}
+      />
+    );
+  }
 
   return (
     <Panel
@@ -142,7 +201,13 @@ export function FilePanel({
         setQuery(null);
       }}
       onKeyDown={(event) => {
-        if (ready && !rendered && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+        if (
+          ready &&
+          !rendered &&
+          !showingDiff &&
+          (event.ctrlKey || event.metaKey) &&
+          event.key.toLowerCase() === "f"
+        ) {
           event.preventDefault();
           setQuery((now) => now ?? "");
         }
@@ -161,7 +226,9 @@ export function FilePanel({
             <span>{t("panel.back_to_agents")}</span>
           </button>
         )}
-        <span className="file-path">{plainPath(path)}</span>
+        <span className="file-path" title={plainPath(path)}>
+          {plainPath(path)}
+        </span>
         {canNav && touchedFiles && onSelectFile && (
           <div className="file-nav">
             <button
@@ -199,6 +266,7 @@ export function FilePanel({
               return (
                 <button
                   key={kind}
+                  type="button"
                   className="file-view-btn"
                   aria-pressed={effectiveView === kind}
                   title={label}
@@ -221,6 +289,7 @@ export function FilePanel({
           </div>
         )}
         <button
+          type="button"
           className="top-icon"
           aria-label={t("file.search")}
           title={t("file.search")}
@@ -231,6 +300,7 @@ export function FilePanel({
           <MagnifyingGlass size={15} />
         </button>
         <button
+          type="button"
           className="top-icon"
           aria-label={copyLabel}
           title={copyLabel}
@@ -240,6 +310,7 @@ export function FilePanel({
           {copied ? <Check size={15} weight="bold" /> : <Copy size={15} />}
         </button>
         <button
+          type="button"
           className="top-icon"
           aria-label={fullLabel}
           title={fullLabel}
@@ -249,7 +320,7 @@ export function FilePanel({
         </button>
       </div>
 
-      {query !== null && !rendered && (
+      {query !== null && !rendered && !showingDiff && (
         <div className="file-search">
           <input
             className="file-search-input"
@@ -270,6 +341,7 @@ export function FilePanel({
                 : t("file.search_count", { at: step + 1, of: found.length })}
           </span>
           <button
+            type="button"
             className="top-icon"
             aria-label={t("file.search_prev")}
             title={t("file.search_prev")}
@@ -279,6 +351,7 @@ export function FilePanel({
             <CaretUp size={14} />
           </button>
           <button
+            type="button"
             className="top-icon"
             aria-label={t("file.search_next")}
             title={t("file.search_next")}
@@ -288,6 +361,7 @@ export function FilePanel({
             <CaretDown size={14} />
           </button>
           <button
+            type="button"
             className="top-icon"
             aria-label={t("file.search_close")}
             title={t("file.search_close")}
@@ -302,10 +376,13 @@ export function FilePanel({
         {shown === undefined && <div className="panel-empty">{t("file.loading")}</div>}
         {gone && <div className="panel-empty">{t("file.unavailable")}</div>}
         {ready && rendered && (
-          <div className="md-scroll">
-            <MarkdownDoc text={text} />
-            {shown.truncated && <div className="md-note">{t("file.truncated")}</div>}
-          </div>
+          <RenderedFileView
+            category={category}
+            path={path}
+            text={text}
+            truncated={shown.truncated}
+            onSwitchToCode={() => setView("code")}
+          />
         )}
         {ready && showingDiff && shown.fact && (
           <FileDiffView
@@ -330,6 +407,70 @@ export function FilePanel({
       </div>
     </Panel>
   );
+}
+
+export function RenderedFileView({
+  category,
+  path,
+  text,
+  truncated,
+  onSwitchToCode,
+}: {
+  category: FileCategory;
+  path: string;
+  text: string;
+  truncated: boolean;
+  onSwitchToCode: () => void;
+}) {
+  switch (category) {
+    case "html":
+      return <HtmlPreview text={text} title={plainPath(path)} truncated={truncated} />;
+    case "svg":
+      return (
+        <SvgPreview
+          path={path}
+          text={text}
+          truncated={truncated}
+          onSwitchToCode={onSwitchToCode}
+        />
+      );
+    case "csv":
+    case "tsv":
+      return (
+        <TablePreview
+          text={text}
+          delimiter={category === "tsv" ? "\t" : ","}
+          truncated={truncated}
+          onSwitchToCode={onSwitchToCode}
+        />
+      );
+    case "json":
+    case "jsonl":
+      return (
+        <JsonPreview
+          text={text}
+          linesMode={category === "jsonl"}
+          truncated={truncated}
+          onSwitchToCode={onSwitchToCode}
+        />
+      );
+    case "notebook":
+      return (
+        <NotebookPreview
+          text={text}
+          truncated={truncated}
+          onSwitchToCode={onSwitchToCode}
+        />
+      );
+    case "markdown":
+    default:
+      return (
+        <div className="md-scroll">
+          <MarkdownDoc text={text} />
+          {truncated && <div className="md-note">{t("file.truncated")}</div>}
+        </div>
+      );
+  }
 }
 
 /**

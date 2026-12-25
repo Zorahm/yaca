@@ -22,7 +22,7 @@ import type { McpServerSummary, SkillInfo, SkillScope, SlashCommand } from "../c
 import { t, type Key } from "../i18n";
 
 /** A built-in command: something the interface can do by itself. */
-export type Builtin = "checkpoints" | "clear" | "compact" | "lsp" | "mcp" | "model";
+export type Builtin = "checkpoints" | "clear" | "compact" | "contract" | "lsp" | "mcp" | "model" | "plugins" | "verify";
 
 /**
  * All names taken by built-in commands.
@@ -31,15 +31,28 @@ export type Builtin = "checkpoints" | "clear" | "compact" | "lsp" | "mcp" | "mod
  * compact, but `/compact` there must not suddenly mean someone else's file. A
  * command's name means the same thing everywhere.
  */
-export const RESERVED: Builtin[] = ["checkpoints", "clear", "compact", "lsp", "mcp", "model"];
+export const RESERVED: Builtin[] = [
+  "checkpoints",
+  "clear",
+  "compact",
+  "contract",
+  "lsp",
+  "mcp",
+  "model",
+  "plugins",
+  "verify",
+];
 
 const NOTE: Record<Builtin, Key> = {
   checkpoints: "slash.checkpoints",
   clear: "slash.clear",
   compact: "slash.compact",
+  contract: "slash.contract",
   lsp: "slash.lsp",
   mcp: "slash.mcp",
   model: "slash.model",
+  plugins: "slash.plugins",
+  verify: "slash.verify",
 };
 
 /** Where a command the core expands comes from, for the pane that explains it. */

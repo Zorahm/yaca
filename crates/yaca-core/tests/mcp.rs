@@ -64,18 +64,7 @@ async fn settled(handle: &SessionHandle) -> Vec<McpServerSummary> {
 
 fn offered(provider: &MockProvider, request: usize) -> Vec<String> {
     let tools = &provider.seen.lock().unwrap()[request].tools;
-    let mut names: Vec<String> = tools.iter().map(|tool| tool.name.clone()).collect();
-    if let Some(search) = tools.iter().find(|t| t.name == "ToolSearch") {
-        for line in search.description.lines() {
-            if let Some(rest) = line.strip_prefix("- ") {
-                let name = rest.split(':').next().unwrap_or(rest).trim();
-                if !name.is_empty() && !names.iter().any(|n| n == name) {
-                    names.push(name.to_string());
-                }
-            }
-        }
-    }
-    names
+    tools.iter().map(|tool| tool.name.clone()).collect()
 }
 
 fn asked(events: &[AgentEvent]) -> PermissionRequest {
@@ -98,14 +87,8 @@ fn call(id: &str, tool: &str, input: Value) -> Turn {
 async fn a_servers_tool_is_offered_and_called_like_any_other() {
     let dir = TempProject::new();
     declare(&dir, &[], json!({}));
-    // The first request waited for the server, so its tool is advertised in
-    // ToolSearch; loading it via ToolSearch brings the full schema on the wire.
+    // The first request waited for the server, so its tool is sent directly on the wire.
     let provider = Arc::new(MockProvider::new(vec![
-        Turn::Events(calls(&[(
-            "s1",
-            "ToolSearch",
-            json!({ "query": "select:mcp__fixture__echo" }),
-        )])),
         call(
             "t1",
             "echo",
@@ -120,26 +103,15 @@ async fn a_servers_tool_is_offered_and_called_like_any_other() {
     let events = turn(&mut rx).await;
 
     let first = provider.seen.lock().unwrap()[0].clone();
-    let search = first
-        .tools
-        .iter()
-        .find(|tool| tool.name == "ToolSearch")
-        .expect("ToolSearch missing");
-    assert!(
-        search.description.contains("- mcp__fixture__echo:"),
-        "{}",
-        search.description
-    );
     // And the prompt says whose words the results are, with the server's own.
     assert!(first.system.contains("<mcp_servers>"), "{}", first.system);
     assert!(first.system.contains("Use echo to repeat a text back."));
 
-    let second = provider.seen.lock().unwrap()[1].clone();
-    let echo = second
+    let echo = first
         .tools
         .iter()
         .find(|tool| tool.name == "mcp__fixture__echo")
-        .expect("the server's tool was not loaded after ToolSearch");
+        .expect("the server's tool was not offered");
     assert_eq!(echo.description, "Repeats the text back.");
     // §5.4.1: an MCP call is captioned by the model, beside the server's own
     // arguments.
@@ -551,11 +523,6 @@ async fn a_tool_with_an_argument_called_description_keeps_it() {
     let dir = TempProject::new();
     declare(&dir, &[], json!({}));
     let provider = Arc::new(MockProvider::new(vec![
-        Turn::Events(calls(&[(
-            "s1",
-            "ToolSearch",
-            json!({ "query": "select:mcp__fixture__describe" }),
-        )])),
         call("t1", "describe", json!({ "description": "a blue door" })),
         Turn::Events(script_text("Described.")),
     ]));
@@ -566,7 +533,7 @@ async fn a_tool_with_an_argument_called_description_keeps_it() {
     turn(&mut rx).await;
 
     // The caption field of §5.4.1 is not added beside the server's own…
-    let seen = provider.seen.lock().unwrap()[1].clone();
+    let seen = provider.seen.lock().unwrap()[0].clone();
     let describe = seen
         .tools
         .iter()
@@ -680,18 +647,11 @@ async fn a_subagent_has_the_servers_tools_too() {
     turn(&mut rx).await;
 
     let subagent = provider.seen.lock().unwrap()[1].clone();
-    let search = subagent
-        .tools
-        .iter()
-        .find(|t| t.name == "ToolSearch")
-        .expect("subagent has ToolSearch");
     assert!(
-        search.description.contains("- mcp__fixture__echo:"),
-        "{}",
-        search.description
+        subagent.tools.iter().any(|t| t.name == "mcp__fixture__echo"),
+        "subagent missing mcp__fixture__echo"
     );
     assert!(subagent.tools.iter().all(|t| t.name != "Task"));
-    assert!(!search.description.contains("- Task:"));
     assert!(subagent.system.contains("<mcp_servers>"));
 }
 

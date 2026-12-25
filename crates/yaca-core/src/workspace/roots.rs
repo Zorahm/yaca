@@ -20,21 +20,48 @@ fn is_verbatim(path: &Path) -> bool {
     matches!(path.components().next(), Some(Component::Prefix(p)) if p.kind().is_verbatim())
 }
 
-/// `path` in the same form as `like`: a drive-letter path becomes verbatim when
-/// `like` is verbatim, so the two can be compared. Anything else is returned
-/// as it is; on other systems no path has a prefix and this is a no-op.
+/// `path` in the same form as `like`: a drive-letter or UNC path becomes
+/// verbatim when `like` is verbatim, with ASCII drive letters uppercased to
+/// match `std::fs::canonicalize`, so the two can be compared. Anything else is
+/// returned as it is; on other systems no path has a prefix and this is a
+/// no-op.
 pub(crate) fn in_root_form(path: &Path, like: &Path) -> PathBuf {
-    let disk = matches!(
-        path.components().next(),
-        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_))
-    );
-    if disk && is_verbatim(like) && !is_verbatim(path) {
-        // Verbatim paths are not normalised, so the separators are made plain
-        // here; a `/` left in would not match the `\` that `canonicalize` wrote.
-        let text = path.display().to_string().replace('/', r"\");
-        PathBuf::from(format!(r"\\?\{text}"))
-    } else {
-        path.to_path_buf()
+    if !is_verbatim(like) {
+        return path.to_path_buf();
+    }
+    match path.components().next() {
+        Some(Component::Prefix(p)) => match p.kind() {
+            Prefix::Disk(_) => {
+                // Verbatim paths are not normalised, so separators are made `\`
+                // and the drive letter is uppercased to match `canonicalize`.
+                let mut text = path.display().to_string().replace('/', r"\");
+                if let Some(first) = text.as_bytes().first().copied() {
+                    if first.is_ascii_alphabetic() {
+                        let upper = (first as char).to_ascii_uppercase();
+                        text.replace_range(0..1, &upper.to_string());
+                    }
+                }
+                PathBuf::from(format!(r"\\?\{text}"))
+            }
+            Prefix::VerbatimDisk(drive) => {
+                let text = path.display().to_string().replace('/', r"\");
+                let upper = (drive as char).to_ascii_uppercase();
+                if text.len() >= 5 && text.starts_with(r"\\?\") {
+                    let mut owned = text;
+                    owned.replace_range(4..5, &upper.to_string());
+                    PathBuf::from(owned)
+                } else {
+                    PathBuf::from(text)
+                }
+            }
+            Prefix::UNC(_, _) => {
+                let text = path.display().to_string().replace('/', r"\");
+                let rest = text.trim_start_matches('\\');
+                PathBuf::from(format!(r"\\?\UNC\{rest}"))
+            }
+            _ => path.to_path_buf(),
+        },
+        _ => path.to_path_buf(),
     }
 }
 

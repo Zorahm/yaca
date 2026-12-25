@@ -81,9 +81,10 @@ const MAX_QUESTION_CHARS: usize = 12_000;
 
 pub struct Decision {
     setup: DecisionSetup,
-    /// A field and not the constant alone, so a test can shorten it: waiting
-    /// out the real deadline would make the test the slowest in the crate.
+    /// Deadline for one call, configured from `decision.json` or overridden in tests.
     timeout: Duration,
+    /// Whether the tool may fall back to `/v1/chat/completions` when `/v1/systemone` is absent.
+    allow_chat_fallback: bool,
 }
 
 impl Decision {
@@ -91,12 +92,17 @@ impl Decision {
         Decision {
             setup,
             timeout: TIMEOUT,
+            allow_chat_fallback: true,
         }
     }
 
-    #[cfg(test)]
-    fn with_timeout(mut self, timeout: Duration) -> Self {
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    pub fn with_chat_fallback(mut self, allow: bool) -> Self {
+        self.allow_chat_fallback = allow;
         self
     }
 }
@@ -181,20 +187,33 @@ impl Tool for Decision {
 impl Decision {
     async fn answer(&self, question: &Question, ctx: &ToolCtx) -> Result<String, ProviderError> {
         if let Some(client) = &self.setup.systemone {
-            if let Some(reply) = client
+            match client
                 .ask(&self.setup.model, question.state(), question.typed())
                 .await?
             {
-                if let Some(ledger) = &ctx.aside_ledger {
-                    ledger.add_as(
-                        crate::usage::SpendKind::Decision,
-                        SystemOne::usage(&reply),
-                        ctx.decision_pricing,
-                        None,
-                    );
+                Some(reply) => {
+                    if let Some(ledger) = &ctx.aside_ledger {
+                        ledger.add_as(
+                            crate::usage::SpendKind::Decision,
+                            SystemOne::usage(&reply),
+                            ctx.decision_pricing,
+                            None,
+                        );
+                    }
+                    return question.read_answer(&reply);
                 }
-                return question.read_answer(&reply);
+                None if !self.allow_chat_fallback => {
+                    return Err(ProviderError::Protocol(
+                        "the server has no /v1/systemone route and chat fallback is disabled"
+                            .into(),
+                    ));
+                }
+                None => {}
             }
+        } else if !self.allow_chat_fallback {
+            return Err(ProviderError::Protocol(
+                "no /v1/systemone client is available and chat fallback is disabled".into(),
+            ));
         }
 
         let request = ProviderRequest {

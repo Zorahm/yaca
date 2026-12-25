@@ -22,6 +22,8 @@ pub(super) struct Switches {
     #[serde(default)]
     enabled: BTreeMap<String, bool>,
     #[serde(default)]
+    project_enabled: BTreeMap<String, bool>,
+    #[serde(default)]
     preferred: BTreeMap<String, String>,
     #[serde(default)]
     ignored_duplicates: BTreeMap<String, bool>,
@@ -58,6 +60,17 @@ impl Switches {
         self.enabled.insert(id.to_string(), on);
     }
 
+    pub(super) fn get_project(&self, project: &Path, id: &str) -> Option<bool> {
+        self.project_enabled
+            .get(&project_switch_key(project, id))
+            .copied()
+    }
+
+    pub(super) fn set_project(&mut self, project: &Path, id: &str, on: bool) {
+        self.project_enabled
+            .insert(project_switch_key(project, id), on);
+    }
+
     pub(super) fn forget(&mut self, id: &str) {
         self.enabled.remove(id);
     }
@@ -92,13 +105,14 @@ pub(super) fn own_plugins(dir: &Path) -> Vec<PathBuf> {
 pub(super) struct Install {
     pub id: String,
     pub path: PathBuf,
+    pub scope: super::PluginScope,
 }
 
-/// `plugins/installed_plugins.json`, the installs of `scope: user` only: a
-/// project or local install belongs to one project, and project plugins are not
-/// something Yaca loads yet. In id order.
+/// `plugins/installed_plugins.json`, both `scope: user` and (when `project` is
+/// given) `scope: project` / `local` matching that project path. In id order.
 pub(super) fn claude_installs(
     home: &Path,
+    project: Option<&Path>,
     diagnostics: &mut Vec<PluginDiagnostic>,
 ) -> Vec<Install> {
     let file = home.join("plugins").join("installed_plugins.json");
@@ -115,6 +129,7 @@ pub(super) fn claude_installs(
     let Some(Value::Object(plugins)) = doc.get("plugins") else {
         return Vec::new();
     };
+    let canon_project = project.and_then(|p| std::fs::canonicalize(p).ok());
     let mut out = Vec::new();
     for (id, entry) in plugins {
         // Version 2 keeps a list of installs per plugin; version 1 kept one.
@@ -123,12 +138,31 @@ pub(super) fn claude_installs(
             single @ Value::Object(_) => vec![single],
             _ => continue,
         };
-        let user = installs.into_iter().find(|i| {
-            i.get("scope")
-                .and_then(Value::as_str)
-                .is_none_or(|s| s == "user")
+        let project_match = canon_project.as_ref().and_then(|proj| {
+            installs.iter().copied().find(|i| {
+                let scope = i.get("scope").and_then(Value::as_str);
+                if !matches!(scope, Some("project" | "local")) {
+                    return false;
+                }
+                i.get("projectPath")
+                    .and_then(Value::as_str)
+                    .and_then(|p| std::fs::canonicalize(p).ok())
+                    .is_some_and(|p| p == *proj)
+            })
         });
-        let Some(path) = user
+        let (chosen, scope) = if let Some(entry) = project_match {
+            (Some(entry), super::PluginScope::Project)
+        } else {
+            (
+                installs.into_iter().find(|i| {
+                    i.get("scope")
+                        .and_then(Value::as_str)
+                        .is_none_or(|s| s == "user")
+                }),
+                super::PluginScope::User,
+            )
+        };
+        let Some(path) = chosen
             .and_then(|i| i.get("installPath"))
             .and_then(Value::as_str)
         else {
@@ -137,14 +171,26 @@ pub(super) fn claude_installs(
         out.push(Install {
             id: id.clone(),
             path: PathBuf::from(path),
+            scope,
         });
     }
     out
 }
 
-/// `enabledPlugins` of Claude Code's own settings.
-pub(super) fn claude_enabled(home: &Path) -> BTreeMap<String, bool> {
-    std::fs::read_to_string(home.join("settings.json"))
+fn project_switch_key(project: &Path, id: &str) -> String {
+    let canonical = std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
+    format!("{}::{id}", plain(&canonical))
+}
+
+/// `enabledPlugins` of Claude Code's own user settings. Project-level
+/// `.claude/settings*.json` files are intentionally ignored so an untrusted
+/// repository cannot turn plugins on without user consent.
+pub(super) fn claude_enabled(home: &Path, _project: Option<&Path>) -> BTreeMap<String, bool> {
+    read_enabled_map(&home.join("settings.json"))
+}
+
+fn read_enabled_map(file: &Path) -> BTreeMap<String, bool> {
+    std::fs::read_to_string(file)
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .and_then(|doc| doc.get("enabledPlugins").cloned())

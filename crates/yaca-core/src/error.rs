@@ -49,7 +49,14 @@ pub enum ProviderError {
 
 impl ProviderError {
     /// Whether to retry. Drives `RetryScheduled` (§5.10).
+    ///
+    /// Subscription App Limit / quota refusals return `false` even when they
+    /// arrive as HTTP 429: waiting a few seconds will not clear a user's
+    /// per-app ChatGPT limit.
     pub fn is_retryable(&self) -> bool {
+        if self.is_app_limit() {
+            return false;
+        }
         match self {
             ProviderError::Network(_) => true,
             ProviderError::Http { status, .. } => {
@@ -57,6 +64,29 @@ impl ProviderError {
             }
             ProviderError::Protocol(_) => false,
             ProviderError::Config(_) => false,
+        }
+    }
+
+    /// Whether the provider refused the request due to a ChatGPT plan App Limit
+    /// or exhausted subscription quota rather than a transient rate limit.
+    pub fn is_app_limit(&self) -> bool {
+        const CODES: [&str; 5] = [
+            "app_limit_exceeded",
+            "usage_limit_reached",
+            "insufficient_quota",
+            "app limit",
+            "usage limit",
+        ];
+        match self {
+            ProviderError::Http {
+                status: 402 | 403 | 429,
+                message,
+                ..
+            } => {
+                let lower = message.to_ascii_lowercase();
+                CODES.iter().any(|c| lower.contains(c))
+            }
+            _ => false,
         }
     }
 

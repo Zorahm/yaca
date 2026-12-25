@@ -4,8 +4,11 @@
 //! Lives inside `yaca-core` so both the desktop shell and headless `yaca-cli`
 //! exercise the exact same native OS capabilities.
 
+pub mod cua;
 pub mod keys;
 pub mod state;
+
+pub use cua::{ComputerUseMode, CuaDriverConfig, CuaDriverStatus};
 
 #[cfg(target_os = "windows")]
 mod windows;
@@ -25,6 +28,11 @@ use std::fmt;
 use std::sync::Arc;
 
 use keys::{Key, KeyChord, Modifier};
+
+/// Marker placed in `dwExtraInfo` on synthetic Win32 mouse/keyboard events
+/// emitted by `WindowsBackend` so the desktop overlay hook can ignore Yaca's
+/// own injected input without discarding remote-desktop or assistive events.
+pub const YACA_INPUT_EXTRA_INFO: usize = 0x5941_4341;
 
 /// Unique OS handle identifying a top-level window (Win32 `HWND`, X11 window ID,
 /// macOS CGWindowID).
@@ -291,6 +299,7 @@ pub trait ComputerBackend: Send + Sync {
         button: MouseButton,
         clicks: u8,
         modifiers: &[Modifier],
+        abort: &dyn Fn() -> bool,
     ) -> Result<(), ComputerError>;
     fn mouse_drag(
         &self,
@@ -593,6 +602,7 @@ impl ComputerBackend for UnsupportedBackend {
         _button: MouseButton,
         _clicks: u8,
         _modifiers: &[Modifier],
+        _abort: &dyn Fn() -> bool,
     ) -> Result<(), ComputerError> {
         Err(ComputerError::Unsupported(
             "Computer Use is not implemented on this operating system".into(),

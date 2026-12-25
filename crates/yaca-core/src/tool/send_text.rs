@@ -92,6 +92,16 @@ impl Tool for SendText {
             .or_else(|| input["command"].as_u64().map(|id| format!("command {id}")))
     }
 
+    fn permission(
+        &self,
+        ws: &crate::workspace::Workspace,
+        input: &Value,
+    ) -> Option<crate::permission::PermissionNeed> {
+        let raw = input["path"].as_str()?;
+        let abs = ws.resolve_new(raw).ok()?;
+        files::read_need(ws, self.name(), raw, abs)
+    }
+
     async fn run(&self, ctx: &ToolCtx, input: Value) -> Result<ToolOutput, ToolError> {
         let (label, command, text) = match (input["path"].as_str(), input["command"].as_u64()) {
             (Some(_), Some(_)) => {

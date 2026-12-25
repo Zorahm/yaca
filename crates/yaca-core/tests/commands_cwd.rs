@@ -103,6 +103,24 @@ async fn background_output_and_restart_work_outside_the_project() {
     let mut rx = handle.subscribe();
 
     ask(&handle, "run and restart the external command").await;
+    let asked = until(&mut rx, |e| {
+        matches!(e, AgentEvent::PermissionRequested { .. })
+    })
+    .await;
+    let request = asked
+        .iter()
+        .find_map(|e| match e {
+            AgentEvent::PermissionRequested { request } => Some(request),
+            _ => None,
+        })
+        .unwrap();
+    handle
+        .send(Command::AnswerPermission {
+            request_id: request.id.clone(),
+            answer: PermissionAnswer::Allow,
+        })
+        .await
+        .unwrap();
     let events = until(&mut rx, is_turn_over).await;
     assert!(
         !events.iter().any(|e| matches!(

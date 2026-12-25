@@ -27,8 +27,18 @@ use crate::workspace::roots::plain;
 pub const LIST_FILE: &str = "marketplaces.json";
 pub const CLONES_DIR: &str = "marketplaces";
 pub const MANIFEST: &str = ".claude-plugin/marketplace.json";
+pub const AGENTS_MANIFEST: &str = ".agents/plugins/marketplace.json";
+pub const ROOT_MANIFEST: &str = "marketplace.json";
 pub const OFFICIAL: &str = "claude-plugins-official";
 const OFFICIAL_REPO: &str = "anthropics/claude-plugins-official";
+
+/// Returns the first recognized marketplace manifest file under `dir`.
+pub fn manifest_path(dir: &Path) -> Option<PathBuf> {
+    [MANIFEST, AGENTS_MANIFEST, ROOT_MANIFEST]
+        .iter()
+        .map(|rel| dir.join(rel))
+        .find(|p| p.is_file())
+}
 
 /// Where a marketplace is fetched from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,12 +54,15 @@ pub enum MarketplaceSource {
         #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
         reference: Option<String>,
     },
+    /// A direct HTTP/HTTPS URL serving a `marketplace.json` document.
+    Url { url: String },
     /// Read where it is, never copied.
     Directory { path: PathBuf },
 }
 
 impl MarketplaceSource {
-    /// What a human typed: a folder that exists, `owner/repo`, or a git address.
+    /// What a human typed: a folder that exists, `owner/repo` (optional `#ref`),
+    /// a direct JSON marketplace URL, or a git address.
     pub fn parse(raw: &str) -> Result<Self, String> {
         let raw = raw.trim();
         let path = Path::new(raw);
@@ -58,8 +71,27 @@ impl MarketplaceSource {
             return Ok(MarketplaceSource::Directory { path });
         }
         let lower = raw.to_ascii_lowercase();
-        if raw.starts_with('-') || lower.starts_with("ext::") || lower.starts_with("fd::") {
+        if raw.starts_with('-')
+            || raw.starts_with("\\\\")
+            || raw.starts_with("//")
+            || lower.starts_with("ext::")
+            || lower.starts_with("fd::")
+        {
             return Err(format!("invalid git address «{raw}»"));
+        }
+        if let Some(after_file) = lower.strip_prefix("file://") {
+            if !after_file.starts_with('/') {
+                let auth = after_file.split('/').next().unwrap_or_default();
+                if !auth.eq_ignore_ascii_case("localhost") {
+                    return Err(format!("remote file:// UNC address is not supported: «{raw}»"));
+                }
+            }
+        }
+        if (lower.starts_with("https://") || lower.starts_with("http://")) && is_json_url(&lower) {
+            super::http::check_http_url(raw)?;
+            return Ok(MarketplaceSource::Url {
+                url: raw.to_string(),
+            });
         }
         if raw.contains("://") || raw.starts_with("git@") || raw.ends_with(".git") {
             return Ok(MarketplaceSource::Git {
@@ -67,14 +99,17 @@ impl MarketplaceSource {
                 reference: None,
             });
         }
-        let mut parts = raw.split('/');
-        if let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) {
-            if is_namespace(owner) && is_namespace(repo) {
-                return Ok(MarketplaceSource::Github {
-                    repo: raw.to_string(),
-                    reference: None,
-                });
+        let (repo_part, reference) = match raw.split_once('#') {
+            Some((r, ref_name)) if !ref_name.trim().is_empty() => {
+                (r.trim(), Some(ref_name.trim().to_string()))
             }
+            _ => (raw, None),
+        };
+        if is_github_shorthand(repo_part) {
+            return Ok(MarketplaceSource::Github {
+                repo: repo_part.to_string(),
+                reference,
+            });
         }
         Err(format!(
             "«{raw}» is neither a folder, nor owner/repo, nor a git address"
@@ -87,7 +122,14 @@ impl MarketplaceSource {
                 Some(format!("https://github.com/{repo}.git"))
             }
             MarketplaceSource::Git { url, .. } => Some(url.clone()),
-            MarketplaceSource::Directory { .. } => None,
+            MarketplaceSource::Url { .. } | MarketplaceSource::Directory { .. } => None,
+        }
+    }
+
+    pub(super) fn json_url(&self) -> Option<&str> {
+        match self {
+            MarketplaceSource::Url { url } => Some(url.as_str()),
+            _ => None,
         }
     }
 
@@ -95,17 +137,43 @@ impl MarketplaceSource {
         match self {
             MarketplaceSource::Github { reference, .. }
             | MarketplaceSource::Git { reference, .. } => reference.as_deref(),
-            MarketplaceSource::Directory { .. } => None,
+            MarketplaceSource::Url { .. } | MarketplaceSource::Directory { .. } => None,
         }
     }
 
     pub fn display(&self) -> String {
         match self {
-            MarketplaceSource::Github { repo, .. } => repo.clone(),
-            MarketplaceSource::Git { url, .. } => url.clone(),
+            MarketplaceSource::Github { repo, reference } => match reference {
+                Some(r) => format!("{repo}#{r}"),
+                None => repo.clone(),
+            },
+            MarketplaceSource::Git { url, .. } | MarketplaceSource::Url { url } => url.clone(),
             MarketplaceSource::Directory { path } => plain(path),
         }
     }
+
+    pub(super) fn allows_file(&self) -> bool {
+        match self {
+            MarketplaceSource::Directory { .. } => true,
+            MarketplaceSource::Git { url, .. } => {
+                url.trim().to_ascii_lowercase().starts_with("file://")
+            }
+            MarketplaceSource::Github { .. } | MarketplaceSource::Url { .. } => false,
+        }
+    }
+}
+
+pub(crate) fn is_github_shorthand(raw: &str) -> bool {
+    let mut parts = raw.split('/');
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(owner), Some(repo), None) if is_namespace(owner) && is_namespace(repo)
+    )
+}
+
+fn is_json_url(lower: &str) -> bool {
+    let without_query = lower.split(['?', '#']).next().unwrap_or(lower);
+    without_query.ends_with(".json")
 }
 
 /// Where a marketplace in the list came from.
@@ -115,6 +183,7 @@ impl MarketplaceSource {
 pub enum MarketplaceOrigin {
     Builtin,
     ClaudeCode,
+    Project,
     Own,
 }
 
@@ -126,6 +195,11 @@ pub struct Known {
 }
 
 impl Known {
+    /// Whether this marketplace came from a local directory/file source and may
+    /// reference local `file://` git entries.
+    pub(super) fn allows_file(&self) -> bool {
+        self.source.allows_file()
+    }
     /// Where its `marketplace.json` is read from.
     pub fn dir(&self, config_dir: &Path) -> PathBuf {
         match &self.source {
@@ -171,6 +245,16 @@ impl ListFile {
 
 /// Every marketplace in the list, by name.
 pub fn known(config_dir: &Path, claude_home: Option<&Path>) -> Vec<Known> {
+    known_for_project(config_dir, claude_home, None)
+}
+
+/// Every marketplace in the list, including `extraKnownMarketplaces` declared
+/// by `project` (in `.claude/settings.json` / `.yaca/settings.json`).
+pub fn known_for_project(
+    config_dir: &Path,
+    claude_home: Option<&Path>,
+    project: Option<&Path>,
+) -> Vec<Known> {
     let list = ListFile::load(config_dir);
     let mut out: BTreeMap<String, Known> = BTreeMap::new();
     if let Some(home) = claude_home {
@@ -183,6 +267,15 @@ pub fn known(config_dir: &Path, claude_home: Option<&Path>) -> Vec<Known> {
                     origin: MarketplaceOrigin::ClaudeCode,
                 },
             );
+        }
+    }
+    if let Some(proj) = project {
+        for (name, source) in project_known(proj) {
+            out.entry(name.clone()).or_insert_with(|| Known {
+                name,
+                source,
+                origin: MarketplaceOrigin::Project,
+            });
         }
     }
     out.insert(
@@ -215,8 +308,7 @@ pub fn known(config_dir: &Path, claude_home: Option<&Path>) -> Vec<Known> {
     out.into_values().collect()
 }
 
-/// Claude Code's `known_marketplaces.json`, the sources Yaca can fetch. A
-/// marketplace that is one JSON file at a URL is not one of them.
+/// Claude Code's `known_marketplaces.json`, the sources Yaca can fetch.
 fn claude_known(home: &Path) -> Vec<(String, MarketplaceSource)> {
     let file = home.join("plugins").join("known_marketplaces.json");
     let Some(Value::Object(doc)) = std::fs::read_to_string(file)
@@ -225,29 +317,110 @@ fn claude_known(home: &Path) -> Vec<(String, MarketplaceSource)> {
     else {
         return Vec::new();
     };
-    doc.into_iter()
+    parse_marketplace_map(&doc, None)
+}
+
+/// `extraKnownMarketplaces` declared by a project's `.claude/settings*.json`
+/// or `.yaca/settings.json`.
+fn project_known(project: &Path) -> Vec<(String, MarketplaceSource)> {
+    let mut out = BTreeMap::new();
+    for file in [
+        project.join(".claude").join("settings.json"),
+        project.join(".claude").join("settings.local.json"),
+        crate::project::dir(project).join("settings.json"),
+    ] {
+        let Some(Value::Object(doc)) = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+        else {
+            continue;
+        };
+        let Some(Value::Object(map)) = doc.get("extraKnownMarketplaces") else {
+            continue;
+        };
+        for (name, source) in parse_marketplace_map(map, Some(project)) {
+            out.insert(name, source);
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn parse_marketplace_map(
+    doc: &Map<String, Value>,
+    base_dir: Option<&Path>,
+) -> Vec<(String, MarketplaceSource)> {
+    doc.iter()
         .filter(|(name, _)| is_namespace(name))
         .filter_map(|(name, entry)| {
             let source = entry.get("source")?;
             let text = |key: &str| source.get(key).and_then(Value::as_str).map(str::to_string);
             let reference = text("ref");
             let parsed = match source.get("source").and_then(Value::as_str)? {
-                "github" => MarketplaceSource::Github {
-                    repo: text("repo")?,
-                    reference,
-                },
-                "git" => MarketplaceSource::Git {
-                    url: text("url")?,
-                    reference,
-                },
-                "directory" => MarketplaceSource::Directory {
-                    path: PathBuf::from(text("path")?),
-                },
+                "github" => {
+                    let repo = text("repo")?;
+                    if !is_github_shorthand(&repo)
+                        || reference.as_deref().is_some_and(|r| r.starts_with('-'))
+                    {
+                        return None;
+                    }
+                    MarketplaceSource::Github { repo, reference }
+                }
+                "git" => {
+                    let url = text("url")?;
+                    if !is_safe_git_url(&url) {
+                        return None;
+                    }
+                    MarketplaceSource::Git { url, reference }
+                }
+                "url" => {
+                    let url = text("url")?;
+                    super::http::check_http_url(&url).ok()?;
+                    MarketplaceSource::Url { url }
+                }
+                "directory" => {
+                    let raw = PathBuf::from(text("path")?);
+                    let resolved = match base_dir {
+                        Some(base) => {
+                            let candidate = if raw.is_relative() {
+                                base.join(&raw)
+                            } else {
+                                raw
+                            };
+                            let Ok(canon_base) = std::fs::canonicalize(base) else {
+                                return None;
+                            };
+                            let Ok(canon_resolved) = std::fs::canonicalize(&candidate) else {
+                                return None;
+                            };
+                            if !canon_resolved.starts_with(&canon_base) {
+                                return None;
+                            }
+                            canon_resolved
+                        }
+                        None => raw,
+                    };
+                    MarketplaceSource::Directory { path: resolved }
+                }
                 _ => return None,
             };
-            Some((name, parsed))
+            Some((name.clone(), parsed))
         })
         .collect()
+}
+
+fn is_safe_git_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.starts_with("\\\\")
+        || trimmed.starts_with("//")
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("ssh://")
 }
 
 /// One plugin a marketplace offers.
@@ -304,10 +477,15 @@ pub struct Manifest {
 }
 
 pub fn read(dir: &Path) -> Result<Manifest, String> {
-    let file = dir.join(MANIFEST);
+    let file = manifest_path(dir)
+        .ok_or_else(|| format!("{} is missing", plain(&dir.join(MANIFEST))))?;
     let text =
         std::fs::read_to_string(&file).map_err(|_| format!("{} is missing", plain(&file)))?;
-    let Value::Object(doc) = serde_json::from_str::<Value>(&text)
+    parse_manifest(&text)
+}
+
+pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
+    let Value::Object(doc) = serde_json::from_str::<Value>(text)
         .map_err(|e| format!("marketplace.json is not JSON: {e}"))?
     else {
         return Err("marketplace.json is not an object".into());
@@ -365,18 +543,59 @@ fn entry(value: &Value) -> Option<Entry> {
 fn source(s: &Map<String, Value>) -> EntrySource {
     let text = |key: &str| s.get(key).and_then(Value::as_str).map(str::to_string);
     let kind = text("source").unwrap_or_default();
+    if matches!(kind.as_str(), "local" | "directory") {
+        if let Some(path) = text("path") {
+            return EntrySource::Relative(path);
+        }
+    }
     let url = match kind.as_str() {
-        "github" => text("repo").map(|r| format!("https://github.com/{r}.git")),
-        "url" | "git" | "git-subdir" => text("url"),
+        "github" => text("repo")
+            .filter(|r| is_github_shorthand(r.trim()))
+            .map(|r| format!("https://github.com/{}.git", r.trim())),
+        "url" | "git" | "git-subdir" => text("url").and_then(|raw| {
+            let trimmed = raw.trim();
+            if is_github_shorthand(trimmed) {
+                Some(format!("https://github.com/{trimmed}.git"))
+            } else if is_safe_entry_git_url(trimmed) {
+                Some(trimmed.to_string())
+            } else {
+                None
+            }
+        }),
         _ => None,
     };
+    let reference = text("ref").filter(|r| !r.trim().starts_with('-'));
+    let sha = text("sha").filter(|r| !r.trim().starts_with('-'));
     match url {
         Some(url) => EntrySource::Git {
             url,
-            reference: text("ref"),
-            sha: text("sha"),
+            reference,
+            sha,
             path: text("path"),
         },
         None => EntrySource::Unsupported(if kind.is_empty() { "—".into() } else { kind }),
     }
+}
+
+fn is_safe_entry_git_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.starts_with("\\\\")
+        || trimmed.starts_with("//")
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("ext::") || lower.starts_with("fd::") {
+        return false;
+    }
+    if let Some(after_file) = lower.strip_prefix("file://") {
+        if !after_file.starts_with('/') {
+            let auth = after_file.split('/').next().unwrap_or_default();
+            return auth.eq_ignore_ascii_case("localhost");
+        }
+        return true;
+    }
+    is_safe_git_url(trimmed) || lower.starts_with("git://")
 }

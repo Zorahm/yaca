@@ -23,7 +23,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import {
   chooseFiles,
-  chatRoot as getChatRoot,
   scratchRoot as getScratchRoot,
   enabledPlugins,
   commands,
@@ -35,6 +34,7 @@ import {
   projectCommands,
   projectSkills,
   projectEntries as listProjects,
+  setProjectPinned,
   sessions,
   sendCommand,
   type Command,
@@ -42,14 +42,15 @@ import {
   type ModelInfo,
   type Preferences,
   type ProcessId,
-  type Profile,
   type ProjectEntry,
+  type TaskContract,
 } from "./core/client";
 import { agentsOf, tally } from "./core/agents";
+import { inTauri } from "./core/demo";
 import { subagentIdForCall, subagentThreadById } from "./core/subagentFeed";
 import { retryAgentMessage } from "./ui/agentState";
 import { touchedFiles, visible } from "./core/feed";
-import { relativeTo } from "./ui/format";
+import { baseName, relativeTo } from "./ui/format";
 import { t } from "./i18n";
 import { Feed, type FeedActions, type FeedJump } from "./ui/Feed";
 import { Notices } from "./ui/Bars";
@@ -66,7 +67,7 @@ import {
   writeSavedProject,
 } from "./ui/projects/projectSearch";
 import { imageActions } from "./ui/images";
-import { galleryOf } from "./ui/viewer/gallery";
+import { findGalleryIndex, galleryOf, isFeedImage, isImagePath } from "./ui/viewer/gallery";
 import { Pictures } from "./ui/viewer/Viewer";
 import { TitleBar } from "./ui/TitleBar";
 import { TopBar } from "./ui/TopBar";
@@ -78,24 +79,32 @@ import Settings, { type Section as SettingsSection } from "./Settings";
 import { ownTitleBar } from "./core/frame";
 import { setHelpMenu } from "./core/menu";
 import { usePreferences } from "./ui/prefs";
+import { useUiZoom } from "./ui/zoom";
+import { ZoomHud } from "./ui/ZoomHud";
 import { FilePanel } from "./ui/panel/FilePanel";
+import { tabIconKind } from "./ui/panel/fileKind";
 import { ArtifactPanel } from "./ui/panel/ArtifactPanel";
 import { PlanPanel } from "./ui/panel/PlanPanel";
 import type { SentFile } from "./core/bindings/SentFile";
 import { PanelFrameContext, type PanelKind } from "./ui/panel/Panel";
 import { CheckpointsPanel } from "./ui/panel/CheckpointsPanel";
+import { ContractPanel } from "./ui/panel/ContractPanel";
+import { VerifyPanel } from "./ui/panel/VerifyPanel";
 import { AgentsPanel } from "./ui/panel/AgentsPanel";
 import { SubagentChatPanel } from "./ui/panel/SubagentChatPanel";
 import { useChats } from "./ui/chats";
 import { BrowserColumn } from "./ui/browser/BrowserColumn";
 import { useBrowserCover } from "./ui/browser/cover";
 import { useBrowserColumn } from "./ui/browser/useBrowserColumn";
+import { FilesColumn } from "./ui/files/FilesColumn";
+import { useFilesColumn } from "./ui/files/useFilesColumn";
 import { useShortcuts } from "./ui/keyboard";
 import { useBackClose } from "./ui/back";
 import {
   bothFit,
   clamp,
   FILE_SHARE,
+  filesFitWith,
   isNarrow,
   PANEL,
   panelBounds,
@@ -117,6 +126,7 @@ import "./ui/diff.css";
 import "./ui/syntax.css";
 import "./ui/home.css";
 import "./ui/panel/panel.css";
+import "./ui/panel/preview.css";
 import "./ui/viewer/viewer.css";
 import "./ui/sidebar/sidebar.css";
 
@@ -124,6 +134,7 @@ export default function App({ prefs }: { prefs: Preferences }) {
   // Application settings live in the shell: the subscription sets attributes on
   // <html> and redraws the tree when another theme or language is chosen.
   const livePrefs = usePreferences(prefs);
+  const zoomHud = useUiZoom(livePrefs);
   // Settings float over the window rather than in a separate one: a second window
   // was created from a shell command and on Windows hung the whole program, and it
   // also hid the conversation the person would return to a second later.
@@ -210,6 +221,7 @@ export default function App({ prefs }: { prefs: Preferences }) {
     <div className={ownTitleBar ? "window window-framed" : "window"}>
       {ownTitleBar && <TitleBar />}
       <div className="window-body">{body}</div>
+      <ZoomHud percent={zoomHud} />
     </div>
   );
 
@@ -221,13 +233,12 @@ export default function App({ prefs }: { prefs: Preferences }) {
   const [slashCommands, setSlashCommands] = useState<MenuCommand[]>([]);
   const [draft, setDraft] = useState<string | null>(() => readSavedProject(localStorage));
   const composerDraft = useRef<ComposerDraft>(null);
-  const [profile, setProfile] = useState<Profile>("code");
-  const [chatRoot, setChatRoot] = useState<string | null>(null);
   const [scratchRoot, setScratchRoot] = useState<string | null>(null);
   const [panel, setPanel] = useState<PanelKind | null>(null);
   const [filePanelPath, setFilePanelPath] = useState<string | null>(null);
+  const [filePanelReload, setFilePanelReload] = useState(0);
   const [artifact, setArtifact] = useState<{ session: string; file: SentFile } | null>(null);
-  const [planPanel, setPlanPanel] = useState<{ session: string; key: string; plan: string } | null>(null);
+  const [planPanel, setPlanPanel] = useState<{ session: string; key: string; plan: string; contract: TaskContract | null } | null>(null);
   const [planDraft, setPlanDraft] = useState<{ key: string; text: string } | null>(null);
   const [filePanelLocation, setFilePanelLocation] = useState<{ line: number } | null>(null);
   // The subagents the agents panel opens on: those of the plate last pressed.
@@ -278,6 +289,18 @@ export default function App({ prefs }: { prefs: Preferences }) {
     canFitWithoutSidebar: sidebarOpen && !narrow && bothFit(windowWidth, 0),
     collapseSidebar,
   });
+  const activeProjectRoot = active?.feed.state?.projectRoot ?? (draft !== null ? draft : null);
+  const filesColumn = useFilesColumn({
+    project: activeProjectRoot,
+    windowWidth,
+    sideWidth: sideColumn,
+    panelOpen: panel !== null,
+    closePanel,
+    browserOpen: browserColumn.open,
+    closeBrowser: browserColumn.close,
+    canFitWithoutSidebar: sidebarOpen && !narrow && filesFitWith(windowWidth, 0, PANEL.min),
+    collapseSidebar,
+  });
   // Settings and the narrow-screen drawer lie over the whole window, the browser's page included.
   useBrowserCover(settingsAt !== null || (narrow && drawerOpen));
 
@@ -285,6 +308,7 @@ export default function App({ prefs }: { prefs: Preferences }) {
   // top, the way it does in any Android app (`ui/back`).
   useBackClose(narrow && drawerOpen, shutDrawer);
   useBackClose(narrow && panel !== null, closePanel);
+  useBackClose(narrow && filesColumn.open, filesColumn.close);
   useBackClose(narrow && browserColumn.open, browserColumn.close);
   useBackClose(narrow && settingsAt !== null, closeSettings);
 
@@ -302,7 +326,7 @@ export default function App({ prefs }: { prefs: Preferences }) {
    * request rather than by a subscription: the project's files live outside the
    * `AgentEvent` stream.
    */
-  const homeProject = profile === "chat" ? chatRoot : (draft ?? scratchRoot);
+  const homeProject = draft ?? scratchRoot;
   const project = active?.project ?? homeProject;
   // Clear chat-scoped panel and artifact state when switching conversations.
   useEffect(() => {
@@ -320,6 +344,21 @@ export default function App({ prefs }: { prefs: Preferences }) {
 
   // The conversation's images in order — the viewer pages through them.
   const activeFeed = active?.feed ?? null;
+  // Auto-open the Verify side panel when a verification session transitions
+  // from idle to active inside the same chat (never hijack on switch/replay).
+  const verifyCursor = useRef<{ session: string | null; active: boolean }>({
+    session: null,
+    active: false,
+  });
+  useEffect(() => {
+    const session = active?.id ?? null;
+    const isActive = activeFeed?.verify.active ?? false;
+    const prev = verifyCursor.current;
+    verifyCursor.current = { session, active: isActive };
+    if (session !== null && prev.session === session && !prev.active && isActive) {
+      setPanel("verify");
+    }
+  }, [active?.id, activeFeed?.verify.active]);
   const deliveryCursor = useRef<{ session: string | null; id: string | null }>({ session: null, id: null });
   useEffect(() => {
     const latest = activeFeed ? [...activeFeed.blocks].reverse().find((block) => block.kind === "sent") : undefined;
@@ -328,7 +367,8 @@ export default function App({ prefs }: { prefs: Preferences }) {
     const previous = deliveryCursor.current;
     deliveryCursor.current = { session, id: file?.id ?? null };
     // Reopening or switching a chat replays deliveries without stealing the panel.
-    if (!session || previous.session !== session || !file || previous.id === file.id) return;
+    // On desktop, native local-file cards stay in the feed until clicked.
+    if (inTauri || !session || previous.session !== session || !file || previous.id === file.id) return;
     if (file.renderType === "artifact") {
       setPlanPanel(null);
       setArtifact({ session, file });
@@ -347,15 +387,16 @@ export default function App({ prefs }: { prefs: Preferences }) {
     const latest = activeFeed ? [...activeFeed.blocks].reverse().find((block) => block.kind === "plan") : undefined;
     const planKey = latest?.kind === "plan" ? latest.key : null;
     const planText = latest?.kind === "plan" ? latest.plan : null;
+    const planContract = latest?.kind === "plan" ? (latest.contract ?? null) : null;
     const session = active?.id ?? null;
     const previous = planCursor.current;
     planCursor.current = { session, key: planKey };
     // Reopening or switching a chat replays plans without stealing the panel.
     if (!session || previous.session !== session || !planKey || planText === null || previous.key === planKey) return;
     setArtifact(null);
-    setPlanPanel({ session, key: planKey, plan: planText });
+    setPlanPanel({ session, key: planKey, plan: planText, contract: planContract });
     setPlanDraft({ key: planKey, text: planText });
-    setFilePanelPath(t("plan.title"));
+    setFilePanelPath(null);
     setFilePanelLocation(null);
     setCameFromAgents(false);
     setPanel((now) => {
@@ -399,13 +440,8 @@ export default function App({ prefs }: { prefs: Preferences }) {
   }, [failed]);
 
   useEffect(() => {
-    void getChatRoot().then(setChatRoot, failed);
     void getScratchRoot().then(setScratchRoot, failed);
   }, [failed]);
-
-  useEffect(() => {
-    if (active && chatRoot) setProfile(active.project === chatRoot ? "chat" : "code");
-  }, [active?.id, active?.project, chatRoot]);
 
   /** Models change in the providers panel and are re-read after it. */
   const refreshProviders = useCallback(() => {
@@ -449,13 +485,11 @@ export default function App({ prefs }: { prefs: Preferences }) {
    */
   const newChat = useCallback(
     (project: string | null) => {
-      if (project !== chatRoot) {
-        selectProject(project === scratchRoot ? null : project);
-      }
+      selectProject(project === scratchRoot ? null : project);
       setPanel(null);
       chats.activate(null);
     },
-    [chats, chatRoot, scratchRoot, selectProject],
+    [chats, scratchRoot, selectProject],
   );
 
   const addProject = useCallback(() => setCreatingProject(true), []);
@@ -483,8 +517,9 @@ export default function App({ prefs }: { prefs: Preferences }) {
   );
 
   const send = useCallback(
-    (command: Command) => {
-      if (active) chats.send(active.id, command);
+    (command: Command): Promise<void> => {
+      if (!active) return Promise.resolve();
+      return chats.send(active.id, command);
     },
     [active, chats],
   );
@@ -524,15 +559,12 @@ export default function App({ prefs }: { prefs: Preferences }) {
       if (active) chats.patch(active.id, { feed: { ...active.feed, preview: null } });
     },
     editSummary: (text) => send(commands.editSummary(text)),
-    // The file panel also opens from a file name in the action row.
-    openFile: (path, line) => {
-      if (panel !== null && panel !== "file") openedFileFrom.current = panel;
-      setArtifact(null);
-      setPlanPanel(null);
-      setFilePanelPath(path);
-      setFilePanelLocation(line === undefined ? null : { line });
-      setCameFromAgents(false);
-      setPanel("file");
+    // Clicking a file in chat opens it in the dedicated Files side panel.
+    openFile: (path, line, mode) => {
+      filesColumn.openFile(
+        path,
+        line === undefined && mode === undefined ? undefined : { line, mode },
+      );
     },
     openArtifact: (file) => {
       if (!active) return;
@@ -544,13 +576,13 @@ export default function App({ prefs }: { prefs: Preferences }) {
       setCameFromAgents(false);
       setPanel("file");
     },
-    openPlan: (key, plan) => {
+    openPlan: (key, plan, contract) => {
       if (!active) return;
       if (panel !== null && panel !== "file") openedFileFrom.current = panel;
       setArtifact(null);
-      setPlanPanel({ session: active.id, key, plan });
+      setPlanPanel({ session: active.id, key, plan, contract });
       setPlanDraft((now) => (now?.key === key ? now : { key, text: plan }));
-      setFilePanelPath(t("plan.title"));
+      setFilePanelPath(null);
       setFilePanelLocation(null);
       setCameFromAgents(false);
       setPanel("file");
@@ -567,15 +599,18 @@ export default function App({ prefs }: { prefs: Preferences }) {
       setAgentFocus(ids);
       setPanel("agents");
     },
-    executePlan: (editedPlan) => {
+    executePlan: async (editedPlan, proposedContract) => {
       if (!active) return;
+      if (proposedContract !== null) {
+        await send(commands.setContract(proposedContract));
+      }
       if (active.feed.state?.mode === "plan") {
-        send(commands.setMode("auto"));
+        await send(commands.setMode("auto"));
       }
       const message = editedPlan
         ? `Execute this edited plan:\n\n${editedPlan}`
         : "Plan approved. Proceed with execution.";
-      send(commands.send(message));
+      await send(commands.send(message));
     },
     revisePlan: (feedback, editedPlan) => {
       if (!active) return;
@@ -603,8 +638,6 @@ export default function App({ prefs }: { prefs: Preferences }) {
     searchFiles: (query) => send(commands.searchFiles(query)),
     stop: () => send(commands.cancel()),
     setMode: (mode) => send(commands.setMode(mode)),
-    setProfile: (profile) => send(commands.setProfile(profile)),
-    setBypass: (on) => send(commands.setBypass(on)),
     setModel: (model) => send(commands.setModel(model)),
     setEffort: (effort: Effort) => send(commands.setEffort(effort)),
     // Built-in commands are done by the interface: they are the same actions as
@@ -612,8 +645,17 @@ export default function App({ prefs }: { prefs: Preferences }) {
     compact: () => send(commands.compact()),
     setAutoCompact: (on) => send(commands.setAutoCompact(on)),
     openCheckpoints: () => setPanel("checkpoints"),
+    openContract: () => setPanel("contract"),
+    startVerify: (prompt, strict) => {
+      setPanel("verify");
+      void send(commands.startVerify(prompt, strict));
+    },
     openMcp: () => setPanel("mcp"),
     openLsp: () => setPanel("lsp"),
+    openPlugins: () => {
+      setSettingsList(false);
+      setSettingsAt("plugins");
+    },
     newChat: () => {
       if (active !== null) newChat(active.project);
     },
@@ -628,7 +670,7 @@ export default function App({ prefs }: { prefs: Preferences }) {
         }
       : undefined,
     // Plugins are folders on a machine: without the shell there are none to offer.
-    listPlugins: hasFileDialogs ? enabledPlugins : undefined,
+    listPlugins: hasFileDialogs ? () => enabledPlugins(active?.project) : undefined,
     ...imageActions(active?.feed.state?.projectRoot ?? null),
     refreshCommands,
   };
@@ -644,19 +686,33 @@ export default function App({ prefs }: { prefs: Preferences }) {
     [active, chats],
   );
 
-  // ⌥← / ⌥→ step through the files of the current set without closing the panel.
+  // ⌥← / ⌥→ step through the files (or images) of the current set without closing the panel.
   const shiftFile = useCallback(
     (delta: number) => {
       if (panel !== "file" || !active) return;
+      const showingImage =
+        filePanelPath !== null &&
+        (isImagePath(filePanelPath) || isFeedImage(active.feed, filePanelPath));
+      if (showingImage && gallery.length > 1) {
+        const at = findGalleryIndex(gallery, filePanelPath);
+        if (at !== -1) {
+          setArtifact(null);
+          setPlanPanel(null);
+          setFilePanelPath(gallery[(at + delta + gallery.length) % gallery.length]);
+          setFilePanelLocation(null);
+          return;
+        }
+      }
       const paths = touchedFiles(active.feed);
       if (paths.length === 0) return;
       const at = paths.indexOf(filePanelPath ?? "");
       const next = Math.min(paths.length - 1, Math.max(0, at === -1 ? 0 : at + delta));
       setArtifact(null);
+      setPlanPanel(null);
       setFilePanelPath(paths[next]);
       setFilePanelLocation(null);
     },
-    [panel, filePanelPath, active],
+    [panel, filePanelPath, active, gallery],
   );
 
   const overlayOpen = settingsAt !== null || creatingProject || editingProject !== null;
@@ -670,12 +726,13 @@ export default function App({ prefs }: { prefs: Preferences }) {
       active?.feed.request != null ||
       active?.feed.question != null ||
       hasOpenElicitation,
-    panelOpen: panel !== null,
+    panelOpen: panel !== null || filesColumn.open,
     closePanel,
     togglePanel,
     toggleBrowser: browserColumn.supported ? browserColumn.toggle : undefined,
-    prevFile: () => shiftFile(-1),
-    nextFile: () => shiftFile(1),
+    toggleFiles: activeProjectRoot !== null ? filesColumn.toggle : undefined,
+    prevFile: () => (filesColumn.open ? filesColumn.stepTab(-1) : shiftFile(-1)),
+    nextFile: () => (filesColumn.open ? filesColumn.stepTab(1) : shiftFile(1)),
     stop: () => {
       if (active?.feed.state?.busy) send(commands.cancel());
     },
@@ -705,15 +762,10 @@ export default function App({ prefs }: { prefs: Preferences }) {
       projects={projects}
       onAddProject={addProject}
       onEditProject={setEditingProject}
-      profile={profile}
-      chatRoot={chatRoot}
+      onToggleProjectPin={(entry) =>
+        void setProjectPinned(entry.path, !entry.pinned).then(setProjects, failed)
+      }
       scratchRoot={scratchRoot}
-      onProfile={(next) => {
-        if (next === profile) return;
-        setProfile(next);
-        setPanel(null);
-        chats.activate(null);
-      }}
       chats={chats.chats}
       activeId={active?.id ?? null}
       current={active?.project ?? homeProject}
@@ -722,16 +774,14 @@ export default function App({ prefs }: { prefs: Preferences }) {
       reload={chats.chats.map((chat) => `${chat.id}:${chat.title}`).join("|")}
       onNewChat={(project) => {
         shutDrawer();
-        if (profile === "chat") {
-          setPanel(null);
-          chats.activate(null);
-        } else newChat(project);
+        newChat(project);
       }}
       onOpenSession={(project, id) => {
         shutDrawer();
         void chats.resume(project, id).catch(failed);
       }}
       onCloseChat={(id) => void chats.close(id).catch(failed)}
+      onRenameChat={(id, title) => chats.patch(id, { title })}
       onForgetProject={(project) => void forgetProject(project)}
       onOpenSettings={() => {
         shutDrawer();
@@ -775,7 +825,7 @@ export default function App({ prefs }: { prefs: Preferences }) {
       <Settings
         prefs={livePrefs}
         projects={projects}
-        currentProject={project === chatRoot || project === scratchRoot ? null : project}
+        currentProject={project === scratchRoot ? null : project}
         onProjectsChanged={setProjects}
         currentProvider={active?.feed.state?.provider}
         section={settingsAt}
@@ -807,7 +857,6 @@ export default function App({ prefs }: { prefs: Preferences }) {
           selectedProject={draft}
           projectEntry={projects.find((entry) => entry.path === homeProject) ?? null}
           projects={projects}
-          profile={profile}
           error={error}
           onStart={(path, text, startup, attachments) =>
             void chats.start(path, text, startup, attachments).catch(failed)
@@ -818,11 +867,51 @@ export default function App({ prefs }: { prefs: Preferences }) {
             setSettingsList(false);
             setSettingsAt("providers");
           }}
+          onOpenPlugins={() => {
+            setSettingsList(false);
+            setSettingsAt("plugins");
+          }}
+          bypass={livePrefs.bypassPermissions}
           onMenu={narrow ? () => setDrawerOpen(true) : undefined}
           onToggleSidebar={narrow ? undefined : () => setSidebarOpen((now) => !now)}
           sidebarOpen={narrow ? drawerOpen : sidebarOpen}
-          reserveWindowControls={ownTitleBar}
+          reserveWindowControls={ownTitleBar && !filesColumn.open}
+          files={
+            draft !== null
+              ? { open: filesColumn.open, onToggle: filesColumn.toggle }
+              : null
+          }
         />
+        {filesColumn.open && activeProjectRoot !== null && (
+          <FilesColumn
+            project={activeProjectRoot}
+            projectName={
+              projects.find((entry) => entry.path === homeProject)?.name ??
+              baseName(activeProjectRoot)
+            }
+            session={null}
+            feed={null}
+            sessionFiles={[]}
+            tabs={filesColumn.tabs}
+            activePath={filesColumn.activePath}
+            location={filesColumn.location}
+            preferredMode={filesColumn.preferredMode}
+            reloadKey={filesColumn.reloadKey}
+            full={filesColumn.full}
+            onSetFull={filesColumn.setFull}
+            width={filesColumn.width}
+            bounds={filesColumn.bounds}
+            initialWidth={filesColumn.initialWidth}
+            reserveWindowControls={ownTitleBar}
+            onResize={filesColumn.setWidth}
+            onClose={filesColumn.close}
+            onOpenFile={filesColumn.openFile}
+            onSelectTab={filesColumn.selectTab}
+            onCloseTab={filesColumn.closeTab}
+            onRenamed={filesColumn.handleRenamed}
+            onDeleted={filesColumn.handleDeleted}
+          />
+        )}
         {settingsView}
       </div>
       </Pictures>,
@@ -835,16 +924,38 @@ export default function App({ prefs }: { prefs: Preferences }) {
   const agentsStatus = tally(agentsOf(active.feed));
   const mcpError = active.feed.mcp?.some((s) => s.status === "failed") ?? false;
   const lspError = active.feed.lsp?.some((s) => s.status === "failed") ?? false;
+  const contractState = active.feed.contract;
+  const contractStatus: "none" | "active" | "running" | "error" =
+    contractState === null
+      ? "none"
+      : contractState.results.some((r) => r.status === "running")
+        ? "running"
+        : contractState.results.some(
+              (r) => r.status === "failed" || r.status === "timedOut" || r.status === "broken",
+            )
+          ? "error"
+          : "active";
+  const verifyState = active.feed.verify;
+  const verifyStatus: "idle" | "running" | "passed" | "failed" = verifyState.active
+    ? "running"
+    : verifyState.lastReport === null
+      ? "idle"
+      : verifyState.lastReport.status === "PASSED"
+        ? "passed"
+        : "failed";
   const panelAlert =
-    agentsStatus.failed > 0 || mcpError || lspError
+    agentsStatus.failed > 0 || mcpError || lspError || contractStatus === "error" || verifyStatus === "failed"
       ? "error"
-      : runningProcesses > 0 || agentsStatus.running > 0
+      : runningProcesses > 0 || agentsStatus.running > 0 || contractStatus === "running" || verifyStatus === "running"
         ? "active"
         : "none";
 
   // The panel takes what the sidebar and the feed's floor leave it. A file or
   // a subagent side chat is opened to be read and starts wide; lists start narrow.
-  const panelLimits = panelBounds(windowWidth, sideColumn + browserColumn.reserve);
+  const panelLimits = panelBounds(
+    windowWidth,
+    sideColumn + browserColumn.reserve + filesColumn.reserve,
+  );
   const panelInitial =
     panel === "file"
       ? Math.round(windowWidth * FILE_SHARE)
@@ -863,15 +974,22 @@ export default function App({ prefs }: { prefs: Preferences }) {
     : clamp(panelChosen, panelLimits ?? { min: PANEL.min, max: windowWidth });
 
   const chatTouchedFiles = touchedFiles(active.feed);
+  const filePanelIconKind =
+    filePanelPath !== null ? tabIconKind(filePanelPath, active.feed) : "file";
 
   return frame(
-    <Pictures root={project} deliveryRoot={state.deliveryRoot ?? project} gallery={gallery}>
+    <Pictures
+      root={project}
+      deliveryRoot={state.deliveryRoot ?? project}
+      session={active.id}
+      gallery={gallery}
+    >
     <div className="shell shell-chat">
       {sidebar(!sidebarOpen)}
 
       <TopBar
         title={active.title}
-        projectRoot={active.project === chatRoot ? null : state.projectRoot}
+        projectRoot={state.projectRoot}
         noProject={active.project === scratchRoot}
         projectEntry={projects.find((entry) => entry.path === active.project) ?? null}
         folders={[state.projectRoot, ...(active.additionalFolders ?? [])]}
@@ -903,12 +1021,14 @@ export default function App({ prefs }: { prefs: Preferences }) {
               }
             : null
         }
+        files={{ open: filesColumn.open, onToggle: filesColumn.toggle }}
       />
 
       <div className="app">
 
         <Feed
           key={`feed:${active.id}`}
+          session={active.id}
           feed={active.feed}
           actions={feedActions}
           ref={feedJump}
@@ -924,6 +1044,8 @@ export default function App({ prefs }: { prefs: Preferences }) {
             onOpenMcp={() => setPanel("mcp")}
             onOpenLsp={() => setPanel("lsp")}
             onApproveProjectTrust={() => send(commands.approveProjectSettings())}
+            onApproveSandboxTrust={() => send(commands.approveSandboxManifest())}
+            onRejectSandboxTrust={() => send(commands.rejectSandboxManifest())}
           />
         </div>
 
@@ -932,7 +1054,6 @@ export default function App({ prefs }: { prefs: Preferences }) {
           ref={composerDraft}
           settings={{
             mode: state.mode,
-            profile: state.profile,
             provider: state.provider,
             model: state.model,
             effort: state.effort,
@@ -961,7 +1082,7 @@ export default function App({ prefs }: { prefs: Preferences }) {
         <BrowserColumn
           key={active.id}
           session={active.id}
-          project={active.project === chatRoot || active.project === scratchRoot ? null : state.projectRoot}
+          project={active.project === scratchRoot ? null : state.projectRoot}
           onDocument={feedActions.openFile}
           onChatContext={(text) => {
             if (currentSession.current === active.id) composerDraft.current?.append(text);
@@ -976,17 +1097,57 @@ export default function App({ prefs }: { prefs: Preferences }) {
         />
       )}
 
+      {filesColumn.open && (
+        <FilesColumn
+          project={state.projectRoot}
+          projectName={
+            projects.find((entry) => entry.path === active.project)?.name ??
+            baseName(state.projectRoot)
+          }
+          session={active.id}
+          feed={active.feed}
+          sessionFiles={chatTouchedFiles}
+          tabs={filesColumn.tabs}
+          activePath={filesColumn.activePath}
+          location={filesColumn.location}
+          preferredMode={filesColumn.preferredMode}
+          reloadKey={filesColumn.reloadKey}
+          full={filesColumn.full}
+          onSetFull={filesColumn.setFull}
+          width={filesColumn.width}
+          bounds={filesColumn.bounds}
+          initialWidth={filesColumn.initialWidth}
+          reserveWindowControls={ownTitleBar && filesColumn.full}
+          onResize={filesColumn.setWidth}
+          onClose={filesColumn.close}
+          onOpenFile={filesColumn.openFile}
+          onSelectTab={filesColumn.selectTab}
+          onCloseTab={filesColumn.closeTab}
+          onAttachFile={(path) => {
+            if (currentSession.current === active.id) composerDraft.current?.attachFile(path);
+          }}
+          onRevertHunk={(path, hunkIndex) => send(commands.revertHunk(path, hunkIndex))}
+          onRenamed={filesColumn.handleRenamed}
+          onDeleted={filesColumn.handleDeleted}
+        />
+      )}
+
       {panel !== null && (
         <PanelFrameContext.Provider
           value={{
             current: panel,
-            filePath: filePanelPath,
+            filePath:
+              artifact?.session === active.id
+                ? artifact.file.name
+                : planPanel?.session === active.id
+                  ? t("plan.title")
+                  : filePanelPath,
             fileKind:
               artifact?.session === active.id
                 ? "artifact"
                 : planPanel?.session === active.id
                   ? "plan"
-                  : "file",
+                  : filePanelIconKind,
             onCloseFile: () => {
               setArtifact(null);
               setPlanPanel(null);
@@ -1020,6 +1181,8 @@ export default function App({ prefs }: { prefs: Preferences }) {
             runningProcesses,
             mcpError,
             lspError,
+            contractStatus,
+            verifyStatus,
             reserveWindowControls: ownTitleBar,
             onSwitch: (next) => {
               setAgentFocus([]);
@@ -1055,10 +1218,11 @@ export default function App({ prefs }: { prefs: Preferences }) {
             <PlanPanel
               key={planPanel.key}
               plan={planPanel.plan}
+              contract={planPanel.contract}
               draft={planDraft?.key === planPanel.key ? planDraft.text : planPanel.plan}
               busy={active.feed.state?.busy ?? false}
               onChangeDraft={(text) => setPlanDraft({ key: planPanel.key, text })}
-              onExecute={(editedPlan) => feedActions.executePlan?.(editedPlan)}
+              onExecute={(editedPlan, c) => feedActions.executePlan?.(editedPlan, c)}
               onRevise={(feedback, editedPlan) => feedActions.revisePlan?.(feedback, editedPlan)}
             />
           )}
@@ -1070,10 +1234,13 @@ export default function App({ prefs }: { prefs: Preferences }) {
               onRead={(path) => send(commands.readFileView(path))}
               onRevertHunk={(path, hunkIndex) => send(commands.revertHunk(path, hunkIndex))}
               touchedFiles={chatTouchedFiles}
+              gallery={gallery}
+              reloadKey={filePanelReload}
               onSelectFile={(path) => {
                 setArtifact(null);
                 setPlanPanel(null);
                 setFilePanelPath(path);
+                setFilePanelReload((n) => n + 1);
                 setFilePanelLocation(null);
               }}
               onBackToAgents={
@@ -1120,12 +1287,7 @@ export default function App({ prefs }: { prefs: Preferences }) {
                 setPanel("subagent");
               }}
               onOpenFile={(path, line) => {
-                setArtifact(null);
-                setFilePanelPath(path);
-                setFilePanelLocation(line === undefined ? null : { line });
-                openedFileFrom.current = "agents";
-                setCameFromAgents(true);
-                setPanel("file");
+                filesColumn.openFile(path, line === undefined ? undefined : { line });
               }}
               onRetry={(row) => sendCommand(active.id, commands.send(retryAgentMessage(row)))}
             />
@@ -1138,12 +1300,7 @@ export default function App({ prefs }: { prefs: Preferences }) {
               subagentId={subagentPanelId}
               onBack={() => setPanel("agents")}
               onOpenFile={(path, line) => {
-                setArtifact(null);
-                setFilePanelPath(path);
-                setFilePanelLocation(line === undefined ? null : { line });
-                openedFileFrom.current = "subagent";
-                setCameFromAgents(true);
-                setPanel("file");
+                filesColumn.openFile(path, line === undefined ? undefined : { line });
               }}
               onRetry={(row) => sendCommand(active.id, commands.send(retryAgentMessage(row)))}
             />
@@ -1156,6 +1313,27 @@ export default function App({ prefs }: { prefs: Preferences }) {
               onRestore={feedActions.restoreCheckpoint}
               onCancel={feedActions.cancelPreview}
               onOpenFile={feedActions.openFile}
+            />
+          )}
+
+          {panel === "contract" && (
+            <ContractPanel
+              key={active.id}
+              state={active.feed.contract}
+              onSave={(contract) => send(commands.setContract(contract))}
+              onClear={() => send(commands.setContract(null))}
+            />
+          )}
+
+          {panel === "verify" && (
+            <VerifyPanel
+              key={active.id}
+              session={active.id}
+              feed={active.feed}
+              onStart={(prompt, strict) => void send(commands.startVerify(prompt, strict))}
+              onResolvePrompt={(requestId, reply) =>
+                void send(commands.resolveVerifyPrompt(requestId, reply))
+              }
             />
           )}
         </PanelFrameContext.Provider>

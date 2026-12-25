@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::error::CoreError;
-use crate::provider::registry::{ProviderSpec, Providers, DECISION_ID};
+use crate::provider::registry::{ProviderSpec, Providers};
 use crate::provider::{self, Provider};
 use crate::session::SessionConfig;
 use crate::tool::decision::DecisionSetup;
@@ -143,22 +143,13 @@ fn chosen_spec<'a>(config_dir: &Path, providers: &'a Providers) -> Option<&'a Pr
     chosen(config_dir, providers).map(|(spec, _)| spec)
 }
 
-/// The provider and model that answer: the router's small model, else the
-/// Decision provider's first.
+/// The provider and model that answer: explicit `decision.json` choice, else
+/// the router's small model, else the Decision provider's first enabled model.
 fn chosen<'a>(config_dir: &Path, providers: &'a Providers) -> Option<(&'a ProviderSpec, String)> {
-    // A broken routing.json is not this function's to report — the router's
-    // own status says so — and it does not take the tool down with it.
-    let chosen = file::load(config_dir).ok().flatten().and_then(|cfg| {
-        let wanted = cfg.decision_model.model;
-        let spec = providers.get(&wanted.provider)?;
-        spec.model(&wanted.model)?;
-        Some((spec, wanted.model))
-    });
-    chosen.or_else(|| {
-        let spec = providers.get(DECISION_ID)?;
-        let first = spec.models.first()?;
-        Some((spec, first.id.clone()))
-    })
+    let resolved = crate::decision::resolve_model(config_dir, providers)?;
+    let spec = providers.get(&resolved.model.provider)?;
+    spec.model(&resolved.model.model)?;
+    Some((spec, resolved.model.model))
 }
 
 #[cfg(test)]

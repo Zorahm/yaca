@@ -71,14 +71,7 @@ pub fn plan(store: &Store, target: &Manifest, current: &Manifest) -> Vec<Checkpo
     out
 }
 
-/// Carries out a plan. Every object it needs is checked first: a rollback that
-/// stops halfway leaves a tree that matches neither end.
-pub fn apply(
-    store: &Store,
-    root: &Path,
-    target: &Manifest,
-    plan: &[CheckpointChange],
-) -> io::Result<RestoreReport> {
+pub fn verify_objects(store: &Store, target: &Manifest, plan: &[CheckpointChange]) -> io::Result<()> {
     for change in plan {
         if change.kind == ChangeKind::Deleted {
             continue;
@@ -93,6 +86,18 @@ pub fn apply(
             )));
         }
     }
+    Ok(())
+}
+
+/// Carries out a plan. Every object it needs is checked first: a rollback that
+/// stops halfway leaves a tree that matches neither end.
+pub fn apply(
+    store: &Store,
+    root: &Path,
+    target: &Manifest,
+    plan: &[CheckpointChange],
+) -> io::Result<RestoreReport> {
+    verify_objects(store, target, plan)?;
 
     let mut report = RestoreReport::default();
     // Deletions run before creations/modifications so replacing a directory

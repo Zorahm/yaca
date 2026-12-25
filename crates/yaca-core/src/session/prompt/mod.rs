@@ -16,7 +16,7 @@
 //!
 //! Sections are ordered strictly from most static to most session-specific:
 //!
-//! 1. **Static core** — Yaca's universal rules for the `(intent, profile, caps)`
+//! 1. **Static core** — Yaca's universal rules for the `(intent, caps)`
 //!    combination. Identical across projects, worktrees, and chats, maximizing
 //!    prefix-cache hits on Anthropic, OpenAI, Gemini, DeepSeek, and local KV
 //!    caches.
@@ -41,7 +41,6 @@ use crate::instructions::Instructions;
 use crate::intent::Intent;
 use crate::isolation::Isolation;
 use crate::process::shell::Shell;
-use crate::profile::Profile;
 use crate::skills::Listing;
 use crate::tool::memory::store::MemoryIndex;
 use crate::tool::ToolRegistry;
@@ -52,15 +51,12 @@ pub(crate) use sections::{
 };
 
 // Core lead-agent prose (embedded at compile time).
-const CORE_INTRO_CODE: &str = include_str!("../../../prompts/core/intro_code.md");
-const CORE_INTRO_CHAT: &str = include_str!("../../../prompts/core/intro_chat.md");
+const CORE_INTRO: &str = include_str!("../../../prompts/core/intro_code.md");
 const CORE_MODE_PLAN: &str = include_str!("../../../prompts/core/mode_plan.md");
 const CORE_MODE_AGENT: &str = include_str!("../../../prompts/core/mode_agent.md");
-const GROUNDING_CODE: &str = include_str!("../../../prompts/core/grounding_code.md");
-const GROUNDING_CHAT: &str = include_str!("../../../prompts/core/grounding_chat.md");
+const GROUNDING: &str = include_str!("../../../prompts/core/grounding_code.md");
 const CORE_SCOPE: &str = include_str!("../../../prompts/core/scope.md");
 const PROFILE_CODE: &str = include_str!("../../../prompts/core/profile_code.md");
-const PROFILE_CHAT: &str = include_str!("../../../prompts/core/profile_chat.md");
 const BATCHING: &str = include_str!("../../../prompts/core/batching.md");
 const FOLLOW_THROUGH: &str = include_str!("../../../prompts/core/follow_through.md");
 const TOOLS_READ: &str = include_str!("../../../prompts/core/tools_read.md");
@@ -70,14 +66,13 @@ const BACKGROUND_PLAN: &str = include_str!("../../../prompts/core/background_pla
 const PERMISSIONS_TAIL: &str = include_str!("../../../prompts/core/permissions_tail.md");
 const JUDGMENT: &str = include_str!("../../../prompts/core/judgment.md");
 const EDITING_CODE: &str = include_str!("../../../prompts/core/editing_code.md");
-const EDITING_CHAT: &str = include_str!("../../../prompts/core/editing_chat.md");
 const SCRATCH_FILES: &str = include_str!("../../../prompts/core/scratch_files.md");
 const COMMUNICATION: &str = include_str!("../../../prompts/core/communication.md");
 const ACTION_CAPTIONS: &str = include_str!("../../../prompts/core/action_captions.md");
+const VERIFY_GUIDE: &str = include_str!("../../../prompts/core/verify.md");
 
 // Subagent-specific prose (embedded at compile time).
-const SUB_INTRO_CODE: &str = include_str!("../../../prompts/subagent/intro_code.md");
-const SUB_INTRO_CHAT: &str = include_str!("../../../prompts/subagent/intro_chat.md");
+const SUB_INTRO: &str = include_str!("../../../prompts/subagent/intro_code.md");
 const SUB_MODE_PLAN: &str = include_str!("../../../prompts/subagent/mode_plan.md");
 const SUB_MODE_AGENT: &str = include_str!("../../../prompts/subagent/mode_agent.md");
 const SUB_SCOPE: &str = include_str!("../../../prompts/subagent/scope.md");
@@ -91,6 +86,26 @@ const PERMISSION_BASE: &str = "Some actions wait for the human's permission befo
 const PERMISSION_AGENT: &str = " Editing, deleting, or moving files and running mutating \
      commands wait for permission as well.";
 
+/// `Copy` tag naming the shell resolved by `yaca-sandbox` for `<environment>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SandboxShellKind {
+    PwshMsi,
+    GitBash,
+    Cmd,
+    UnixShell,
+}
+
+impl SandboxShellKind {
+    pub fn from_shell(shell: &yaca_sandbox::SandboxShell) -> Self {
+        match shell {
+            yaca_sandbox::SandboxShell::PwshMsi(_) => SandboxShellKind::PwshMsi,
+            yaca_sandbox::SandboxShell::GitBash(_) => SandboxShellKind::GitBash,
+            yaca_sandbox::SandboxShell::Cmd(_) => SandboxShellKind::Cmd,
+            yaca_sandbox::SandboxShell::UnixShell(_) => SandboxShellKind::UnixShell,
+        }
+    }
+}
+
 /// Which optional tools and runtime constraints are active for this request.
 ///
 /// Derived directly from the active [`ToolRegistry`] so the prompt never names
@@ -98,8 +113,9 @@ const PERMISSION_AGENT: &str = " Editing, deleting, or moving files and running 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PromptCapabilities {
     pub sandbox: bool,
+    pub sandbox_shell: Option<SandboxShellKind>,
+    pub sandbox_network: Option<yaca_sandbox::NetworkMode>,
     pub headless: bool,
-    pub has_tool_search: bool,
     pub has_read_files: bool,
     pub has_bash: bool,
     pub has_bash_background: bool,
@@ -111,43 +127,35 @@ pub struct PromptCapabilities {
     pub has_transcript_search: bool,
     pub has_transcript_extract: bool,
     pub has_decision: bool,
-    pub has_web: bool,
+    pub has_web_search: bool,
+    pub has_web_fetch: bool,
     pub has_browser: bool,
     pub has_computer_use: bool,
+    pub has_cua_driver: bool,
+    pub has_verify: bool,
 }
 
 impl PromptCapabilities {
-    /// Derives exact capabilities from the tool registry as filtered by
-    /// `(intent, profile)` with deferred tool loading enabled.
+    /// Derives exact capabilities from the tool registry as filtered by `intent`.
     pub fn from_registry(
         registry: &ToolRegistry,
         intent: Intent,
-        profile: Profile,
         sandbox: bool,
     ) -> Self {
-        Self::from_registry_with_defer(registry, intent, profile, sandbox, true)
-    }
-
-    /// Derives exact capabilities from the tool registry as filtered by
-    /// `(intent, profile)` and whether non-core tools are deferred behind `ToolSearch`.
-    pub fn from_registry_with_defer(
-        registry: &ToolRegistry,
-        intent: Intent,
-        profile: Profile,
-        sandbox: bool,
-        defer_tools: bool,
-    ) -> Self {
-        let has = |name: &str| registry.get(name, intent, profile).is_some();
+        let has = |name: &str| registry.get(name, intent).is_some();
         let has_browser = registry.names().any(|name| {
-            name.starts_with("mcp__browser__") && registry.get(name, intent, profile).is_some()
+            name.starts_with("mcp__browser__") && registry.get(name, intent).is_some()
         });
-        let has_tool_search =
-            defer_tools && has("ToolSearch") && registry.has_deferred(intent, profile);
+        let has_cua_driver = registry.names().any(|name| {
+            crate::computer::cua::is_cua_driver_tool_name(name)
+                && registry.get(name, intent).is_some()
+        });
         PromptCapabilities {
             sandbox,
+            sandbox_shell: None,
+            sandbox_network: None,
             headless: false,
-            has_tool_search,
-            has_read_files: has("Read") || has("Glob") || has("Grep") || has("ReadImage"),
+            has_read_files: has("Read") || has("Glob") || has("Grep"),
             has_bash: has("Bash"),
             has_bash_background: has("Bash") && has("BashWait") && has("BashOutput"),
             has_file_edits: has("Edit") || has("Write"),
@@ -158,15 +166,18 @@ impl PromptCapabilities {
             has_transcript_search: has("SearchMessage"),
             has_transcript_extract: has("ExtractMessage"),
             has_decision: has("Decision"),
-            has_web: has("WebSearch") || has("WebFetch"),
+            has_web_search: has("WebSearch"),
+            has_web_fetch: has("WebFetch"),
             has_browser,
             has_computer_use: has("ComputerObserve") || has("ComputerAct") || has("ComputerWindow"),
+            has_cua_driver,
+            has_verify: has("verify_process"),
         }
     }
 
     /// Capabilities matching [`ToolRegistry::standard`] with sandboxing off.
-    pub fn for_standard(intent: Intent, profile: Profile) -> Self {
-        Self::from_registry(&ToolRegistry::standard(), intent, profile, false)
+    pub fn for_standard(intent: Intent) -> Self {
+        Self::from_registry(&ToolRegistry::standard(), intent, false)
     }
 }
 
@@ -174,7 +185,6 @@ impl PromptCapabilities {
 pub struct LeadPrompt<'a> {
     pub project_root: &'a Path,
     pub intent: Intent,
-    pub profile: Profile,
     pub shell: Shell,
     pub caps: PromptCapabilities,
     pub co_author_commits: bool,
@@ -190,7 +200,6 @@ pub struct LeadPrompt<'a> {
 pub struct SubagentPrompt<'a> {
     pub project_root: &'a Path,
     pub intent: Intent,
-    pub profile: Profile,
     pub shell: Shell,
     pub caps: PromptCapabilities,
     pub co_author_commits: bool,
@@ -204,7 +213,7 @@ pub struct SubagentPrompt<'a> {
     pub mcp_notes: Option<&'a str>,
 }
 
-/// Simple Code-profile prompt builder without memory or skills.
+/// Simple prompt builder without memory or skills.
 pub fn build(
     project_root: &Path,
     intent: Intent,
@@ -214,7 +223,6 @@ pub fn build(
     build_with_memory(
         project_root,
         intent,
-        Profile::Code,
         instructions,
         shell,
         None,
@@ -226,7 +234,6 @@ pub fn build(
 pub fn build_with_memory(
     project_root: &Path,
     intent: Intent,
-    profile: Profile,
     instructions: Option<&Instructions>,
     shell: Shell,
     memory: Option<&MemoryIndex>,
@@ -235,9 +242,8 @@ pub fn build_with_memory(
     build_lead(&LeadPrompt {
         project_root,
         intent,
-        profile,
         shell,
-        caps: PromptCapabilities::for_standard(intent, profile),
+        caps: PromptCapabilities::for_standard(intent),
         co_author_commits: false,
         instructions,
         skills,
@@ -251,11 +257,10 @@ pub fn build_with_memory(
 /// Builds the full system prompt for the lead agent.
 pub fn build_lead(input: &LeadPrompt<'_>) -> String {
     let agent = input.intent == Intent::Agent;
-    let chat = input.profile == Profile::Chat;
     let mut s = String::with_capacity(8_192);
 
     // 1. Static core (unchanging across projects and worktrees).
-    push_md(&mut s, if chat { CORE_INTRO_CHAT } else { CORE_INTRO_CODE });
+    push_md(&mut s, CORE_INTRO);
     s.push_str("\n\n");
 
     push_tag(
@@ -269,12 +274,12 @@ pub fn build_lead(input: &LeadPrompt<'_>) -> String {
     );
 
     s.push_str("<how_to_work>\n");
-    push_md(&mut s, if chat { GROUNDING_CHAT } else { GROUNDING_CODE });
+    push_md(&mut s, GROUNDING);
     s.push_str("\n\n");
     push_md(&mut s, CORE_SCOPE);
     if agent && (input.caps.has_file_edits || input.caps.has_bash) {
         s.push_str("\n\n");
-        push_md(&mut s, if chat { PROFILE_CHAT } else { PROFILE_CODE });
+        push_md(&mut s, PROFILE_CODE);
     }
     s.push_str("\n\n");
     push_md(&mut s, BATCHING);
@@ -282,7 +287,7 @@ pub fn build_lead(input: &LeadPrompt<'_>) -> String {
     push_md(&mut s, FOLLOW_THROUGH);
     s.push_str("\n</how_to_work>\n\n");
 
-    push_tools(&mut s, input.intent, input.profile, input.caps, true);
+    push_tools(&mut s, input.intent, input.caps, true);
 
     push_tag(
         &mut s,
@@ -296,8 +301,8 @@ pub fn build_lead(input: &LeadPrompt<'_>) -> String {
 
     push_permissions(&mut s, agent, input.caps);
 
-    if agent && (input.caps.has_file_edits || (chat && input.caps.has_bash)) {
-        push_editing(&mut s, chat);
+    if agent && input.caps.has_file_edits {
+        push_editing(&mut s);
     }
 
     push_tag(&mut s, "communication", COMMUNICATION);
@@ -308,10 +313,11 @@ pub fn build_lead(input: &LeadPrompt<'_>) -> String {
         &mut s,
         &env::Environment {
             project_root: input.project_root,
-            profile: input.profile,
             shell: input.shell,
             has_bash: input.caps.has_bash,
             sandbox: input.caps.sandbox,
+            sandbox_shell: input.caps.sandbox_shell,
+            sandbox_network: input.caps.sandbox_network,
             headless: input.caps.headless,
             additional_roots: &[],
             isolation: None,
@@ -340,11 +346,10 @@ pub fn build_lead(input: &LeadPrompt<'_>) -> String {
 /// Builds the full system prompt for a subagent.
 pub fn build_subagent(input: &SubagentPrompt<'_>) -> String {
     let agent = input.intent == Intent::Agent;
-    let chat = input.profile == Profile::Chat;
     let mut s = String::with_capacity(6_144);
 
     // 1. Static core.
-    push_md(&mut s, if chat { SUB_INTRO_CHAT } else { SUB_INTRO_CODE });
+    push_md(&mut s, SUB_INTRO);
     s.push_str("\n\n");
 
     push_tag(
@@ -354,18 +359,18 @@ pub fn build_subagent(input: &SubagentPrompt<'_>) -> String {
     );
 
     s.push_str("<how_to_work>\n");
-    push_md(&mut s, if chat { GROUNDING_CHAT } else { GROUNDING_CODE });
+    push_md(&mut s, GROUNDING);
     s.push_str("\n\n");
     push_md(&mut s, SUB_SCOPE);
     if agent && (input.caps.has_file_edits || input.caps.has_bash) {
         s.push_str("\n\n");
-        push_md(&mut s, if chat { PROFILE_CHAT } else { PROFILE_CODE });
+        push_md(&mut s, PROFILE_CODE);
     }
     s.push_str("\n\n");
     push_md(&mut s, BATCHING);
     s.push_str("\n</how_to_work>\n\n");
 
-    push_tools(&mut s, input.intent, input.profile, input.caps, false);
+    push_tools(&mut s, input.intent, input.caps, false);
 
     if agent && input.caps.has_bash_background {
         push_tag(&mut s, "background_work", SUB_BACKGROUND_AGENT);
@@ -373,8 +378,8 @@ pub fn build_subagent(input: &SubagentPrompt<'_>) -> String {
 
     push_permissions(&mut s, agent, input.caps);
 
-    if agent && (input.caps.has_file_edits || (chat && input.caps.has_bash)) {
-        push_editing(&mut s, chat);
+    if agent && input.caps.has_file_edits {
+        push_editing(&mut s);
     }
 
     push_tag(&mut s, "report", SUB_REPORT);
@@ -385,10 +390,11 @@ pub fn build_subagent(input: &SubagentPrompt<'_>) -> String {
         &mut s,
         &env::Environment {
             project_root: input.project_root,
-            profile: input.profile,
             shell: input.shell,
             has_bash: input.caps.has_bash,
             sandbox: input.caps.sandbox,
+            sandbox_shell: input.caps.sandbox_shell,
+            sandbox_network: input.caps.sandbox_network,
             headless: false,
             additional_roots: input.additional_roots,
             isolation: input.isolation,
@@ -426,25 +432,15 @@ pub fn build_subagent(input: &SubagentPrompt<'_>) -> String {
 fn push_tools(
     s: &mut String,
     intent: Intent,
-    profile: Profile,
     caps: PromptCapabilities,
     lead: bool,
 ) {
     let agent = intent == Intent::Agent;
-    let chat = profile == Profile::Chat;
     let mut body = String::new();
 
     if caps.has_read_files {
         push_md(&mut body, TOOLS_READ);
         body.push('\n');
-    }
-
-    if caps.has_tool_search {
-        body.push_str(
-            "- Discovering tools: only the core file and shell tools are loaded up front. Before \
-             calling any other tool named here or listed in ToolSearch, call ToolSearch (with \
-             `select:Name1,Name2` or keywords) to load its schema.\n",
-        );
     }
 
     if caps.has_lsp {
@@ -464,13 +460,7 @@ fn push_tools(
     }
 
     if agent && caps.has_file_edits {
-        if chat {
-            body.push_str(
-                "- File changes: prefer Edit (grouping multiple changes to one file in a single \
-                 `edits` array), Write, Move, Delete, and DeleteDir over shell commands (`mv`, \
-                 `rm`) so changes stay tracked and reversible.\n",
-            );
-        } else if caps.has_notebook {
+        if caps.has_notebook {
             body.push_str(
                 "- File changes: prefer Edit (grouping multiple changes to one file in a single \
                  `edits` array), Write, NotebookEdit (for `.ipynb` cells), Move, Delete, and \
@@ -524,22 +514,47 @@ fn push_tools(
         );
     }
 
-    if caps.has_web && caps.has_browser {
-        body.push_str(
-            "- Web and browser: use WebSearch to find current information and URLs, WebFetch for \
-             static pages, and the connected browser tools (`mcp__browser__*`) for interactive \
-             pages, local UI checks, screenshots, and console or network logs.\n",
-        );
+    let has_web = caps.has_web_search || caps.has_web_fetch;
+    if has_web && caps.has_browser {
+        if caps.has_web_search && caps.has_web_fetch {
+            body.push_str(
+                "- Web and browser: when looking up current or external information, first search \
+                 with WebSearch, then open key pages with WebFetch to read full content, and cite \
+                 source URLs in your answer. Use the connected browser tools (`mcp__browser__*`) \
+                 for interactive pages, local UI checks, screenshots, and console or network logs.\n",
+            );
+        } else if caps.has_web_search {
+            body.push_str(
+                "- Web and browser: use WebSearch to find current information and URLs and cite \
+                 source URLs in your answer, and use the connected browser tools \
+                 (`mcp__browser__*`) for interactive pages, local UI checks, screenshots, and \
+                 console or network logs.\n",
+            );
+        } else {
+            body.push_str(
+                "- Web and browser: use WebFetch to read static pages from known URLs, and the \
+                 connected browser tools (`mcp__browser__*`) for interactive pages, local UI \
+                 checks, screenshots, and console or network logs.\n",
+            );
+        }
     } else if caps.has_browser {
         body.push_str(
             "- Browser: use the connected browser tools (`mcp__browser__*`) for interactive pages, \
              local UI checks, screenshots, and console or network logs.\n",
         );
-    } else if caps.has_web {
+    } else if caps.has_web_search && caps.has_web_fetch {
         body.push_str(
-            "- Web: use WebSearch to find current information and URLs, and WebFetch to read \
-             pages.\n",
+            "- Web: when looking up current or external information, first search with WebSearch, \
+             then open key pages with WebFetch to read full content, and cite source URLs in your \
+             answer.\n",
         );
+    } else if caps.has_web_search {
+        body.push_str(
+            "- Web: use WebSearch to find current information and URLs, and cite source URLs in \
+             your answer.\n",
+        );
+    } else if caps.has_web_fetch {
+        body.push_str("- Web: use WebFetch to read static pages from known URLs.\n");
     }
 
     if caps.has_computer_use {
@@ -554,7 +569,7 @@ fn push_tools(
                  the physical display automatically. Snapshots capture the target window together \
                  with any open dialogs, warnings, or confirmation popups (excluding the OS taskbar) \
                  and save full-resolution PNGs under `.yaca/cu/` (reported as `screenshot_path`, \
-                 which you can inspect with `ReadImage` or embed in reports). Combine predictable \
+                 which you can inspect with `Read` or embed in reports). Combine predictable \
                  steps into a single `ComputerAct` `batch` (up to 10 steps). Every action returns \
                  the live foreground window — verify it before acting. If the human presses Esc to \
                  take back control, stop immediately and wait for instructions.\n",
@@ -566,6 +581,33 @@ fn push_tools(
                  modifying the desktop.\n",
             );
         }
+    }
+
+    if caps.has_cua_driver {
+        if agent {
+            body.push_str(
+                "- Desktop computer use (CUA Driver): use the connected `mcp__cua-driver__*` \
+                 tools to inspect and operate native desktop applications (prefer background-first \
+                 actions with accessibility element tokens and window states when supported, \
+                 without unnecessarily stealing focus or moving the user's physical cursor). \
+                 Follow the `cua-driver` server instructions under `<mcp_servers>` for exact \
+                 action schemas. Screenshots returned by CUA Driver are saved under `.yaca/cu/` \
+                 (reported as `screenshot_path`). If the human stops a step or denies permission, \
+                 stop immediately and wait for instructions.\n",
+            );
+        } else {
+            body.push_str(
+                "- Desktop observation (CUA Driver): use the read-only `mcp__cua-driver__*` \
+                 tools to inspect open applications, windows, accessibility trees, and screenshots \
+                 without modifying the desktop.\n",
+            );
+        }
+    }
+
+    if caps.has_verify {
+        body.push('\n');
+        push_md(&mut body, VERIFY_GUIDE);
+        body.push('\n');
     }
 
     if !body.is_empty() {
@@ -591,9 +633,9 @@ fn push_permissions(s: &mut String, agent: bool, caps: PromptCapabilities) {
     s.push_str("\n</permissions>\n\n");
 }
 
-fn push_editing(s: &mut String, chat: bool) {
+fn push_editing(s: &mut String) {
     s.push_str("<editing>\n");
-    push_md(s, if chat { EDITING_CHAT } else { EDITING_CODE });
+    push_md(s, EDITING_CODE);
     s.push_str("\n\n");
     push_md(s, SCRATCH_FILES);
     s.push_str("\n</editing>\n\n");

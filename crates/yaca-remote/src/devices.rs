@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::error::Error;
-use crate::files::{epoch_ms, load_json_or_default, save_json};
+use crate::files::{epoch_ms, load_json_or_default, read_json_strict, save_json, FileLock};
 use crate::protocol::DeviceId;
 use crate::secret::{constant_time_eq, random_token, sha256_hex};
 
@@ -73,7 +73,7 @@ impl Devices {
 
         std::fs::create_dir_all(&self.dir)?;
         let _guard = self.lock()?;
-        let mut stored = self.read();
+        let mut stored = self.read_strict()?;
         stored.push(device);
         self.save(&stored)?;
         Ok((id, token))
@@ -143,7 +143,7 @@ impl Devices {
             return Ok(false);
         }
         let _guard = self.lock()?;
-        let stored = self.read();
+        let stored = self.read_strict()?;
         if !stored.iter().any(|d| d.id == *id) {
             return Ok(false);
         }
@@ -152,8 +152,24 @@ impl Devices {
         Ok(true)
     }
 
+    /// Cheap file metadata stamp (`(len, modified_epoch_nanos)`) of `devices.json`
+    /// used to detect revocations performed by another process.
+    pub(crate) fn stamp(&self) -> Option<(u64, u128)> {
+        let meta = std::fs::metadata(self.dir.join(FILE)).ok()?;
+        let nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        Some((meta.len(), nanos))
+    }
+
     fn read(&self) -> Vec<StoredDevice> {
         load_json_or_default(&self.dir.join(FILE))
+    }
+
+    fn read_strict(&self) -> Result<Vec<StoredDevice>, Error> {
+        read_json_strict(&self.dir.join(FILE))
     }
 
     fn save(&self, devices: &[StoredDevice]) -> Result<(), Error> {
@@ -177,101 +193,6 @@ impl Devices {
 struct DevicesGuard<'a> {
     _file: FileLock,
     _mutex: MutexGuard<'a, ()>,
-}
-
-/// Exclusive advisory lock on a lockfile, released on drop.
-///
-/// Implemented directly over `flock` / `LockFileEx` because `File::lock` was
-/// stabilized in Rust 1.89 while this workspace targets MSRV 1.85.
-struct FileLock {
-    file: std::fs::File,
-}
-
-impl FileLock {
-    fn acquire(path: &Path) -> Result<Self, Error> {
-        let mut options = std::fs::OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let file = options.open(path)?;
-
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-            loop {
-                // SAFETY: `file.as_raw_fd()` is a valid open file descriptor owned by `file`.
-                let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-                if rc == 0 {
-                    break;
-                }
-                let err = std::io::Error::last_os_error();
-                if err.kind() == std::io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(err.into());
-            }
-        }
-
-        #[cfg(windows)]
-        {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::Foundation::HANDLE;
-            use windows_sys::Win32::Storage::FileSystem::{LockFileEx, LOCKFILE_EXCLUSIVE_LOCK};
-            use windows_sys::Win32::System::IO::OVERLAPPED;
-
-            let handle: HANDLE = file.as_raw_handle();
-            // SAFETY: all-zero `OVERLAPPED` is valid for a synchronous offset-0 lock.
-            let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
-            // SAFETY: `handle` is valid for `file` and `overlapped` points to valid memory.
-            let ok = unsafe {
-                LockFileEx(
-                    handle,
-                    LOCKFILE_EXCLUSIVE_LOCK,
-                    0,
-                    1,
-                    0,
-                    &mut overlapped,
-                )
-            };
-            if ok == 0 {
-                return Err(std::io::Error::last_os_error().into());
-            }
-        }
-
-        Ok(Self { file })
-    }
-}
-
-impl Drop for FileLock {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-            // SAFETY: `self.file` still owns a valid open fd until after this call.
-            unsafe {
-                libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
-            }
-        }
-
-        #[cfg(windows)]
-        {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::Foundation::HANDLE;
-            use windows_sys::Win32::Storage::FileSystem::UnlockFileEx;
-            use windows_sys::Win32::System::IO::OVERLAPPED;
-
-            let handle: HANDLE = self.file.as_raw_handle();
-            // SAFETY: all-zero `OVERLAPPED` matches the offset-0 lock acquired above.
-            let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
-            // SAFETY: `handle` is valid for `self.file` and `overlapped` points to valid memory.
-            unsafe {
-                UnlockFileEx(handle, 0, 1, 0, &mut overlapped);
-            }
-        }
-    }
 }
 
 /// A device as the host lists it. Never carries the token or its hash.

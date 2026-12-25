@@ -23,7 +23,7 @@ See [Apache-2.0](../ANTHROPIC-LICENSE.txt).
   language. Check the output against the image. Use OCRmyPDF if the requested
   deliverable is a searchable PDF rather than just extracted text.
 - Use a renderer such as Poppler or PyMuPDF to inspect layout, images, and
-  pages without a text layer. View the rendered files with `ReadImage`.
+  pages without a text layer. View the rendered files with `Read`.
 
 ## Create or change a file
 

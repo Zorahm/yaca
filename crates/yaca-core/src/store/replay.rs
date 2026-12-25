@@ -45,6 +45,9 @@ pub fn with_checkpoints(
     let mut open_turn: Option<TurnId> = None;
     let mut open_request: Option<RequestId> = None;
     let mut open_question: Option<RequestId> = None;
+    let mut open_elicitation: Option<RequestId> = None;
+    let mut open_verify_prompt: Option<RequestId> = None;
+    let mut last_contract: Option<crate::contract::ContractState> = None;
 
     for event in events {
         match &event {
@@ -55,6 +58,8 @@ pub fn with_checkpoints(
             | AgentEvent::LspUpdated { .. }
             | AgentEvent::ProcessOutputReset { .. }
             | AgentEvent::ProcessOutput { .. }
+            | AgentEvent::ToolCallPreparing { .. }
+            | AgentEvent::VerifyStatusChanged { .. }
             | AgentEvent::CheckpointCreating { .. }
             | AgentEvent::CheckpointCreationFinished { .. }
             | AgentEvent::CheckpointsUpdated { .. }
@@ -89,6 +94,28 @@ pub fn with_checkpoints(
                 open_question = None;
             }
 
+            AgentEvent::ElicitationRequested { request } => {
+                open_elicitation = Some(request.id.clone());
+            }
+            AgentEvent::ElicitationResolved { request_id, .. }
+                if open_elicitation.as_ref() == Some(request_id) =>
+            {
+                open_elicitation = None;
+            }
+
+            AgentEvent::VerifyPromptRequested { request } => {
+                open_verify_prompt = Some(request.id.clone());
+            }
+            AgentEvent::VerifyPromptResolved { request_id }
+                if open_verify_prompt.as_ref() == Some(request_id) =>
+            {
+                open_verify_prompt = None;
+            }
+
+            AgentEvent::ContractUpdated { contract } => {
+                last_contract = contract.clone();
+            }
+
             _ => {}
         }
         out.push(event);
@@ -100,6 +127,21 @@ pub fn with_checkpoints(
         });
     }
 
+    if let Some(mut snap) = last_contract {
+        let mut settled = false;
+        for r in &mut snap.results {
+            if r.status == crate::contract::ContractCheckStatus::Running {
+                r.status = crate::contract::ContractCheckStatus::Pending;
+                settled = true;
+            }
+        }
+        if settled {
+            out.push(AgentEvent::ContractUpdated {
+                contract: Some(snap),
+            });
+        }
+    }
+
     // The question first: the answer that never came is why the turn stopped,
     // and the block has to be gone before the row under it is marked stopped.
     // A question is closed with no reply, which is the same thing the live run
@@ -109,6 +151,15 @@ pub fn with_checkpoints(
             request_id,
             reply: None,
         });
+    }
+    if let Some(request_id) = open_elicitation {
+        out.push(AgentEvent::ElicitationResolved {
+            request_id,
+            reply: None,
+        });
+    }
+    if let Some(request_id) = open_verify_prompt {
+        out.push(AgentEvent::VerifyPromptResolved { request_id });
     }
     if let Some(request_id) = open_request {
         out.push(AgentEvent::PermissionResolved { request_id });

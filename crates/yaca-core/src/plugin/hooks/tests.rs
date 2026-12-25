@@ -174,6 +174,7 @@ fn native(script: &str) -> Value {
 fn owner(dir: &TempDir) -> HookOwner {
     HookOwner {
         name: "tools".into(),
+        scope: crate::plugin::PluginScope::User,
         root: dir.path().to_path_buf(),
         data: dir.path().join("data"),
     }

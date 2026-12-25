@@ -131,6 +131,7 @@
     <string name="scope_command_prefix">Команды, начинающиеся с %1$s</string>
     <string name="scope_domain">Всё с %1$s</string>
     <string name="scope_mcp_server">Все вызовы %1$s</string>
+    <string name="scope_sandbox_git_branch">Пуш в ветку %1$s</string>
     <string name="kind_run_command">Выполнить команду</string>
     <string name="kind_delete_file">Удалить файл</string>
     <string name="kind_delete_directory">Удалить папку</string>
@@ -140,6 +141,8 @@
     <string name="kind_mcp_write">Изменить данные на сервере инструментов</string>
     <string name="kind_read_file">Прочитать защищённый файл</string>
     <string name="kind_computer_use">Взаимодействовать с рабочим столом</string>
+    <string name="kind_sandbox_network">Выйти в сеть из песочницы</string>
+    <string name="kind_sandbox_git_push">Выполнить пуш ветки из песочницы</string>
     <string name="invariant_git_commit">Коммит в git. Спрашивается всегда, не запоминается.</string>
     <string name="invariant_git_push">Отправка в удалённый репозиторий. Спрашивается всегда, не запоминается.</string>
     <string name="invariant_git_unresolved">В git есть неразрешённые конфликты. Спрашивается всегда.</string>

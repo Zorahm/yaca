@@ -9,8 +9,8 @@
    as the feed, over it. */
 .shell {
   display: grid;
-  /* Sidebar, feed, browser, panel. */
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  /* Sidebar, feed, browser, files, panel. */
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
   grid-template-rows: minmax(0, 1fr);
   height: 100%;
   overflow: hidden;
@@ -78,7 +78,7 @@
 }
 
 .top.win-pad {
-  padding-right: 144px;
+  padding-right: 154px;
 }
 
 .top-icon {
@@ -101,6 +101,13 @@
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent-ink);
+}
+
+/* Keep the sidebar toggle quiet while open so focus stays on the workspace. */
+.top-icon-sidebar[aria-pressed="true"] {
+  border-color: transparent;
+  background: var(--sunk);
+  color: var(--ink);
 }
 
 .top-icon:disabled {
@@ -259,8 +266,8 @@
 }
 
 .btn-accent:hover {
-  background: color-mix(in srgb, var(--accent) 86%, black);
-  border-color: color-mix(in srgb, var(--accent) 86%, black);
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
   color: var(--on-accent);
 }
 
@@ -458,31 +465,18 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   margin-top: 6px;
   padding-top: 2px;
 }
 
-.composer-working {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  overflow: hidden;
-  font-size: var(--text-sm);
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.composer-working-dot {
+.composer-row > .menu-anchor {
   flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
 }
 
 .composer-gap {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .queued {
@@ -553,6 +547,37 @@
 
 .chip-strong {
   color: var(--ink);
+}
+
+/* The unified model + effort chip shrinks cleanly in narrow feed columns so
+   the context ring never overflows the composer border. */
+.chip-model {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.chip-model-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.chip-model-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chip-effort {
+  flex: none;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.chip-caret {
+  flex: none;
 }
 
 /* The attachment `＋` and context ring triggers. */
@@ -886,11 +911,18 @@
 /* The model list (§7.1): past a hundred rows once every provider answered, so
    it has a search field on top and scrolls under it at a fixed height rather
    than growing off the window. */
-.menu-models {
+.menu-models-pop {
+  z-index: 70;
   display: flex;
   flex-direction: column;
   width: 360px;
+  max-width: calc(100vw - 16px);
+  max-height: min(420px, var(--radix-popover-content-available-height, 420px));
   padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
   overflow: hidden;
 }
 
@@ -911,9 +943,15 @@
 }
 
 .menu-scroll {
+  flex: 1;
+  min-height: 0;
   max-height: 380px;
   padding: 0 6px 6px;
   overflow-y: auto;
+}
+
+.menu-item-none {
+  margin-top: 6px;
 }
 
 /* Stays at the top of the scroll while its rows pass under it: forty rows
@@ -941,8 +979,90 @@
   white-space: nowrap;
 }
 
-.menu-models .menu-note {
+.menu-models-pop .menu-note {
   flex: none;
+}
+
+.menu-model-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+}
+
+.menu-model-row-sub {
+  background: var(--sunk);
+}
+
+.menu-model-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 7px 6px 7px 10px;
+  color: inherit;
+  font-size: inherit;
+  text-align: left;
+}
+
+.menu-model-decision {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--accent-ink);
+}
+
+.menu-model-effort {
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.menu-effort-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  height: 26px;
+  padding: 0 7px 0 4px;
+  margin-inline-end: 3px;
+  border-radius: var(--radius-s);
+  color: var(--muted);
+}
+
+.menu-effort-trigger:hover {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--ink);
+}
+
+.menu-effort-check {
+  color: var(--accent-ink);
+}
+
+.menu-effort-sub {
+  display: flex;
+  flex-direction: column;
+  width: 188px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  outline: none;
+}
+
+.menu-effort-head {
+  padding: 4px 10px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.menu-effort-item-on {
+  font-weight: 600;
+  color: var(--accent-ink);
 }
 
 .menu-empty {
@@ -1167,7 +1287,7 @@
   }
 
   .top.win-pad {
-    padding-right: 144px;
+    padding-right: 154px;
   }
 
   /* A step down: at 15 px the title took the bar from the buttons. */

@@ -383,15 +383,53 @@ fn run_blocking(
                 let timeout_ms = input["timeout_ms"].as_u64().unwrap_or(10_000).clamp(100, 30_000);
                 let start = Instant::now();
                 let deadline = start + Duration::from_millis(timeout_ms);
-                let target_id = window.as_ref().map(|w| w.id);
+                // Exclude Yaca's own foreground window when no explicit window was specified.
+                let target_window = window.as_ref().cloned().or_else(|| {
+                    let fg = backend.foreground_window().ok().flatten();
+                    super::resolve_implicit_target_window(backend.as_ref(), state, fg.as_ref())
+                });
+                let target_id = target_window.as_ref().map(|w| w.id);
                 let wanted = until_text.map(str::to_ascii_lowercase);
                 let gone = until_gone.map(str::to_ascii_lowercase);
+                let mut saw_tree = false;
 
                 loop {
                     check_abort(state, cancel).map_err(map_error)?;
-                    let nodes = backend
-                        .accessibility_tree(target_id, None, 400)
-                        .unwrap_or_default();
+                    // Skip polling when there is no non-host window and foreground is Yaca itself.
+                    let nodes = if target_id.is_none()
+                        && backend
+                            .foreground_window()
+                            .ok()
+                            .flatten()
+                            .is_some_and(|w| state.is_host_window(w.id))
+                    {
+                        Vec::new()
+                    } else {
+                        match backend.accessibility_tree(target_id, None, 400) {
+                            Ok(list) => {
+                                if !list.is_empty() {
+                                    saw_tree = true;
+                                }
+                                list
+                            }
+                            Err(err) => {
+                                // Only interpret a vanishing target window as "gone" when we
+                                // previously observed a tree and are solely waiting for disappearance.
+                                if matches!(err, ComputerError::NotFound(_))
+                                    && gone.is_some()
+                                    && wanted.is_none()
+                                    && saw_tree
+                                {
+                                    break format!(
+                                        "\"{}\" disappeared after {} ms",
+                                        until_gone.unwrap_or_default(),
+                                        start.elapsed().as_millis()
+                                    );
+                                }
+                                return Err(map_error(err));
+                            }
+                        }
+                    };
                     let contains = |needle: &str| {
                         nodes.iter().any(|n| {
                             n.name.to_ascii_lowercase().contains(needle)
@@ -407,29 +445,37 @@ fn run_blocking(
                             start.elapsed().as_millis()
                         )));
                     }
-                    if let Some(w) = &wanted {
-                        if contains(w) {
-                            break format!(
-                                "observed \"{}\" after {} ms",
-                                until_text.unwrap_or_default(),
+                    let text_ok = wanted.as_ref().is_none_or(|w| contains(w));
+                    let gone_ok = gone.as_ref().is_none_or(|g| saw_tree && !contains(g));
+                    if text_ok && gone_ok {
+                        break match (until_text, until_gone) {
+                            (Some(t), Some(g)) => format!(
+                                "observed \"{t}\" and \"{g}\" disappeared after {} ms",
                                 start.elapsed().as_millis()
-                            );
-                        }
-                    }
-                    if let Some(g) = &gone {
-                        if !contains(g) {
-                            break format!(
-                                "\"{}\" disappeared after {} ms",
-                                until_gone.unwrap_or_default(),
+                            ),
+                            (Some(t), None) => format!(
+                                "observed \"{t}\" after {} ms",
                                 start.elapsed().as_millis()
-                            );
-                        }
+                            ),
+                            (None, Some(g)) => format!(
+                                "\"{g}\" disappeared after {} ms",
+                                start.elapsed().as_millis()
+                            ),
+                            (None, None) => unreachable!(),
+                        };
                     }
                     if Instant::now() >= deadline {
-                        let cond = until_text
-                            .map(|t| format!("until_text \"{t}\""))
-                            .or_else(|| until_gone.map(|t| format!("until_gone \"{t}\"")))
-                            .unwrap_or_default();
+                        let cond = match (until_text, until_gone) {
+                            (Some(t), Some(g)) => format!("until_text \"{t}\" and until_gone \"{g}\""),
+                            (Some(t), None) => format!("until_text \"{t}\""),
+                            (None, Some(g)) if !saw_tree => {
+                                return Err(ToolError::failed(format!(
+                                    "timed out after {timeout_ms} ms waiting for until_gone \"{g}\" (no accessible UI elements observed)"
+                                )));
+                            }
+                            (None, Some(g)) => format!("until_gone \"{g}\""),
+                            (None, None) => String::new(),
+                        };
                         return Err(ToolError::failed(format!(
                             "timed out after {timeout_ms} ms waiting for {cond}"
                         )));

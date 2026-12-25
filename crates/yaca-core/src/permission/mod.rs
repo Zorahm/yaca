@@ -17,7 +17,7 @@
 //! to an MCP server fits only the widest.
 
 pub mod broker;
-mod cmdline;
+pub(crate) mod cmdline;
 pub mod invariant;
 pub mod policy;
 pub mod readonly;
@@ -52,6 +52,10 @@ pub enum PermissionKind {
     /// Inspecting the live desktop (screenshots, window list, UI tree) or
     /// emulating mouse, keyboard, and window control outside the project.
     ComputerUse,
+    /// Outbound domain request escalated from the sandbox egress proxy.
+    SandboxNetwork,
+    /// Protected Git branch push escalated from the sandbox gate or credential broker.
+    SandboxGitPush,
 }
 
 impl PermissionKind {
@@ -66,7 +70,9 @@ impl PermissionKind {
             PermissionKind::ReadFile
             | PermissionKind::FetchUrl
             | PermissionKind::McpWrite
-            | PermissionKind::ComputerUse => ActionClass::Reach,
+            | PermissionKind::ComputerUse
+            | PermissionKind::SandboxNetwork
+            | PermissionKind::SandboxGitPush => ActionClass::Reach,
         }
     }
 }
@@ -118,6 +124,9 @@ pub enum ScopeKey {
     /// twenty tools.
     #[serde(rename_all = "camelCase")]
     McpServer { server: String },
+    /// Git branch glob permitted for push inside the sandbox (`grants.toml`).
+    #[serde(rename_all = "camelCase")]
+    SandboxGitBranch { branch: String },
 }
 
 #[derive(Deserialize)]
@@ -133,6 +142,8 @@ enum ScopeKeyDe {
     Domain { host: String },
     #[serde(rename_all = "camelCase")]
     McpServer { server: String },
+    #[serde(rename_all = "camelCase")]
+    SandboxGitBranch { branch: String },
 }
 
 impl<'de> Deserialize<'de> for ScopeKey {
@@ -149,6 +160,7 @@ impl<'de> Deserialize<'de> for ScopeKey {
             ScopeKeyDe::CommandPrefix { prefix } => ScopeKey::CommandPrefix { prefix },
             ScopeKeyDe::Domain { host } => ScopeKey::Domain { host },
             ScopeKeyDe::McpServer { server } => ScopeKey::McpServer { server },
+            ScopeKeyDe::SandboxGitBranch { branch } => ScopeKey::SandboxGitBranch { branch },
         })
     }
 }
@@ -341,6 +353,8 @@ pub struct PermissionNeed {
     pub files: Option<FileCount>,
     /// Absolute path the action touches. Feeds directory-scoped rules.
     pub path: Option<PathBuf>,
+    /// Additional paths touched by the same call (e.g., `Move`'s destination).
+    pub extra_paths: Vec<PathBuf>,
     /// Full command line, when there is one. Feeds prefix-scoped rules.
     pub command: Option<String>,
     /// Host the action reaches. Feeds domain-scoped rules.
@@ -365,6 +379,7 @@ impl PermissionNeed {
             size_bytes: None,
             files: None,
             path: None,
+            extra_paths: Vec::new(),
             command: None,
             domain: None,
             server: None,
@@ -396,6 +411,15 @@ impl PermissionNeed {
     pub fn path(mut self, path: impl Into<PathBuf>) -> Self {
         self.path = Some(path.into());
         self
+    }
+
+    pub fn extra_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.extra_paths.push(path.into());
+        self
+    }
+
+    fn all_paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.path.iter().chain(self.extra_paths.iter())
     }
 
     pub fn command(mut self, command: impl Into<String>) -> Self {
@@ -470,11 +494,15 @@ impl PermissionNeed {
             name: self.tool.clone(),
         });
         // After the tool, not before: for an MCP call the tool is the narrow
-        // rule and the server the wide one.
-        if let Some(server) = &self.server {
-            out.push(ScopeKey::McpServer {
-                server: server.clone(),
-            });
+        // rule and the server the wide one. Never offer a blanket server scope
+        // on `ComputerUse` calls, because granting it on a read-only inspection
+        // tool would silently auto-allow every mutating desktop action on the server.
+        if self.kind != PermissionKind::ComputerUse {
+            if let Some(server) = &self.server {
+                out.push(ScopeKey::McpServer {
+                    server: server.clone(),
+                });
+            }
         }
         out
     }
@@ -490,15 +518,21 @@ impl PermissionNeed {
             // the project and never of another root. An absolute rule (an
             // additional root's directory) is joined as it is, because joining
             // an absolute path replaces the base.
-            ScopeKey::Directory { path } => self.path.as_ref().is_some_and(|touched| {
-                let dir = if path.is_empty() {
-                    root.to_path_buf()
-                } else {
-                    root.join(path)
+            ScopeKey::Directory { path } => {
+                let mut iter = self.all_paths();
+                let Some(first) = iter.next() else {
+                    return false;
                 };
-                let dir = roots::in_root_form(&dir, touched);
-                touched.starts_with(&dir)
-            }),
+                std::iter::once(first).chain(iter).all(|touched| {
+                    let dir = if path.is_empty() {
+                        root.to_path_buf()
+                    } else {
+                        root.join(path)
+                    };
+                    let dir = roots::in_root_form(&dir, touched);
+                    touched.starts_with(&dir)
+                })
+            }
             ScopeKey::CommandPrefix { prefix } => self
                 .command
                 .as_deref()
@@ -507,6 +541,10 @@ impl PermissionNeed {
             // covered `evil-docs.rs` would grant what was never asked.
             ScopeKey::Domain { host } => self.domain.as_deref() == Some(host.as_str()),
             ScopeKey::McpServer { server } => self.server.as_deref() == Some(server.as_str()),
+            ScopeKey::SandboxGitBranch { branch } => {
+                self.kind == PermissionKind::SandboxGitPush
+                    && self.target.trim() == branch.trim()
+            }
         }
     }
 
@@ -522,6 +560,15 @@ impl PermissionNeed {
                 .command
                 .as_deref()
                 .is_some_and(|c| command_matches_prefix_any(c, prefix)),
+            ScopeKey::Directory { path } => self.all_paths().any(|touched| {
+                let dir = if path.is_empty() {
+                    root.to_path_buf()
+                } else {
+                    root.join(path)
+                };
+                let dir = roots::in_root_form(&dir, touched);
+                touched.starts_with(&dir)
+            }),
             other => self.covered_by(other, root),
         }
     }
@@ -554,24 +601,135 @@ fn command_matches_prefix_all(command: &str, prefix: &str) -> bool {
     })
 }
 
-/// Checks whether any simple command in `command` matches a refused prefix
-/// under either POSIX or PowerShell parsing rules.
+/// Checks whether any simple command in `command` (including nested shell
+/// strings, command substitutions, env-var prefixes, wrappers, path-qualified
+/// executables, or `.exe` suffixes) matches a refused prefix.
 fn command_matches_prefix_any(command: &str, prefix: &str) -> bool {
     let expected: Vec<&str> = prefix.split_whitespace().collect();
     if expected.is_empty() {
         return false;
     }
+    scan_prefix_any(command, &expected, 0)
+}
+
+fn scan_prefix_any(command: &str, expected: &[&str], depth: u32) -> bool {
+    const MAX_DEPTH: u32 = 4;
     cmdline::DIALECTS.iter().any(|&dialect| {
         let line = cmdline::parse(command, dialect);
-        line.commands.iter().any(|simple| {
-            simple.words.len() >= expected.len()
-                && simple
-                    .words
-                    .iter()
-                    .zip(&expected)
-                    .all(|(word, want)| word.text == *want)
-        })
+        line.commands
+            .iter()
+            .any(|simple| simple_matches_prefix_any(simple, expected, depth, MAX_DEPTH))
     })
+}
+
+fn simple_matches_prefix_any(
+    simple: &cmdline::Simple,
+    expected: &[&str],
+    depth: u32,
+    max_depth: u32,
+) -> bool {
+    if depth < max_depth {
+        for word in &simple.words {
+            if word
+                .text
+                .chars()
+                .any(|c| c.is_whitespace() || ";|&(){}`".contains(c))
+                && scan_prefix_any(&word.text, expected, depth + 1)
+            {
+                return true;
+            }
+        }
+    }
+    let words = strip_env_and_wrappers(&simple.words);
+    if words.len() < expected.len() {
+        return false;
+    }
+    let first_prog = normalize_program_word(&words[0].text);
+    let expected_prog = normalize_program_word(expected[0]);
+    if first_prog != expected_prog {
+        return false;
+    }
+    words[1..]
+        .iter()
+        .zip(&expected[1..])
+        .all(|(word, want)| word.text == *want)
+}
+
+fn strip_env_and_wrappers(mut words: &[cmdline::Word]) -> &[cmdline::Word] {
+    loop {
+        while let Some(first) = words.first() {
+            if is_env_assignment(&first.text) {
+                words = &words[1..];
+            } else {
+                break;
+            }
+        }
+        let Some(first) = words.first() else {
+            return words;
+        };
+        let prog = normalize_program_word(&first.text);
+        let next = match prog.as_str() {
+            "command" | "builtin" | "exec" | "nohup" | "time" => {
+                let mut rest = &words[1..];
+                while let Some(arg) = rest.first() {
+                    if arg.text == "--" {
+                        rest = &rest[1..];
+                        break;
+                    }
+                    if arg.text.starts_with('-') {
+                        rest = &rest[1..];
+                    } else {
+                        break;
+                    }
+                }
+                rest
+            }
+            "env" | "sudo" | "xargs" => {
+                let mut rest = &words[1..];
+                while let Some(arg) = rest.first() {
+                    if arg.text == "--" {
+                        rest = &rest[1..];
+                        break;
+                    }
+                    if arg.text.starts_with('-') || (prog == "env" && is_env_assignment(&arg.text))
+                    {
+                        rest = &rest[1..];
+                    } else {
+                        break;
+                    }
+                }
+                rest
+            }
+            _ => return words,
+        };
+        if next.len() == words.len() {
+            return words;
+        }
+        words = next;
+    }
+}
+
+fn is_env_assignment(text: &str) -> bool {
+    let Some((name, _)) = text.split_once('=') else {
+        return false;
+    };
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !name.as_bytes()[0].is_ascii_digit()
+}
+
+fn normalize_program_word(text: &str) -> String {
+    let head = text.split(['<', '>']).next().unwrap_or(text);
+    let base = head.rsplit(['/', '\\']).next().unwrap_or(head);
+    let lower = base.to_ascii_lowercase();
+    for suffix in [".exe", ".cmd", ".bat", ".ps1"] {
+        if let Some(stripped) = lower.strip_suffix(suffix) {
+            return stripped.to_string();
+        }
+    }
+    lower
 }
 
 /// A directory as a scope stores it: relative to the primary root, or, outside

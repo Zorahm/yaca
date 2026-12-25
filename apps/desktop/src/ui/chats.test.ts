@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentEvent } from "../core/bindings/AgentEvent";
 import type { AttachedChat } from "../core/bindings/AttachedChat";
 import type { EventFrame } from "../core/bindings/EventFrame";
-import { apply, chatOf, createSessionOpener, install, type Chat } from "./chats";
+import { apply, chatOf, createCommandQueue, createSessionOpener, install, type Chat } from "./chats";
 
 const started: AgentEvent = { type: "turnStarted", turnId: "t1", at: 1 };
 
@@ -65,7 +65,6 @@ describe("a chat taken back from the shell", () => {
       provider: "anthropic",
       model: "m",
       mode: "manual",
-      profile: "code",
       effort: "medium",
       busy: true,
       bypass: false,
@@ -190,5 +189,41 @@ describe("session opener", () => {
 
     opener.invalidate();
     expect(opener.isCurrent(fast)).toBe(false);
+  });
+});
+
+describe("command queue", () => {
+  it("serializes commands per session in call order even across slow or failing dispatches", async () => {
+    const order: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const queue = createCommandQueue<string>(async (_id, cmd) => {
+      order.push(`start:${cmd}`);
+      if (cmd === "first") await firstGate;
+      if (cmd === "second") throw new Error("boom");
+      order.push(`done:${cmd}`);
+    });
+
+    const p1 = queue.enqueue("ses_1", "first");
+    const p2 = queue.enqueue("ses_1", "second");
+    const p3 = queue.enqueue("ses_1", "third");
+
+    await Promise.resolve();
+    expect(order).toEqual(["start:first"]);
+
+    releaseFirst();
+    await expect(p1).resolves.toBeUndefined();
+    await expect(p2).rejects.toThrow("boom");
+    await expect(p3).resolves.toBeUndefined();
+    expect(order).toEqual([
+      "start:first",
+      "done:first",
+      "start:second",
+      "start:third",
+      "done:third",
+    ]);
   });
 });

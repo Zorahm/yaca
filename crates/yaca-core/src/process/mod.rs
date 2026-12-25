@@ -136,6 +136,8 @@ struct Entry {
     cursor: u64,
     /// The file the whole output is being written to, if there is one.
     file: Option<PathBuf>,
+    /// Optional kill hook for sandboxed background commands (Job Object + proxy teardown).
+    kill_hook: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Entry {
@@ -226,11 +228,21 @@ impl Processes {
                     stop_reported: false,
                     cursor: 0,
                     file: None,
+                    kill_hook: None,
                 },
             );
         });
         self.announce();
         id
+    }
+
+    /// Attaches a custom kill hook (used for sandboxed background processes).
+    pub fn set_kill_hook(&self, id: ProcessId, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+        self.with_table(|table| {
+            if let Some(entry) = table.get_mut(&id) {
+                entry.kill_hook = hook;
+            }
+        });
     }
 
     /// A command that started in the foreground and outgrew it takes its place
@@ -334,29 +346,22 @@ impl Processes {
     }
 
     fn stop_by(&self, id: ProcessId, by: Stopper) {
-        let pid = self.with_table(|table| {
-            let entry = table.get_mut(&id)?;
+        let (pid, kill_hook) = self.with_table(|table| {
+            let Some(entry) = table.get_mut(&id) else {
+                return (None, None);
+            };
             if entry.state != ProcessState::Running {
-                return None;
+                return (None, None);
             }
             entry.stopper.get_or_insert(by);
-            // Taken, not copied: a pid is only safe to signal once, and a
-            // second "Stop" after the process died would hit whatever the OS
-            // handed the number to next.
-            //
-            // Signalling a process that just ended is safe here for a reason
-            // worth stating: the task collecting its output still holds the
-            // `Child`, and neither Windows nor Unix reuses a number while a
-            // handle to it is open. The entry loses its pid at the same moment
-            // that task reaps it.
-            entry.pid.take()
+            (entry.pid.take(), entry.kill_hook.take())
         });
 
-        if let Some(pid) = pid {
+        if let Some(hook) = kill_hook {
+            hook();
+        } else if let Some(pid) = pid {
             kill::tree(pid);
         }
-        // The state itself is set when the waiter sees the process go, so the
-        // panel never shows `stopped` for something still winding down.
     }
 
     /// Waits until the command is no longer running. `false` — it still is.
@@ -620,8 +625,12 @@ impl Drop for Inner {
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for entry in table.values_mut() {
-            if let (ProcessState::Running, Some(pid)) = (&entry.state, entry.pid.take()) {
-                kill::tree(pid);
+            if entry.state == ProcessState::Running {
+                if let Some(hook) = entry.kill_hook.take() {
+                    hook();
+                } else if let Some(pid) = entry.pid.take() {
+                    kill::tree(pid);
+                }
             }
         }
     }

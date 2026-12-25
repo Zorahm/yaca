@@ -330,8 +330,9 @@ impl ComputerBackend for MockComputerBackend {
         button: MouseButton,
         clicks: u8,
         modifiers: &[Modifier],
+        abort: &dyn Fn() -> bool,
     ) -> Result<(), ComputerError> {
-        if self.escape_pressed() {
+        if abort() || self.escape_pressed() {
             return Err(ComputerError::Escaped);
         }
         *self.cursor.lock().unwrap() = Point { x, y };

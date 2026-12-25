@@ -9,7 +9,9 @@
  * and for the stand, not two that drift apart.
  */
 
+import type { ModelInfo } from "./bindings/ModelInfo";
 import type { Protocol } from "./bindings/Protocol";
+import type { ProviderSpec } from "./bindings/ProviderSpec";
 
 /** `registry::ANTHROPIC_ID`: the one preset that speaks the Messages API. */
 export const BUILTIN_PROVIDER_ID = "anthropic";
@@ -17,11 +19,28 @@ export const BUILTIN_PROVIDER_ID = "anthropic";
 /** `registry::OPENAI_ID`. */
 export const OPENAI_PROVIDER_ID = "openai";
 
+/** `registry::CHATGPT_ID`: ChatGPT subscription OAuth preset (plan usage). */
+export const CHATGPT_PROVIDER_ID = "chatgpt";
+
 /**
  * `registry::DECISION_ID`: where the router's small model lives. An address to
  * be filled in with a local or a cloud server, not a service of its own.
  */
 export const DECISION_PROVIDER_ID = "decision";
+
+/** Built-in cloud platform preset IDs. */
+export const GOOGLE_VERTEX_PROVIDER_ID = "google-vertex";
+export const YANDEX_AI_STUDIO_PROVIDER_ID = "yandex-ai-studio";
+
+export const VERTEX_PROJECT_PLACEHOLDER = "PROJECT_ID";
+export const VERTEX_DEFAULT_BASE_URL =
+  "https://aiplatform.googleapis.com/v1/projects/PROJECT_ID/locations/global/endpoints/openapi";
+export const YANDEX_PAYG_BASE_URL = "https://ai.api.cloud.yandex.net/v1";
+export const YANDEX_SUBSCRIPTION_BASE_URL = "https://apps.ai.api.cloud.yandex.net/v1";
+
+export type VertexAuthMode = "api_key" | "oauth_token";
+export type YandexBillingMode = "payg" | "subscription";
+export type YandexAuthMode = "api_key" | "iam_token";
 
 /**
  * `registry::presets`: the providers Yaca ships with, in the core's order.
@@ -37,12 +56,24 @@ export const PRESETS: ReadonlyArray<{
   baseUrl: string;
   /** `registry::presets::Preset::keyless`: written down with `authorization` emptied. */
   keyless?: boolean;
+  /** Plan-usage / OAuth subscription provider rather than a standard API-key provider. */
+  subscription?: boolean;
+  /** Default headers mirrored from `registry::presets::spec`. */
+  defaultHeaders?: Readonly<Record<string, string>>;
 }> = [
   {
     id: OPENAI_PROVIDER_ID,
     displayName: "OpenAI",
     protocol: "openai",
     baseUrl: "https://api.openai.com",
+  },
+  {
+    id: CHATGPT_PROVIDER_ID,
+    displayName: "ChatGPT",
+    protocol: "openai",
+    baseUrl: "https://api.openai.com",
+    keyless: true,
+    subscription: true,
   },
   {
     id: BUILTIN_PROVIDER_ID,
@@ -77,9 +108,23 @@ export const PRESETS: ReadonlyArray<{
   {
     id: DECISION_PROVIDER_ID,
     displayName: "Decision",
-    protocol: "openai",
+    protocol: "decision",
     baseUrl: "http://localhost:11434",
     keyless: true,
+  },
+  {
+    id: GOOGLE_VERTEX_PROVIDER_ID,
+    displayName: "Google Vertex",
+    protocol: "openai",
+    baseUrl: VERTEX_DEFAULT_BASE_URL,
+    defaultHeaders: { authorization: "", "x-goog-api-key": "{key}" },
+  },
+  {
+    id: YANDEX_AI_STUDIO_PROVIDER_ID,
+    displayName: "Yandex AI Studio",
+    protocol: "openai",
+    baseUrl: YANDEX_PAYG_BASE_URL,
+    defaultHeaders: { authorization: "Api-Key {key}" },
   },
 ];
 
@@ -87,6 +132,46 @@ export const PRESETS: ReadonlyArray<{
     put it back, and a delete that undoes itself lies (§0). */
 export function isPreset(id: string): boolean {
   return PRESETS.some((preset) => preset.id === id);
+}
+
+function hostOfUrl(url: string): string | null {
+  const afterScheme = url.includes("://") ? url.slice(url.indexOf("://") + 3) : url;
+  const authority = afterScheme.split(/[/?#]/)[0] ?? "";
+  const host = (authority.split("@").pop() ?? "").split(":")[0].trim().replace(/\.+$/, "").toLowerCase();
+  return host.includes(".") && !host.includes("{") ? host : null;
+}
+
+/** Whether `baseUrl` points to a Google Vertex or Yandex AI Studio host. */
+export function isOfficialCloudUrl(baseUrl: string): boolean {
+  const host = hostOfUrl(baseUrl);
+  if (host === null) return false;
+  return (
+    host === "aiplatform.googleapis.com" ||
+    host === "aiplatform.us.rep.googleapis.com" ||
+    host === "aiplatform.eu.rep.googleapis.com" ||
+    host.endsWith("-aiplatform.googleapis.com") ||
+    host === "ai.api.cloud.yandex.net" ||
+    host === "apps.ai.api.cloud.yandex.net"
+  );
+}
+
+/** `registry::is_official_url`. Whether `baseUrl` points to a built-in official cloud preset host. */
+export function isOfficialUrl(baseUrl: string): boolean {
+  if (isOfficialCloudUrl(baseUrl)) return true;
+  const host = hostOfUrl(baseUrl);
+  if (host === null) return false;
+  return PRESETS.some((preset) => !preset.keyless && hostOfUrl(preset.baseUrl) === host);
+}
+
+/** Whether `baseUrl` points to OpenRouter (`openrouter.ai`). */
+export function isOpenRouterUrl(baseUrl: string): boolean {
+  const host = hostOfUrl(baseUrl);
+  return host === "openrouter.ai" || (host !== null && host.endsWith(".openrouter.ai"));
+}
+
+/** Whether a provider id or base URL targets OpenRouter. */
+export function isOpenRouter(id: string, baseUrl: string): boolean {
+  return id.toLowerCase() === "openrouter" || isOpenRouterUrl(baseUrl);
 }
 
 /** `registry::KEY_PLACEHOLDER`. Substituted from the keychain at request time. */
@@ -108,7 +193,144 @@ function protocolHeaders(protocol: Protocol): Array<[string, string]> {
         ["authorization", `Bearer ${KEY_PLACEHOLDER}`],
         ["content-type", "application/json"],
       ];
+    case "decision":
+      return [
+        ["accept", "application/json"],
+        ["authorization", `Bearer ${KEY_PLACEHOLDER}`],
+        ["content-type", "application/json"],
+      ];
   }
+}
+
+/** Whether a provider uses a subscription/OAuth plan instead of an API key. */
+export function isSubscriptionProvider(provider: Pick<ProviderSpec, "id"> | string): boolean {
+  const id = typeof provider === "string" ? provider : provider.id;
+  return PRESETS.some((preset) => preset.subscription && preset.id === id);
+}
+
+/** Whether a provider is the ChatGPT subscription (OAuth plan usage) preset. */
+export function isChatGptSubscription(id: string): boolean {
+  return id === CHATGPT_PROVIDER_ID;
+}
+
+/** Whether a provider belongs to the Cloud platforms group. */
+export function isCloudPlatformProvider(
+  provider: Pick<ProviderSpec, "id"> | string,
+): boolean {
+  const id = typeof provider === "string" ? provider : provider.id;
+  return id === GOOGLE_VERTEX_PROVIDER_ID || id === YANDEX_AI_STUDIO_PROVIDER_ID;
+}
+
+/** Builds a Google Vertex OpenAI-compatible base URL (already includes `/v1`). */
+export function buildVertexBaseUrl(projectId: string, location: string): string {
+  const project = projectId.trim() || VERTEX_PROJECT_PLACEHOLDER;
+  const loc = location.trim().toLowerCase() || "global";
+  const host =
+    loc === "global"
+      ? "aiplatform.googleapis.com"
+      : loc === "us"
+        ? "aiplatform.us.rep.googleapis.com"
+        : loc === "eu"
+          ? "aiplatform.eu.rep.googleapis.com"
+          : `${loc}-aiplatform.googleapis.com`;
+  return `https://${host}/v1/projects/${project}/locations/${loc}/endpoints/openapi`;
+}
+
+/** Extracts `{ projectId, location }` from a Google Vertex OpenAI-compatible base URL. */
+export function parseVertexBaseUrl(baseUrl: string): { projectId: string; location: string } {
+  const match = baseUrl.match(/\/projects\/([^/]+)\/locations\/([^/]+)/i);
+  const rawProject = match?.[1] ?? "";
+  const rawLocation = match?.[2] ?? "global";
+  return {
+    projectId: rawProject === VERTEX_PROJECT_PLACEHOLDER ? "" : rawProject,
+    location: rawLocation.toLowerCase() || "global",
+  };
+}
+
+/** Detects Vertex auth mode from provider headers (case-insensitive). */
+export function detectVertexAuthMode(
+  headers: ReadonlyArray<{ name: string; value: string }>,
+): VertexAuthMode {
+  const auth = headers.find((h) => h.name.trim().toLowerCase() === "authorization")?.value ?? "";
+  return auth.trim().toLowerCase().startsWith("bearer ") ? "oauth_token" : "api_key";
+}
+
+/** Applies Vertex auth headers while preserving unrelated custom headers. */
+export function applyVertexAuthHeaders(
+  headers: ReadonlyArray<{ name: string; value: string }>,
+  mode: VertexAuthMode,
+): Array<{ name: string; value: string }> {
+  const rest = headers.filter((h) => {
+    const lower = h.name.trim().toLowerCase();
+    return lower !== "authorization" && lower !== "x-goog-api-key";
+  });
+  if (mode === "oauth_token") {
+    return [...rest, { name: "authorization", value: `Bearer ${KEY_PLACEHOLDER}` }];
+  }
+  return [
+    ...rest,
+    { name: "authorization", value: "" },
+    { name: "x-goog-api-key", value: KEY_PLACEHOLDER },
+  ];
+}
+
+/** Builds a Yandex AI Studio base URL (already includes `/v1`). */
+export function buildYandexBaseUrl(billing: YandexBillingMode): string {
+  return billing === "subscription" ? YANDEX_SUBSCRIPTION_BASE_URL : YANDEX_PAYG_BASE_URL;
+}
+
+/** Detects Yandex billing endpoint variant from its base URL. */
+export function detectYandexBilling(baseUrl: string): YandexBillingMode {
+  return hostOfUrl(baseUrl) === "apps.ai.api.cloud.yandex.net" ? "subscription" : "payg";
+}
+
+/** Detects Yandex auth mode from provider headers (case-insensitive). */
+export function detectYandexAuthMode(
+  headers: ReadonlyArray<{ name: string; value: string }>,
+): YandexAuthMode {
+  const auth = headers.find((h) => h.name.trim().toLowerCase() === "authorization")?.value ?? "";
+  return auth.trim().toLowerCase().startsWith("bearer ") ? "iam_token" : "api_key";
+}
+
+/** Extracts the Yandex `OpenAI-Project` folder ID from headers (case-insensitive). */
+export function extractYandexFolderId(
+  headers: ReadonlyArray<{ name: string; value: string }>,
+): string {
+  return headers.find((h) => h.name.trim().toLowerCase() === "openai-project")?.value ?? "";
+}
+
+/** Applies Yandex auth and `OpenAI-Project` headers while preserving unrelated headers. */
+export function applyYandexHeaders(
+  headers: ReadonlyArray<{ name: string; value: string }>,
+  mode: YandexAuthMode,
+  folderId: string,
+): Array<{ name: string; value: string }> {
+  const rest = headers.filter((h) => {
+    const lower = h.name.trim().toLowerCase();
+    return lower !== "authorization" && lower !== "openai-project";
+  });
+  const next = [
+    ...rest,
+    {
+      name: "authorization",
+      value: mode === "iam_token" ? `Bearer ${KEY_PLACEHOLDER}` : `Api-Key ${KEY_PLACEHOLDER}`,
+    },
+  ];
+  const folder = folderId.trim();
+  if (folder !== "") {
+    next.push({ name: "OpenAI-Project", value: folder });
+  }
+  return next;
+}
+
+/** Whether a provider is dedicated to Decision (System One) models. */
+export function isDecisionProvider(spec: Pick<ProviderSpec, "id" | "protocol">): boolean {
+  return spec.protocol === "decision" || spec.id === DECISION_PROVIDER_ID;
+}
+
+/** Whether a model is a Decision (System One) scoring model rather than a chat LLM. */
+export function isDecisionModel(model: Pick<ModelInfo, "providerId" | "decision">): boolean {
+  return Boolean(model.decision) || model.providerId === DECISION_PROVIDER_ID;
 }
 
 /**
@@ -122,7 +344,7 @@ export function mergedHeaders(
 ): Array<[string, string]> {
   const merged = new Map<string, string>(protocolHeaders(protocol));
   for (const [name, value] of headers) {
-    if (name) merged.set(name, value);
+    if (name) merged.set(name.toLowerCase(), value);
   }
   return [...merged];
 }

@@ -20,6 +20,7 @@ pub fn all() -> Vec<AgentEvent> {
     events.extend(servers());
     events.extend(checkpoints());
     events.extend(queue());
+    events.extend(verify());
     events
 }
 
@@ -157,5 +158,63 @@ fn queue() -> Vec<AgentEvent> {
             queued: nested_panels::queued_messages(),
         },
         AgentEvent::QueueUpdated { queued: vec![] },
+    ]
+}
+
+fn verify() -> Vec<AgentEvent> {
+    use yaca_core::runtime_verify::{
+        RemoteDbFinding, VerifyArtifact, VerifyArtifactKind, VerifyCheckItem, VerifyPromptKind,
+        VerifyPromptRequest, VerifyReport, VerifyStatus,
+    };
+
+    vec![
+        AgentEvent::VerifyStatusChanged {
+            active: true,
+            session_id: Some("verify-1".to_owned()),
+            round: 1,
+            max_rounds: 3,
+            strict: false,
+        },
+        AgentEvent::VerifyPromptRequested {
+            request: VerifyPromptRequest {
+                id: ids::request(50),
+                kind: VerifyPromptKind::RemoteDbUri {
+                    findings: vec![RemoteDbFinding {
+                        key: "DATABASE_URL".to_owned(),
+                        scheme: "postgres".to_owned(),
+                        host: "db.example.com".to_owned(),
+                        file: ".env".to_owned(),
+                    }],
+                },
+            },
+        },
+        AgentEvent::VerifyPromptResolved {
+            request_id: ids::request(50),
+        },
+        AgentEvent::VerifyReportReady {
+            report: VerifyReport {
+                session_id: "verify-1".to_owned(),
+                status: VerifyStatus::Passed,
+                rounds_used: 1,
+                duration_ms: 1200,
+                checks: vec![VerifyCheckItem {
+                    name: "healthcheck".to_owned(),
+                    category: "http".to_owned(),
+                    passed: true,
+                    detail: Some("200 OK".to_owned()),
+                }],
+                watchdog_errors: vec![],
+                egress_blocked: vec![],
+                artifacts: vec![VerifyArtifact {
+                    id: "art-1".to_owned(),
+                    kind: VerifyArtifactKind::Screenshot,
+                    label: "home".to_owned(),
+                    path: "home.png".to_owned(),
+                    route: Some("/".to_owned()),
+                    diff_percent: None,
+                }],
+                pr_markdown_summary: "### Yaca Verify: PASSED".to_owned(),
+            },
+        },
     ]
 }

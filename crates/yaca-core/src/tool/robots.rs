@@ -232,29 +232,15 @@ fn origin_of(url: &Url) -> String {
     url.origin().ascii_serialization()
 }
 
-/// Only follow redirects on the same host (either identical origin or a standard
-/// `http` -> `https` upgrade). Blocks SSRF pivots to loopback/metadata IPs or
-/// non-HTTP(S) schemes.
 fn redirect_allowed(from: &Url, to: &Url) -> bool {
-    if !matches!(to.scheme(), "http" | "https") {
-        return false;
-    }
-    if origin_of(from) == origin_of(to) {
-        return true;
-    }
-    from.scheme() == "http"
-        && to.scheme() == "https"
-        && from.host_str().is_some()
-        && from.host_str() == to.host_str()
-        && from.port_or_known_default() == Some(80)
-        && to.port_or_known_default() == Some(443)
+    net::same_origin_or_https_upgrade(from, to)
 }
 
 /// Checks the URL and, if disallowed, returns a rejection error.
 ///
 /// [`ToolError::Rejected`], not `Failed`: a safeguard tripped.
 pub async fn check(ctx: &ToolCtx, url: &Url) -> Result<(), ToolError> {
-    let rules = rules_for(ctx, url).await;
+    let rules = rules_for(ctx, url).await?;
     let path = path_of(url);
 
     if let Some(pattern) = rules.blocking(&path) {
@@ -275,37 +261,80 @@ fn path_of(url: &Url) -> String {
     }
 }
 
+const MAX_CACHE_ENTRIES: usize = 256;
+
+enum FetchOutcome {
+    Fetched(Rules),
+    Transient,
+    Cancelled,
+}
+
 /// Host rules: from cache or from server.
-async fn rules_for(ctx: &ToolCtx, url: &Url) -> Rules {
+async fn rules_for(ctx: &ToolCtx, url: &Url) -> Result<Rules, ToolError> {
     let origin = origin_of(url);
 
-    if let Some((rules, at)) = cache().lock().unwrap().get(&origin) {
-        if at.elapsed() < TTL {
-            return rules.clone();
+    {
+        let map = cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((rules, at)) = map.get(&origin) {
+            if at.elapsed() < TTL {
+                return Ok(rules.clone());
+            }
         }
     }
 
-    let rules = fetch(ctx, url).await;
-    cache()
-        .lock()
-        .unwrap()
-        .insert(origin, (rules.clone(), Instant::now()));
-    rules
+    match fetch(ctx, url).await {
+        FetchOutcome::Fetched(rules) => {
+            let mut map = cache().lock().unwrap_or_else(|e| e.into_inner());
+            map.retain(|_, (_, at)| at.elapsed() < TTL);
+            if map.len() >= MAX_CACHE_ENTRIES && !map.contains_key(&origin) {
+                if let Some(oldest_key) = map
+                    .iter()
+                    .min_by_key(|(_, (_, at))| *at)
+                    .map(|(k, _)| k.clone())
+                {
+                    map.remove(&oldest_key);
+                }
+            }
+            map.insert(origin, (rules.clone(), Instant::now()));
+            Ok(rules)
+        }
+        FetchOutcome::Transient => Ok(Rules::allow_all()),
+        FetchOutcome::Cancelled => Err(ToolError::Cancelled),
+    }
 }
 
-/// Fetches and parses `robots.txt`. Any failure allows access.
-async fn fetch(ctx: &ToolCtx, url: &Url) -> Rules {
+async fn robots_url_allowed(ctx: &ToolCtx, url: &Url) -> bool {
+    #[cfg(test)]
+    if ctx.allow_private_net {
+        return matches!(url.scheme(), "http" | "https");
+    }
+    #[cfg(not(test))]
+    let _ = ctx;
+    net::check_ssrf(url).await.is_ok()
+}
+
+/// Fetches and parses `robots.txt`. Transient failures allow access without
+/// poisoning the cache; cancellation propagates [`FetchOutcome::Cancelled`].
+async fn fetch(ctx: &ToolCtx, url: &Url) -> FetchOutcome {
     let Ok(mut at) = url.join("/robots.txt") else {
-        return Rules::allow_all();
+        return FetchOutcome::Fetched(Rules::allow_all());
     };
 
     for _ in 0..=MAX_REDIRECTS {
         if ctx.cancel.is_cancelled() {
-            return Rules::allow_all();
+            return FetchOutcome::Cancelled;
+        }
+        if !robots_url_allowed(ctx, &at).await {
+            return FetchOutcome::Transient;
         }
 
-        let Ok(response) = net::client().get(at.clone()).send().await else {
-            return Rules::allow_all();
+        let req = net::client_for(ctx).get(at.clone()).send();
+        let response = tokio::select! {
+            _ = ctx.cancel.cancelled() => return FetchOutcome::Cancelled,
+            res = req => match res {
+                Ok(r) => r,
+                Err(_) => return FetchOutcome::Transient,
+            },
         };
 
         if response.status().is_redirection() {
@@ -320,40 +349,52 @@ async fn fetch(ctx: &ToolCtx, url: &Url) -> Rules {
                     at = next;
                     continue;
                 }
-                None => return Rules::allow_all(),
+                None => return FetchOutcome::Transient,
             }
         }
 
-        // 404 and similar mean no rules. 5xx also allows rather than forbids.
+        // 404 and similar mean no rules. 5xx allows without caching for an hour.
+        if response.status().is_server_error() {
+            return FetchOutcome::Transient;
+        }
         if !response.status().is_success() {
-            return Rules::allow_all();
+            return FetchOutcome::Fetched(Rules::allow_all());
         }
 
-        let Some(body) = read_capped_body(ctx, response).await else {
-            return Rules::allow_all();
+        return match read_capped_body(ctx, response).await {
+            BodyRead::Ok(body) => {
+                let text = String::from_utf8_lossy(&body);
+                FetchOutcome::Fetched(Rules::parse(&text, net::PRODUCT_TOKEN))
+            }
+            BodyRead::Transient => FetchOutcome::Transient,
+            BodyRead::Cancelled => FetchOutcome::Cancelled,
         };
-        let text = String::from_utf8_lossy(&body);
-        return Rules::parse(&text, net::PRODUCT_TOKEN);
     }
 
-    Rules::allow_all()
+    FetchOutcome::Transient
 }
 
-async fn read_capped_body(ctx: &ToolCtx, response: reqwest::Response) -> Option<Vec<u8>> {
+enum BodyRead {
+    Ok(Vec<u8>),
+    Transient,
+    Cancelled,
+}
+
+async fn read_capped_body(ctx: &ToolCtx, response: reqwest::Response) -> BodyRead {
     let mut body = Vec::new();
     let mut stream = response.bytes_stream();
     while body.len() < MAX_BYTES {
         let next = tokio::select! {
-            _ = ctx.cancel.cancelled() => return None,
+            _ = ctx.cancel.cancelled() => return BodyRead::Cancelled,
             next = stream.next() => next,
         };
         let Some(chunk) = next else { break };
-        let Ok(chunk) = chunk else { return None };
+        let Ok(chunk) = chunk else { return BodyRead::Transient };
         let remaining = MAX_BYTES - body.len();
         let take = chunk.len().min(remaining);
         body.extend_from_slice(&chunk[..take]);
     }
-    Some(body)
+    BodyRead::Ok(body)
 }
 
 #[cfg(test)]

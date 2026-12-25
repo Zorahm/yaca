@@ -1,7 +1,7 @@
-//! Reading a file. The caption is written by the model (§5.4.1): the interface does not know why it was read.
+//! Reading a file: code, text, images, PDFs, Office documents, and notebooks.
 //!
-//! Reads through the set of uncommitted changes. Otherwise an agent that just edited
-//! a file would re-read it, see the old content, and start arguing with itself.
+//! Captioned by the interface: the path is known exactly and is what the human
+//! clicks to inspect the file or image in the side panel.
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -14,7 +14,7 @@ use crate::error::ToolError;
 use crate::intent::Intent;
 use crate::office::{self, Kind};
 use crate::permission::PermissionNeed;
-use crate::picture;
+use crate::picture::{self, PictureError};
 use crate::workspace::Workspace;
 
 /// Cap for a single call. More only with explicit `offset`/`limit`:
@@ -40,8 +40,13 @@ impl Tool for ReadFile {
     }
 
     fn description(&self) -> &'static str {
-        "Read a project file. Returns numbered lines. \
-         For large files, use offset and limit. \
+        "Read a file: code, text, images, PDFs, Office documents, or Jupyter notebooks. \
+         For text files, returns numbered lines; use offset and limit for large files. \
+         For image files (PNG, JPEG, GIF, WebP, BMP — screenshots, design mocks, diagrams, \
+         charts, photos), the image is shown to you right after the results of this batch \
+         of calls; a large image is scaled down to 1568 pixels on its long edge first. \
+         Use Read for images the human did not attach (you already see attached ones) and \
+         to inspect screenshots you create. SVG is read as text. \
          A PDF comes back as its text, page by page: one of up to 10 pages is read \
          whole, a longer one needs `pages` (at most 20 per call). A scanned page has \
          no text to return. \
@@ -57,7 +62,7 @@ impl Tool for ReadFile {
         json!({
             "path": {
                 "type": "string",
-                "description": "Path relative to the project root.",
+                "description": "Path to the file, relative to the project root or absolute.",
             },
             "offset": {
                 "type": "integer",
@@ -81,7 +86,7 @@ impl Tool for ReadFile {
     }
 
     fn narration(&self) -> Narration {
-        Narration::Model
+        Narration::Interface
     }
 
     /// Reading modifies nothing and asks for nothing.
@@ -93,9 +98,6 @@ impl Tool for ReadFile {
         &[Intent::Plan, Intent::Agent]
     }
 
-    fn deferred(&self) -> bool {
-        false
-    }
 
     fn target(&self, input: &Value) -> Option<String> {
         input["path"].as_str().map(str::to_owned)
@@ -112,26 +114,16 @@ impl Tool for ReadFile {
             .as_str()
             .ok_or_else(|| ToolError::failed("path is required"))?;
 
-        // An image read as text is two megabytes of noise in the window, and
-        // "binary file" would leave the model with nowhere to go next.
-        if ctx
-            .ws
-            .resolve_new(raw_path)
-            .is_ok_and(|abs| crate::picture::is_picture(&abs))
-        {
-            return Err(ToolError::failed_with(
-                format!("{raw_path} is an image, not text"),
-                "This file is an image. Look at it with ReadImage.",
-            ));
+        let resolved = ctx.ws.resolve_new(raw_path)?;
+        if picture::is_picture(&resolved) {
+            return read_image(ctx, raw_path).await;
         }
 
-        if let Ok(abs) = ctx.ws.resolve_new(raw_path) {
-            if let Some(kind) = crate::office::Kind::of(&abs) {
-                return read_office(ctx, abs, kind).await;
-            }
-            if is_pdf(&abs) {
-                return read_pdf(ctx, abs, &input).await;
-            }
+        if let Some(kind) = crate::office::Kind::of(&resolved) {
+            return read_office(ctx, resolved, kind).await;
+        }
+        if is_pdf(&resolved) {
+            return read_pdf(ctx, resolved, &input).await;
         }
 
         // Reading moves to a blocking executor: a large file on a network
@@ -232,6 +224,51 @@ fn remember(ctx: &ToolCtx, abs: &Path) {
     } else {
         ctx.ws.mark_authored(abs);
     }
+}
+
+/// Looks at an image file and attaches its pixels for the model.
+///
+/// Not marked as text-read for `Edit` (binary images are not edited as text),
+/// but external images approved via permission are remembered for UI preview.
+async fn read_image(ctx: &ToolCtx, raw: &str) -> Result<ToolOutput, ToolError> {
+    // Before decoding: there is nothing this could give a model that cannot
+    // see, and a result saying "here is the image" with no image after it would
+    // have it describe what it never saw.
+    if !ctx.vision {
+        return Err(ToolError::failed_with(
+            "model does not support images",
+            "The model in use does not accept images, so the file cannot be \
+             shown to you. Say so, rather than guessing at what is in it.",
+        ));
+    }
+
+    let abs = ctx.ws.resolve_existing(raw)?;
+    if abs.is_dir() {
+        return Err(ToolError::failed(format!(
+            "{raw} is a directory, not a file"
+        )));
+    }
+    ctx.ws.allow_external_image(&abs);
+    let name = ctx.ws.display(&abs);
+
+    // Decoding a large image takes a while, and the rest of the batch should
+    // not wait behind it.
+    let loaded = tokio::task::spawn_blocking(move || picture::load(&abs))
+        .await
+        .map_err(|_| ToolError::failed("failed to read image"))?;
+    let picture = loaded.map_err(|err| match err {
+        PictureError::NotAPicture => ToolError::failed(format!("{name}: {err}")),
+        other => ToolError::failed(format!("{name}: {other}")),
+    })?;
+    ctx.check_cancelled()?;
+
+    let mut text = format!("{name}: {}×{}", picture.width, picture.height);
+    if let Some((width, height)) = picture.scaled_from {
+        text.push_str(&format!(", scaled down from {width}×{height}"));
+    }
+    let mut out = ToolOutput::new(text).picture(name.clone(), picture);
+    out.meta.pictures.push(name);
+    Ok(out)
 }
 
 fn is_pdf(path: &Path) -> bool {
@@ -438,19 +475,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn leaving_chat_workspace_is_a_rejection_and_code_external_asks_permission() {
+    async fn external_file_asks_permission() {
         let dir = TempDir::new();
         dir.write("a.rs", "x");
         let outside = TempDir::new();
         let ext = outside.write("ext.rs", "outside\n");
-
-        let chat_ws = Workspace::open(dir.path()).unwrap().for_chat();
-        let (chat_ctx, _) = crate::tool::tests_support::ctx_on(chat_ws);
-        let err = ReadFile
-            .run(&chat_ctx, json!({ "path": "../outside.rs" }))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ToolError::Rejected(_)), "got {err:?}");
 
         let (code_ctx, code_ws) = ctx_for(&dir);
         let ext_str = ext.to_string_lossy().to_string();
@@ -481,20 +510,61 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_image_is_sent_to_the_tool_that_can_show_it() {
+    async fn an_image_comes_back_under_its_name_with_its_size_and_meta() {
+        let dir = TempDir::new();
+        std::fs::write(
+            dir.path().join("shot.png"),
+            crate::picture::tests::png(64, 48),
+        )
+        .unwrap();
+        let (ctx, _ws) = ctx_for(&dir);
+
+        let out = ReadFile
+            .run(&ctx, json!({ "path": "shot.png" }))
+            .await
+            .unwrap();
+        assert_eq!(out.text, "shot.png: 64×48");
+        assert_eq!(out.pictures.len(), 1);
+        assert_eq!(out.pictures[0].0, "shot.png");
+        assert_eq!(out.pictures[0].1.media_type, "image/png");
+        assert_eq!(out.meta.pictures, vec!["shot.png".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_scaled_image_says_what_it_was() {
+        let dir = TempDir::new();
+        std::fs::write(
+            dir.path().join("wide.png"),
+            crate::picture::tests::png(3_136, 100),
+        )
+        .unwrap();
+        let (ctx, _ws) = ctx_for(&dir);
+
+        let out = ReadFile
+            .run(&ctx, json!({ "path": "wide.png" }))
+            .await
+            .unwrap();
+        // Coordinates the model reads off the image are of the scaled one,
+        // and it has to know that to say anything about the original.
+        assert_eq!(out.text, "wide.png: 1568×50, scaled down from 3136×100");
+    }
+
+    #[tokio::test]
+    async fn a_model_that_cannot_see_is_told_so_instead_of_shown_nothing() {
         let dir = TempDir::new();
         std::fs::write(
             dir.path().join("shot.png"),
             crate::picture::tests::png(8, 8),
         )
         .unwrap();
-        let (ctx, _ws) = ctx_for(&dir);
+        let (mut ctx, _ws) = ctx_for(&dir);
+        ctx.vision = false;
 
         let err = ReadFile
             .run(&ctx, json!({ "path": "shot.png" }))
             .await
             .unwrap_err();
-        assert!(err.for_model().contains("ReadImage"), "{}", err.for_model());
+        assert!(err.for_model().contains("does not accept images"));
     }
 
     #[tokio::test]

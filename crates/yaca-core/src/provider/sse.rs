@@ -4,12 +4,18 @@
 //! `data:` lines up to an empty line — and a dependency would bring its own
 //! error model on top of ours.
 
+const MAX_SSE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+
 /// Incremental decoder. Feed it chunks of bytes and take the finished payloads.
 /// A chunk boundary in the middle of a line or of a UTF-8 sequence is survived.
 #[derive(Debug, Default)]
 pub struct SseDecoder {
     /// Raw bytes not yet assembled into a completed event.
     buf: Vec<u8>,
+    /// Start of unconsumed bytes inside `buf`.
+    cursor: usize,
+    /// Offset where separator scanning should resume on the next push.
+    scan_from: usize,
 }
 
 impl SseDecoder {
@@ -20,26 +26,48 @@ impl SseDecoder {
     /// Returns the content of the `data` field for each completed event.
     /// Comments (`:`) and service fields are discarded.
     pub fn push(&mut self, bytes: &[u8]) -> Vec<String> {
+        let pending = self.buf.len().saturating_sub(self.cursor);
+        if pending.saturating_add(bytes.len()) > MAX_SSE_BUFFER_BYTES {
+            self.buf.clear();
+            self.cursor = 0;
+            self.scan_from = 0;
+            if bytes.len() > MAX_SSE_BUFFER_BYTES {
+                return Vec::new();
+            }
+        }
         self.buf.extend_from_slice(bytes);
 
         let mut out = Vec::new();
-        // An event ends with an empty line. Look for it without touching the tail.
-        while let Some(end) = find_separator(&self.buf) {
-            let (raw, rest) = self.buf.split_at(end.0);
-            let block = String::from_utf8_lossy(raw).into_owned();
-            self.buf = rest[end.1..].to_vec();
-
+        while let Some((end_offset, sep_len)) =
+            find_separator(&self.buf[self.cursor..], self.scan_from.saturating_sub(self.cursor))
+        {
+            let event_end = self.cursor + end_offset;
+            let block = String::from_utf8_lossy(&self.buf[self.cursor..event_end]).into_owned();
+            self.cursor = event_end + sep_len;
+            self.scan_from = self.cursor;
             if let Some(data) = extract_data(&block) {
                 out.push(data);
             }
+        }
+        self.scan_from = self.buf.len().saturating_sub(3).max(self.cursor);
+        if self.cursor == self.buf.len() {
+            self.buf.clear();
+            self.cursor = 0;
+            self.scan_from = 0;
+        } else if self.cursor >= 64 * 1024 && self.cursor * 2 >= self.buf.len() {
+            let consumed = self.cursor;
+            self.buf.drain(..consumed);
+            self.cursor = 0;
+            self.scan_from = self.scan_from.saturating_sub(consumed);
         }
         out
     }
 }
 
-/// Position and length of the event separator: `\n\n` or `\r\n\r\n`.
-fn find_separator(buf: &[u8]) -> Option<(usize, usize)> {
-    let mut i = 0;
+/// Position and length of the event separator: `\n\n` or `\r\n\r\n`,
+/// scanning from `start` so repeated pushes stay O(N) total.
+fn find_separator(buf: &[u8], start: usize) -> Option<(usize, usize)> {
+    let mut i = start;
     while i + 1 < buf.len() {
         if buf[i] == b'\n' && buf[i + 1] == b'\n' {
             return Some((i, 2));

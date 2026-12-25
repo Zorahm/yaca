@@ -9,7 +9,25 @@
 ; Saved as UTF-8 with a BOM: without it NSIS reads the non-ASCII text below in
 ; the system's ANSI code page.
 
+!macro NSIS_HOOK_POSTINSTALL
+  ; Best-effort registration of the WFP loopback broker service when present
+  ; and the installer runs elevated. Fails silently on per-user non-admin
+  ; installs so offline AppContainer sandboxing still installs cleanly.
+  ${If} ${FileExists} "$INSTDIR\yaca-net-broker.exe"
+    Push $0
+    nsExec::Exec `"$INSTDIR\yaca-net-broker.exe" install`
+    Pop $0
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_PREUNINSTALL
+  ${If} $UpdateMode <> 1
+    ${If} ${FileExists} "$INSTDIR\yaca-net-broker.exe"
+      Push $0
+      nsExec::Exec `"$INSTDIR\yaca-net-broker.exe" uninstall`
+      Pop $0
+    ${EndIf}
+  ${EndIf}
   ; Asked before anything is removed. "No" turns the checkbox off, so the
   ; uninstall goes on and keeps the data, Tauri's part of it included.
   ${If} $DeleteAppDataCheckboxState = 1
@@ -59,7 +77,9 @@
     ; Keys are stored as "<provider>.Yaca" (and "<provider>.edoC" by the build
     ; before the rename). Matched case-sensitively and to the end of the name,
     ; so that another program's entry that merely contains "yaca" survives.
-    nsExec::Exec `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "cmdkey /list | ForEach-Object { if ($$_ -cmatch 'target=(\S+\.(Yaca|edoC))\s*$$') { cmdkey /delete:$$($$Matches[1]) | Out-Null } }"`
+    Push $0
+    nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& '$SYSDIR\cmdkey.exe' /list | ForEach-Object { if ($$_ -cmatch 'target=(\S+\.(Yaca|edoC))\s*$$') { & '$SYSDIR\cmdkey.exe' /delete:\"$$($$Matches[1])\" | Out-Null } }"`
+    Pop $0
     Pop $0
   ${EndIf}
 !macroend

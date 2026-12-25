@@ -70,6 +70,11 @@ pub enum ContentBlock {
         id: String,
         name: String,
         input: serde_json::Value,
+        /// Opaque reasoning signature attached to a tool call by Gemini / Vertex
+        /// OpenAI-compatible endpoints (`extra_content.google.thought_signature`).
+        /// Must be replayed verbatim on the next turn or the API returns HTTP 400.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thought_signature: Option<String>,
     },
     ToolResult {
         tool_use_id: String,
@@ -330,6 +335,7 @@ mod tests {
             id: id.into(),
             name: "Bash".into(),
             input: serde_json::json!({}),
+            thought_signature: None,
         }
     }
 
@@ -410,6 +416,32 @@ mod tests {
         let before = history.clone();
         answer_dangling_calls(&mut history);
         assert_eq!(history, before);
+    }
+
+    #[test]
+    fn tool_use_thought_signature_roundtrips_and_omits_when_absent() {
+        let legacy = r#"{"kind":"tool_use","id":"c1","name":"Read","input":{"path":"a.rs"}}"#;
+        let parsed: ContentBlock = serde_json::from_str(legacy).unwrap();
+        assert!(matches!(
+            &parsed,
+            ContentBlock::ToolUse {
+                thought_signature: None,
+                ..
+            }
+        ));
+        let reencoded = serde_json::to_string(&parsed).unwrap();
+        assert!(!reencoded.contains("thought_signature"));
+
+        let signed = ContentBlock::ToolUse {
+            id: "c2".into(),
+            name: "Read".into(),
+            input: serde_json::json!({"path": "a.rs"}),
+            thought_signature: Some("sig-xyz".into()),
+        };
+        let json = serde_json::to_string(&signed).unwrap();
+        assert!(json.contains("sig-xyz"));
+        let decoded: ContentBlock = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, signed);
     }
 
     #[test]

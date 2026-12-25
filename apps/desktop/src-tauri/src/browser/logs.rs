@@ -53,14 +53,14 @@ pub struct Logs(Mutex<Book>);
 impl Logs {
     /// A new document begins: what was logged belongs to the old one.
     pub fn new_page(&self) {
-        let mut book = self.0.lock().unwrap();
+        let mut book = self.0.lock().unwrap_or_else(|e| e.into_inner());
         book.console.clear();
         book.errors = 0;
         book.network.clear();
     }
 
     pub fn console(&self, level: &str, text: String) {
-        let mut book = self.0.lock().unwrap();
+        let mut book = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(level, "error" | "exception" | "assert") {
             book.errors = book.errors.saturating_add(1);
         }
@@ -74,42 +74,61 @@ impl Logs {
     }
 
     pub fn request(&self, entry: NetworkEntry) {
-        push(&mut self.0.lock().unwrap().network, entry);
+        push(
+            &mut self.0.lock().unwrap_or_else(|e| e.into_inner()).network,
+            entry,
+        );
     }
 
     pub fn response(&self, id: &str, status: u16) {
-        let mut book = self.0.lock().unwrap();
+        let mut book = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = book.network.iter_mut().rev().find(|e| e.id == id) {
             entry.status = Some(status);
         }
     }
 
     pub fn failure(&self, id: &str, why: String) {
-        let mut book = self.0.lock().unwrap();
+        let mut book = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = book.network.iter_mut().rev().find(|e| e.id == id) {
             entry.failed = Some(why);
         }
     }
 
     pub fn note(&self, text: String) {
-        self.0.lock().unwrap().notes.push(text);
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .notes
+            .push(text);
     }
 
     /// The notes since the last call, which are then forgotten.
     pub fn take_notes(&self) -> Vec<String> {
-        std::mem::take(&mut self.0.lock().unwrap().notes)
+        std::mem::take(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()).notes)
     }
 
     pub fn console_entries(&self) -> Vec<ConsoleEntry> {
-        self.0.lock().unwrap().console.iter().cloned().collect()
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .console
+            .iter()
+            .cloned()
+            .collect()
     }
 
     pub fn error_count(&self) -> u32 {
-        self.0.lock().unwrap().errors
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).errors
     }
 
     pub fn network_entries(&self) -> Vec<NetworkEntry> {
-        self.0.lock().unwrap().network.iter().cloned().collect()
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .network
+            .iter()
+            .cloned()
+            .collect()
     }
 }
 

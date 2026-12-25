@@ -4,8 +4,9 @@
  * It repeats what the caption already says, so it is hidden from assistive
  * technology: it is a second channel, never the only one (§14).
  *
- * A row that is running shows a spinner in the same box instead of its glyph:
- * "something is happening right now" is the one state worth a moving mark.
+ * A row that is running keeps its own glyph, thinned: what kind of thing is
+ * happening is still worth seeing while it happens. The caption of a running
+ * row carries the shimmer instead (`.text-shimmer`).
  * Everything else is grey and differs by shape; a failure is an XCircle in the
  * error colour, and is also its own shape, because a state resting on colour
  * alone is a state half the readers cannot see.
@@ -14,6 +15,7 @@
 import {
   FileText,
   Globe,
+  Image as ImageIcon,
   MagnifyingGlass,
   Monitor,
   PencilSimple,
@@ -24,12 +26,21 @@ import {
 } from "@phosphor-icons/react";
 
 import type { ActionRow } from "../core/feed";
+import { isImageRead } from "./captions";
 
-function iconFor(tool: string) {
+export function isCuaDriverTool(tool: string): boolean {
+  const lower = tool.toLowerCase();
+  return lower.startsWith("mcp__cua-driver__") || lower.startsWith("mcp__cua_driver__");
+}
+
+function iconFor(tool: string, imageRead: boolean) {
+  if (imageRead) return ImageIcon;
   if (tool.startsWith("Bash")) return Terminal;
+  if (isCuaDriverTool(tool)) {
+    return Monitor;
+  }
   switch (tool) {
     case "Read":
-    case "ReadImage":
       return FileText;
     case "Grep":
     case "Glob":
@@ -47,11 +58,16 @@ function iconFor(tool: string) {
       return Trash;
     case "WebFetch":
     case "WebSearch":
+    case "verify_http":
       return Globe;
     case "ComputerObserve":
     case "ComputerAct":
     case "ComputerWindow":
+    case "verify_browser":
       return Monitor;
+    case "verify_process":
+    case "verify_exec":
+      return Terminal;
     default:
       return Wrench;
   }
@@ -59,13 +75,17 @@ function iconFor(tool: string) {
 
 /** The sign of one action row, in the row's own left column. */
 export function RowSign({ row }: { row: ActionRow }) {
-  if (row.state === "running") return <Spinner />;
+  const imageRead = isImageRead(row);
+  const running = row.state === "running";
+  // A finished image read already carries its image icon inline right before
+  // the clickable filename (`Analyzed [img] shot.png`), so avoid a duplicate sign.
+  if (imageRead && row.state === "done") return null;
 
   const failed = row.state === "failed";
   const refused = row.state === "rejected" || row.state === "denied" || row.state === "stopped";
-  const classes = ["sign", failed ? "sign-failed" : ""];
+  const classes = ["sign", failed ? "sign-failed" : "", running ? "sign-live" : ""];
   if (refused) classes.push("sign-refused");
-  const Icon = failed ? XCircle : iconFor(row.tool);
+  const Icon = failed ? XCircle : iconFor(row.tool, imageRead);
   return (
     <span className={classes.filter(Boolean).join(" ")} aria-hidden="true">
       <Icon size={14} />

@@ -105,6 +105,22 @@ impl DeepSeekModel {
             .map(|levels| !levels.is_empty());
         model.supports_effort = supports_effort.unwrap_or(false);
         model.supports_thinking = protocol == Protocol::Anthropic && model.reasoning.is_some();
+        let sources = crate::usage::ModelFieldSources {
+            context: self
+                .context_window
+                .map(|_| crate::usage::FieldSource::ProviderApi),
+            max_output: self
+                .max_output_tokens
+                .map(|_| crate::usage::FieldSource::ProviderApi),
+            reasoning: self
+                .effort
+                .as_ref()
+                .map(|_| crate::usage::FieldSource::ProviderApi),
+            ..Default::default()
+        };
+        if !sources.is_empty() {
+            model.field_sources = Some(sources);
+        }
         model.fetched = Some(ModelFacts {
             context_max: self.context_window,
             max_output: self.max_output_tokens,

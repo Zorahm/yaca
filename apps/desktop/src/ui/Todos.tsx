@@ -32,11 +32,18 @@ export function setTodoStatus(items: TodoItem[], index: number, next: TodoStatus
   });
 }
 
-function StatusIcon({ status }: { status: TodoStatus }) {
+function StatusIcon({ status, live = false }: { status: TodoStatus; live?: boolean }) {
   if (status === "completed") return <CheckCircle size={16} />;
   if (status === "inProgress") {
     return (
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <svg
+        className={`todo-dots${live ? " todo-dots-live" : ""}`}
+        width="16"
+        height="16"
+        viewBox="0 0 16 16"
+        fill="currentColor"
+        aria-hidden="true"
+      >
         <circle cx="5.25" cy="5.25" r="1.65" />
         <circle cx="10.75" cy="5.25" r="1.65" />
         <circle cx="5.25" cy="10.75" r="1.65" />
@@ -50,9 +57,12 @@ function StatusIcon({ status }: { status: TodoStatus }) {
 export function Todos({
   items,
   onUpdate,
+  live = false,
 }: {
   items: TodoItem[];
   onUpdate?: (items: TodoItem[]) => void;
+  /** The turn is still running; only then may the active task animate. */
+  live?: boolean;
 }) {
   const [draft, setDraft] = useState("");
   const editable = Boolean(onUpdate);
@@ -98,16 +108,16 @@ export function Todos({
                 {editable ? (
                   <button
                     type="button"
-                    className={`todo-mark${item.status === "inProgress" ? " pulse" : ""}`}
+                    className="todo-mark"
                     aria-label={`${item.content}: ${statusLabel}`}
                     title={t("todo.cycle_hint")}
                     onClick={() => cycleStatus(index)}
                   >
-                    <StatusIcon status={item.status} />
+                    <StatusIcon status={item.status} live={live} />
                   </button>
                 ) : (
                   <span className="todo-mark" aria-hidden="true">
-                    <StatusIcon status={item.status} />
+                    <StatusIcon status={item.status} live={live} />
                   </span>
                 )}
 

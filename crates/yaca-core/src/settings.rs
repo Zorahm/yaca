@@ -29,7 +29,6 @@ use crate::error::CoreError;
 use crate::intent::Mode;
 use crate::mcp::McpServerSettings;
 use crate::permission::{Refusal, ScopeKey};
-use crate::profile::Profile;
 
 /// Where the file sits under the project root.
 pub const FILE: &str = "settings.json";
@@ -42,9 +41,6 @@ pub struct Settings {
     /// with any model, weak local ones included, so the safe behaviour is the
     /// one you get without asking for it.
     pub mode: Option<Mode>,
-    /// What a session in this project is for (§7.1, §10): code, or documents.
-    /// Absent means code.
-    pub profile: Option<Profile>,
     /// The provider a session starts with (§10).
     pub provider: Option<String>,
     /// The model a session starts with (§10).
@@ -68,6 +64,7 @@ pub struct Settings {
     pub hooks: Option<HooksSettings>,
     /// How many requests to the model one turn may make before it is stopped
     /// (see `session/guard.rs`). Absent means [`Settings::DEFAULT_MAX_STEPS`].
+    #[serde(alias = "maxToolIterations")]
     #[ts(optional)]
     pub max_steps: Option<u32>,
     /// MCP servers of this project, by name (see `mcp::config`). On top of the
@@ -81,6 +78,77 @@ pub struct Settings {
     /// Optional hard spending and token caps enforced per turn and per session.
     #[ts(optional)]
     pub budget: Option<BudgetSettings>,
+    /// Configuration for local keyless web search (`WebSearch`).
+    #[ts(optional)]
+    pub web_search: Option<WebSearchSettings>,
+}
+
+/// Configuration for local keyless web search (`WebSearch`) in `.yaca/settings.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WebSearchSettings {
+    /// Whether `WebSearch` is offered to the model. Defaults to `true`.
+    pub enabled: bool,
+    /// Total time budget in seconds for a single `WebSearch` call (default: 20).
+    #[ts(type = "number")]
+    pub timeout_secs: u64,
+    /// Optional list of engines overriding the default tiered sweep
+    /// (`duckduckgo`, `startpage`, `wikipedia`, `brave`, `yandex`, `tavily`).
+    /// Empty uses Tier 1 (`duckduckgo`, `startpage`) with Tier 2 fallback.
+    pub engines: Vec<String>,
+    /// Maximum results kept from a single hostname (`0` disables per-host cap, default: `2`).
+    pub max_per_host: usize,
+    /// Maximum characters returned to the model from one `WebSearch` call (default: `12000`).
+    pub max_output_chars: usize,
+}
+
+impl Default for WebSearchSettings {
+    fn default() -> Self {
+        WebSearchSettings {
+            enabled: true,
+            timeout_secs: Self::DEFAULT_TIMEOUT_SECS,
+            engines: Vec::new(),
+            max_per_host: Self::DEFAULT_MAX_PER_HOST,
+            max_output_chars: Self::DEFAULT_MAX_OUTPUT_CHARS,
+        }
+    }
+}
+
+impl WebSearchSettings {
+    pub const DEFAULT_TIMEOUT_SECS: u64 = 20;
+    pub const MIN_TIMEOUT_SECS: u64 = 3;
+    pub const MAX_TIMEOUT_SECS: u64 = 120;
+    pub const DEFAULT_MAX_PER_HOST: usize = 2;
+    pub const DEFAULT_MAX_OUTPUT_CHARS: usize = 12_000;
+    pub const MIN_OUTPUT_CHARS: usize = 500;
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !(Self::MIN_TIMEOUT_SECS..=Self::MAX_TIMEOUT_SECS).contains(&self.timeout_secs) {
+            return Err(format!(
+                "webSearch.timeoutSecs must be between {} and {} s, got {}",
+                Self::MIN_TIMEOUT_SECS,
+                Self::MAX_TIMEOUT_SECS,
+                self.timeout_secs
+            ));
+        }
+        if self.max_output_chars < Self::MIN_OUTPUT_CHARS {
+            return Err(format!(
+                "webSearch.maxOutputChars must be at least {}, got {}",
+                Self::MIN_OUTPUT_CHARS,
+                self.max_output_chars
+            ));
+        }
+        for name in &self.engines {
+            if crate::tool::web_search::engines::canonical_engine_name(name).is_none() {
+                return Err(format!(
+                    "webSearch.engines: unknown engine \"{name}\"; allowed: {}",
+                    crate::tool::web_search::engines::KNOWN_ENGINES.join(", ")
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Hard spending and token limits in `.yaca/settings.json`.
@@ -467,6 +535,11 @@ impl Settings {
         }
         if let Some(budget) = &settings.budget {
             budget
+                .validate()
+                .map_err(|why| CoreError::Config(format!("{}: {why}", path.display())))?;
+        }
+        if let Some(web_search) = &settings.web_search {
+            web_search
                 .validate()
                 .map_err(|why| CoreError::Config(format!("{}: {why}", path.display())))?;
         }

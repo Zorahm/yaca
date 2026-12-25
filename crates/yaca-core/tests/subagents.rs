@@ -152,17 +152,11 @@ async fn the_report_comes_back_and_the_steps_stay_behind() {
         }]
     );
     let tools: Vec<_> = child.tools.iter().map(|t| t.name.as_str()).collect();
-    for given in ["Read", "Edit", "Bash", "ToolSearch"] {
+    for given in ["Read", "Edit", "Bash", "WebFetch"] {
         assert!(tools.contains(&given), "{given} is missing: {tools:?}");
     }
-    let search = child.tools.iter().find(|t| t.name == "ToolSearch").unwrap();
-    assert!(search.description.contains("- WebFetch:"));
     for own in ["Task", "TodoWrite", "ExitPlanMode"] {
         assert!(!tools.contains(&own), "{own} is the agent's: {tools:?}");
-        assert!(
-            !search.description.contains(&format!("- {own}:")),
-            "{own} leaked into subagent ToolSearch catalog"
-        );
     }
 
     // The parent gets the report plus the subagent id for follow-ups, and none of what led to it.
@@ -651,24 +645,11 @@ async fn plan_mode_binds_the_subagent_too() {
     // up is an unknown tool rather than a question to the human.
     let sent = requests(&provider);
     let tools: Vec<_> = sent[1].tools.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(tools, vec!["Bash", "Glob", "Grep", "Read", "ToolSearch"]);
-    let search = sent[1]
-        .tools
-        .iter()
-        .find(|t| t.name == "ToolSearch")
-        .unwrap();
-    for allowed in ["ReadImage", "Skill", "WebFetch", "WebSearch"] {
-        assert!(
-            search.description.contains(&format!("- {allowed}:")),
-            "{allowed} missing: {}",
-            search.description
-        );
+    for allowed in ["Bash", "Glob", "Grep", "Read", "Skill", "WebFetch", "WebSearch"] {
+        assert!(tools.contains(&allowed), "{allowed} missing: {tools:?}");
     }
     for writing in ["Write", "Edit", "Delete", "DeleteDir", "Move"] {
-        assert!(
-            !search.description.contains(&format!("- {writing}:")),
-            "{writing} leaked into Plan subagent"
-        );
+        assert!(!tools.contains(&writing), "{writing} leaked into Plan subagent");
     }
     assert!(sent[1].system.contains("Mode: plan"));
     assert!(!seen.iter().any(is_asking));

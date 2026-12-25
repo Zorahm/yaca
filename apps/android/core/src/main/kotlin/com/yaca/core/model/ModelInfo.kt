@@ -32,6 +32,7 @@ data class ModelFacts(
     val cacheWrite: Double? = null,
     val inputPrice: Double? = null,
     val outputPrice: Double? = null,
+    val decision: Boolean? = null,
 )
 
 /** A model available in the switcher. */
@@ -64,6 +65,7 @@ data class ModelInfo(
     val expirationDate: String? = null,
     val cacheRead: Double? = null,
     val cacheWrite: Double? = null,
+    val decision: Boolean? = null,
 )
 
 @Serializable

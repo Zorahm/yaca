@@ -16,6 +16,24 @@ use crate::error::Error;
 ///
 /// Shared with the devices list, which has the same first-run and corruption
 /// cases and the same answer to them.
+/// Reads a JSON file strictly, distinguishing missing files from unreadable or
+/// corrupt ones. Used by mutating device-list operations so transient read
+/// failures never silently wipe paired clients.
+pub(crate) fn read_json_strict<T: serde::de::DeserializeOwned + Default>(
+    path: &Path,
+) -> Result<T, Error> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+            Error::from(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} could not be parsed: {e}", path.display()),
+            ))
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(Error::Io(e)),
+    }
+}
+
 pub(crate) fn load_json_or_default<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
@@ -105,4 +123,102 @@ impl Drop for TestDir {
 pub(crate) fn epoch_ms(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Exclusive advisory lock on a lockfile, released on drop.
+///
+/// Implemented directly over `flock` / `LockFileEx` because `File::lock` was
+/// stabilized in Rust 1.89 while this workspace targets MSRV 1.85.
+pub(crate) struct FileLock {
+    file: std::fs::File,
+}
+
+impl FileLock {
+    pub(crate) fn acquire(path: &Path) -> Result<Self, Error> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(path)?;
+
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            loop {
+                // SAFETY: `file.as_raw_fd()` is a valid open file descriptor owned by `file`.
+                let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+                if rc == 0 {
+                    break;
+                }
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(err.into());
+            }
+        }
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Foundation::HANDLE;
+            use windows_sys::Win32::Storage::FileSystem::{LockFileEx, LOCKFILE_EXCLUSIVE_LOCK};
+            use windows_sys::Win32::System::IO::OVERLAPPED;
+
+            let handle: HANDLE = file.as_raw_handle();
+            // SAFETY: all-zero `OVERLAPPED` is valid for a synchronous offset-0 lock.
+            let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+            // SAFETY: `handle` is valid for `file` and `overlapped` points to valid memory.
+            let ok = unsafe {
+                LockFileEx(
+                    handle,
+                    LOCKFILE_EXCLUSIVE_LOCK,
+                    0,
+                    1,
+                    0,
+                    &mut overlapped,
+                )
+            };
+            if ok == 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+        }
+
+        Ok(Self { file })
+    }
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            // SAFETY: `self.file` still owns a valid open fd until after this call.
+            unsafe {
+                libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+            }
+        }
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Foundation::HANDLE;
+            use windows_sys::Win32::Storage::FileSystem::UnlockFileEx;
+            use windows_sys::Win32::System::IO::OVERLAPPED;
+
+            let handle: HANDLE = self.file.as_raw_handle();
+            // SAFETY: all-zero `OVERLAPPED` matches the offset-0 lock acquired above.
+            let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+            // SAFETY: `handle` is valid for `self.file` and `overlapped` points to valid memory.
+            unsafe {
+                UnlockFileEx(handle, 0, 1, 0, &mut overlapped);
+            }
+        }
+    }
 }

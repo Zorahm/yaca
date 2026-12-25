@@ -16,13 +16,31 @@ import {
   KEY_PLACEHOLDER,
   isPreset,
 } from "../../core/provider";
-import type { ModelInfo, Protocol, ProviderSpec } from "../../core/client";
+import type {
+  ModelInfo,
+  OpenRouterEndpoint,
+  OpenRouterModelRouting,
+  OpenRouterRouting,
+  OpenRouterSort,
+  Protocol,
+  ProviderSpec,
+} from "../../core/client";
+import type { CatalogSource } from "../../core/bindings/CatalogSource";
+import type { FieldSource } from "../../core/bindings/FieldSource";
 import type { ModelFacts } from "../../core/bindings/ModelFacts";
 import type { Pricing } from "../../core/bindings/Pricing";
 import type { ReasoningCapabilities } from "../../core/bindings/ReasoningCapabilities";
 import type { Effort } from "../../core/client";
 
-export type { Pricing };
+export type {
+  CatalogSource,
+  FieldSource,
+  OpenRouterEndpoint,
+  OpenRouterModelRouting,
+  OpenRouterRouting,
+  OpenRouterSort,
+  Pricing,
+};
 
 export { KEY_PLACEHOLDER, isPreset };
 
@@ -154,6 +172,10 @@ export function getModelCapabilities(model: ModelInfo): string[] {
   );
   if (hasStructured) caps.push("structured");
 
+  const hasDecision =
+    Boolean(model.decision) || params.some((p) => p === "systemone" || p === "decision");
+  if (hasDecision) caps.push("decision");
+
   return caps;
 }
 
@@ -162,6 +184,116 @@ export function extractVendor(modelId: string): string {
   return at !== -1 ? modelId.slice(0, at) : "";
 }
 
+const PROXY_ID_PREFIXES = ["cursor-", "windsurf-", "cline-", "free-"];
+
+/**
+ * Infers a vendor/lab group name for both `vendor/model` IDs (like OpenRouter)
+ * and bare proxy IDs (like Tokenator's `claude-opus-5.5`, `gpt-6.3-astra`,
+ * `gemini-4-carbon`, `grok-4.7`, `kimi-k3.1-pro`, `glm-5.4`, `muse-ember-1.1`).
+ */
+export function inferVendor(modelId: string): string {
+  const explicit = extractVendor(modelId);
+  if (explicit) return explicit.toLowerCase();
+
+  let short = modelId.trim().toLowerCase();
+  for (const prefix of PROXY_ID_PREFIXES) {
+    if (short.startsWith(prefix)) {
+      short = short.slice(prefix.length);
+    }
+  }
+
+  if (short.startsWith("claude")) return "anthropic";
+  if (
+    short.startsWith("gpt") ||
+    short.startsWith("chatgpt") ||
+    /^o[134](?:-|$)/.test(short)
+  ) {
+    return "openai";
+  }
+  if (
+    short.startsWith("gemini") ||
+    short.startsWith("gemma") ||
+    short.startsWith("nano-banana") ||
+    short.startsWith("lyria") ||
+    short.startsWith("imagen")
+  ) {
+    return "google";
+  }
+  if (short.startsWith("grok")) return "x-ai";
+  if (short.startsWith("deepseek")) return "deepseek";
+  if (short.startsWith("qwen") || short.startsWith("qwq")) return "qwen";
+  if (
+    short.startsWith("mistral") ||
+    short.startsWith("ministral") ||
+    short.startsWith("codestral") ||
+    short.startsWith("devstral") ||
+    short.startsWith("pixtral") ||
+    short.startsWith("voxtral")
+  ) {
+    return "mistralai";
+  }
+  if (short.startsWith("kimi") || short.startsWith("moonshot")) return "moonshotai";
+  if (short.startsWith("glm")) return "z-ai";
+  if (short.startsWith("minimax")) return "minimax";
+  if (short.startsWith("llama") || short.startsWith("muse")) return "meta";
+  if (short.startsWith("ergo") || short.startsWith("nova") || short.startsWith("titan")) {
+    return "amazon";
+  }
+  if (short.startsWith("command")) return "cohere";
+  if (short.startsWith("solar")) return "upstage";
+  if (short.startsWith("step")) return "stepfun";
+  if (short.startsWith("ling") || short.startsWith("ring")) return "inclusionai";
+  if (short.startsWith("mimo")) return "xiaomi";
+  return "";
+}
+
+/** Natural case-insensitive sort by display name (falling back to model ID). */
+export function compareModelsByName(
+  a: Pick<ModelInfo, "id" | "displayName">,
+  b: Pick<ModelInfo, "id" | "displayName">,
+): number {
+  const nameA = (a.displayName || a.id).trim();
+  const nameB = (b.displayName || b.id).trim();
+  return (
+    nameA.localeCompare(nameB, undefined, { numeric: true, sensitivity: "base" }) ||
+    a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: "base" })
+  );
+}
+
+/**
+ * The title inside a vendor group: the group header already names the author,
+ * so a repeated `author/` prefix is dropped. Case-insensitive, because hubs keep
+ * the author's own capitalisation (`chaoliangUNSW/...`) while ids may not.
+ */
+export function trimVendorPrefix(displayName: string, modelId: string): string {
+  const vendor = extractVendor(modelId);
+  if (vendor === "") return displayName;
+  const prefix = `${vendor}/`.toLowerCase();
+  return displayName.toLowerCase().startsWith(prefix) ? displayName.slice(prefix.length) : displayName;
+}
+
+/** Does any path segment of the address name a version (`v1`, `v1beta`, `v4`)? The host is skipped. */
+function namesAVersion(baseUrl: string): boolean {
+  const afterScheme = baseUrl.includes("://") ? baseUrl.slice(baseUrl.indexOf("://") + 3) : baseUrl;
+  return afterScheme.split("/").slice(1).some((segment) => /^v\d[A-Za-z0-9]*$/.test(segment));
+}
+
+/**
+ * Where the protocol's chat call goes for this address: the same rule as
+ * `ProviderSpec::api` in the core (`/v1` is added unless a version is named).
+ * `null` while there is no address to show.
+ */
+export function endpointPreview(protocol: Protocol, baseUrl: string): string | null {
+  const base = baseUrl.trim().replace(/\/+$/, "");
+  if (base === "") return null;
+  const path =
+    protocol === "anthropic"
+      ? "/messages"
+      : protocol === "decision"
+        ? "/systemone"
+        : "/chat/completions";
+  return `${base}${namesAVersion(base) ? "" : "/v1"}${path}`;
+}
 export function extractDateAlias(modelId: string): { base: string; date?: string } {
   const match = modelId.match(/^(.*?)[-_](\d{8}|\d{4}-\d{2}-\d{2})$/);
   if (match) {
@@ -171,7 +303,7 @@ export function extractDateAlias(modelId: string): { base: string; date?: string
 }
 
 /** The fields of a row a hand may edit, and a reset puts back. */
-export const EDITABLE_FIELDS = ["contextMax", "maxOutput", "pricing", "supportsEffort", "reasoning", "cacheRead", "cacheWrite", "inputPrice", "outputPrice"] as const;
+export const EDITABLE_FIELDS = ["contextMax", "maxOutput", "pricing", "supportsEffort", "reasoning", "cacheRead", "cacheWrite", "inputPrice", "outputPrice", "decision"] as const;
 export type EditableField = (typeof EDITABLE_FIELDS)[number];
 
 /** Does this field carry a hand edit right now? */
@@ -185,6 +317,115 @@ export function hasEdits(model: ModelInfo): boolean {
   const overrides = model.overrides;
   if (overrides === undefined) return false;
   return EDITABLE_FIELDS.some((field) => overrides[field] !== undefined);
+}
+
+export type MetadataField =
+  | "context"
+  | "maxOutput"
+  | "inputPrice"
+  | "outputPrice"
+  | "cacheRead"
+  | "cacheWrite"
+  | "reasoning";
+
+/**
+ * Effective provenance of a metadata field with strict priority:
+ * `manual` > `provider_api` > `catalog_exact` > `catalog_inferred` > `default`.
+ */
+export function getEffectiveFieldSource(model: ModelInfo, field: MetadataField): FieldSource {
+  if (model.byHand) return { kind: "manual" };
+  switch (field) {
+    case "context":
+      if (model.contextSource === "hand" || isEdited(model, "contextMax")) return { kind: "manual" };
+      break;
+    case "maxOutput":
+      if (isEdited(model, "maxOutput")) return { kind: "manual" };
+      break;
+    case "inputPrice":
+      if (isEdited(model, "inputPrice") || (model.pricingByHand && model.overrides?.outputPrice === undefined)) {
+        return { kind: "manual" };
+      }
+      break;
+    case "outputPrice":
+      if (isEdited(model, "outputPrice") || (model.pricingByHand && model.overrides?.inputPrice === undefined)) {
+        return { kind: "manual" };
+      }
+      break;
+    case "cacheRead":
+      if (isEdited(model, "cacheRead")) return { kind: "manual" };
+      break;
+    case "cacheWrite":
+      if (isEdited(model, "cacheWrite")) return { kind: "manual" };
+      break;
+    case "reasoning":
+      if (isEdited(model, "reasoning") || isEdited(model, "supportsEffort")) return { kind: "manual" };
+      break;
+  }
+
+  const recorded = model.fieldSources?.[field];
+  if (recorded !== undefined) return recorded;
+
+  // Backward-compatible fallback for persisted configs without `fieldSources`.
+  switch (field) {
+    case "context":
+      return model.contextSource !== "default_guess" || model.fetched?.contextMax !== undefined
+        ? { kind: "provider_api" }
+        : { kind: "default" };
+    case "maxOutput":
+      return model.fetched?.maxOutput !== undefined ? { kind: "provider_api" } : { kind: "default" };
+    case "inputPrice":
+      return model.fetched?.inputPrice !== undefined || model.fetched?.pricing !== undefined
+        ? { kind: "provider_api" }
+        : { kind: "default" };
+    case "outputPrice":
+      return model.fetched?.outputPrice !== undefined || model.fetched?.pricing !== undefined
+        ? { kind: "provider_api" }
+        : { kind: "default" };
+    case "cacheRead":
+      return model.fetched?.cacheRead !== undefined ? { kind: "provider_api" } : { kind: "default" };
+    case "cacheWrite":
+      return model.fetched?.cacheWrite !== undefined ? { kind: "provider_api" } : { kind: "default" };
+    case "reasoning":
+      return model.fetched?.reasoning !== undefined || model.fetched?.supportsEffort !== undefined
+        ? { kind: "provider_api" }
+        : { kind: "default" };
+  }
+}
+
+/**
+ * Returns the catalog name if either input or output price is unconfirmed
+ * `catalog_inferred` (not manually edited), or `null` otherwise.
+ */
+export function getInferredPriceCatalog(model: ModelInfo): CatalogSource | null {
+  const input = getEffectiveFieldSource(model, "inputPrice");
+  if (input.kind === "catalog_inferred") return input.catalog;
+  const output = getEffectiveFieldSource(model, "outputPrice");
+  if (output.kind === "catalog_inferred") return output.catalog;
+  return null;
+}
+
+const ALL_METADATA_FIELDS: ReadonlyArray<MetadataField> = [
+  "context",
+  "maxOutput",
+  "inputPrice",
+  "outputPrice",
+  "cacheRead",
+  "cacheWrite",
+  "reasoning",
+];
+
+/** Deduplicated catalog names used by unconfirmed `catalog_inferred` fields across models. */
+export function collectInferredCatalogs(models: ReadonlyArray<ModelInfo>): CatalogSource[] {
+  const found = new Set<CatalogSource>();
+  for (const model of models) {
+    for (const field of ALL_METADATA_FIELDS) {
+      const source = getEffectiveFieldSource(model, field);
+      if (source.kind === "catalog_inferred") {
+        found.add(source.catalog);
+      }
+    }
+  }
+  return [...found];
 }
 
 /**
@@ -239,6 +480,9 @@ function applyOverride(
       model.pricing = { ...model.pricing, [field === "inputPrice" ? "input" : "output"]: value as number };
       model.pricingByHand = true;
       break;
+    case "decision":
+      model.decision = (value as boolean) || undefined;
+      break;
   }
 }
 
@@ -292,6 +536,11 @@ export function editCache(model: ModelInfo, field: "cacheRead" | "cacheWrite", v
   return withOverride(model, field, value);
 }
 
+/** Whether a model inside an LLM provider is marked as a Decision (System One) model. */
+export function editDecision(model: ProviderModelItem, decision: boolean): ProviderModelItem {
+  return withOverride(model, "decision", decision);
+}
+
 /**
  * Takes one hand edit back, leaving the others on the row.
  *
@@ -336,6 +585,9 @@ export function resetField(model: ProviderModelItem, field: EditableField): Prov
       reset.pricingByHand = overrides.inputPrice !== undefined || overrides.outputPrice !== undefined || overrides.pricing !== undefined;
       break;
     }
+    case "decision":
+      reset.decision = facts?.decision ? true : undefined;
+      break;
   }
   return reset;
 }
@@ -360,6 +612,7 @@ export function resetModelToProvider(model: ProviderModelItem): ProviderModelIte
     reasoning: facts?.reasoning,
     cacheRead: facts?.cacheRead,
     cacheWrite: facts?.cacheWrite,
+    decision: facts?.decision ? true : undefined,
   };
 }
 
@@ -388,7 +641,13 @@ export function mergeAnswer(saved: ModelInfo[], models: ModelInfo[]): ModelInfo[
       // only a raw answer (the stand, a shape without the fields) is read here.
       fetched: (fresh as ProviderModelItem).fetched ?? factsOf(fresh),
       overrides: previous ? handEditsOf(previous) : (fresh as ProviderModelItem).overrides,
-      ...(previous ? { enabled: previous.enabled, byHand: previous.byHand } : {}),
+      ...(previous
+        ? {
+            enabled: previous.enabled,
+            byHand: previous.byHand,
+            openrouterRouting: previous.openrouterRouting,
+          }
+        : {}),
     };
     return applyAll(item);
   });
@@ -414,6 +673,7 @@ function factsOf(model: ModelInfo): ModelFacts {
     reasoning: model.reasoning,
     cacheRead: model.cacheRead,
     cacheWrite: model.cacheWrite,
+    decision: model.decision ? true : undefined,
   };
 }
 
@@ -479,14 +739,144 @@ export type ProviderDraft = {
   headers: Array<HeaderDraft>;
   /** As the provider reported them (`discoverModels`), or as they were saved. */
   models: Array<ModelInfo>;
+  openrouterRouting?: OpenRouterRouting;
+  priorityPaygo?: boolean;
 };
 
+/** Trims, deduplicates, and drops empty OpenRouter global routing settings. */
+export function normalizeOpenRouterRouting(
+  routing?: OpenRouterRouting,
+): OpenRouterRouting | undefined {
+  if (!routing) return undefined;
+  const ignore: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of routing.ignore ?? []) {
+    const trimmed = raw.trim();
+    const key = trimmed.toLowerCase();
+    if (trimmed && !seen.has(key)) {
+      seen.add(key);
+      ignore.push(trimmed);
+    }
+  }
+  const denyDataCollection = Boolean(routing.denyDataCollection);
+  const zdr = Boolean(routing.zdr);
+  const sort = routing.sort ?? "auto";
+  if (sort === "auto" && !denyDataCollection && !zdr && ignore.length === 0) {
+    return undefined;
+  }
+  return {
+    sort,
+    denyDataCollection,
+    zdr,
+    ignore,
+  };
+}
+
+/** Trims, deduplicates, and drops empty per-model OpenRouter routing settings. */
+export function normalizeOpenRouterModelRouting(
+  routing?: OpenRouterModelRouting,
+): OpenRouterModelRouting | undefined {
+  if (!routing) return undefined;
+  const providers: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of routing.providers ?? []) {
+    const trimmed = raw.trim();
+    const key = trimmed.toLowerCase();
+    if (trimmed && !seen.has(key)) {
+      seen.add(key);
+      providers.push(trimmed);
+    }
+  }
+  if (providers.length === 0) return undefined;
+  return {
+    providers,
+    allowFallbacks: routing.allowFallbacks !== false,
+  };
+}
+
+/** Returns selected provider slugs that also appear in the global ignore list. */
+export function findIgnoredConflicts(
+  selected: ReadonlyArray<string>,
+  globalIgnore?: ReadonlyArray<string>,
+): string[] {
+  if (!globalIgnore || globalIgnore.length === 0 || selected.length === 0) return [];
+  const ignored = new Set(globalIgnore.map((s) => s.trim().toLowerCase()).filter(Boolean));
+  return selected.filter((slug) => ignored.has(slug.trim().toLowerCase()));
+}
+
+/**
+ * Applies a pinned OpenRouter inference endpoint's actual pricing and context
+ * limits as the model's defaults without overwriting manually edited fields.
+ */
+export function applyOpenRouterEndpoint(
+  model: ProviderModelItem,
+  endpoint: OpenRouterEndpoint,
+): ProviderModelItem {
+  const next: ProviderModelItem = {
+    ...model,
+    pricing: { ...model.pricing },
+    fetched: { ...model.fetched },
+  };
+
+  if (endpoint.contextLength !== undefined && endpoint.contextLength > 0) {
+    next.fetched = { ...next.fetched, contextMax: endpoint.contextLength };
+    if (!isEdited(model, "contextMax") && model.contextSource !== "hand") {
+      next.contextMax = endpoint.contextLength;
+      next.contextSource = "provider_reported";
+    }
+  }
+
+  if (endpoint.maxCompletionTokens !== undefined && endpoint.maxCompletionTokens > 0) {
+    next.fetched = { ...next.fetched, maxOutput: endpoint.maxCompletionTokens };
+    if (!isEdited(model, "maxOutput")) {
+      next.maxOutput = endpoint.maxCompletionTokens;
+    }
+  }
+
+  if (endpoint.pricing !== undefined) {
+    next.fetched = {
+      ...next.fetched,
+      pricing: endpoint.pricing,
+      inputPrice: endpoint.pricing.input,
+      outputPrice: endpoint.pricing.output,
+    };
+    const manualInput =
+      isEdited(model, "inputPrice") ||
+      (model.pricingByHand && model.overrides?.outputPrice === undefined);
+    const manualOutput =
+      isEdited(model, "outputPrice") ||
+      (model.pricingByHand && model.overrides?.inputPrice === undefined);
+    if (!manualInput) {
+      next.pricing.input = endpoint.pricing.input;
+    }
+    if (!manualOutput) {
+      next.pricing.output = endpoint.pricing.output;
+    }
+  }
+
+  if (endpoint.pricing?.cacheRead !== undefined) {
+    next.fetched = { ...next.fetched, cacheRead: endpoint.pricing.cacheRead };
+    if (!isEdited(model, "cacheRead")) {
+      next.cacheRead = endpoint.pricing.cacheRead;
+    }
+  }
+
+  if (endpoint.pricing?.cacheWrite !== undefined) {
+    next.fetched = { ...next.fetched, cacheWrite: endpoint.pricing.cacheWrite };
+    if (!isEdited(model, "cacheWrite")) {
+      next.cacheWrite = endpoint.pricing.cacheWrite;
+    }
+  }
+
+  return next;
+}
+
 /** A provider that does not exist yet. OpenAI is the common custom gateway. */
-export function emptyDraft(): ProviderDraft {
+export function emptyDraft(protocol: Protocol = "openai"): ProviderDraft {
   return {
     id: "",
     displayName: "",
-    protocol: "openai",
+    protocol,
     baseUrl: "",
     headers: [],
     models: [],
@@ -504,6 +894,8 @@ export function draftFromSpec(spec: ProviderSpec): ProviderDraft {
       value: value ?? "",
     })),
     models: spec.models,
+    ...(spec.openrouterRouting ? { openrouterRouting: spec.openrouterRouting } : {}),
+    ...(spec.priorityPaygo ? { priorityPaygo: true } : {}),
   };
 }
 
@@ -518,7 +910,7 @@ export function draftFromSpec(spec: ProviderSpec): ProviderDraft {
  * once, when the provider is created, and never again — renaming a provider
  * must not move its key.
  *
- * A name with nothing Latin in it («Мой шлюз») falls back to the host of the
+ * A non-Latin name falls back to the host of the
  * address, and that to a plain word; `taken` keeps it from landing on a
  * provider that is already there, which `Providers::put` would replace.
  */
@@ -623,6 +1015,10 @@ function validate(
             ),
             // Keep provider capabilities together with the user's context edits.
             models: draft.models,
+            ...(normalizeOpenRouterRouting(draft.openrouterRouting)
+              ? { openrouterRouting: normalizeOpenRouterRouting(draft.openrouterRouting) }
+              : {}),
+            ...(draft.priorityPaygo ? { priorityPaygo: true } : {}),
           },
   };
 }

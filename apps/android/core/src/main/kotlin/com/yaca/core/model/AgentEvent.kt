@@ -95,6 +95,7 @@ data class AgentEventStateChanged(
 @SerialName("planProposed")
 data class AgentEventPlanProposed(
     val plan: String,
+    val contract: TaskContract? = null,
 ) : AgentEvent
 
 @Serializable

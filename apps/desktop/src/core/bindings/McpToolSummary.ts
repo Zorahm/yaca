@@ -6,6 +6,8 @@ export type McpToolSummary = {
  */
 name: string, description: string | null, 
 /**
- * The server marks it as changing nothing, so it runs without a question.
+ * Marked as changing nothing. Ordinary MCP tools skip permission prompts
+ * when true; Computer Use (`cua-driver`) tools remain allowed in Plan mode
+ * while still passing through `PermissionKind::ComputerUse` gating.
  */
 readOnly: boolean, };

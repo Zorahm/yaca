@@ -62,15 +62,27 @@ export function SettingsSection({
 export function RowDisclosure({
   label,
   hint,
+  trailing,
   defaultOpen = false,
+  open: controlledOpen,
+  onOpenChange,
   children,
 }: {
   label: ReactNode;
   hint?: ReactNode;
+  trailing?: ReactNode;
   defaultOpen?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
+  const open = controlledOpen ?? uncontrolledOpen;
+  const toggle = () => {
+    const next = !open;
+    if (controlledOpen === undefined) setUncontrolledOpen(next);
+    onOpenChange?.(next);
+  };
   const panelId = useId();
   return (
     <div className="set-disclosure">
@@ -79,14 +91,17 @@ export function RowDisclosure({
         className="set-disclosure-trigger"
         aria-expanded={open}
         aria-controls={panelId}
-        onClick={() => setOpen((now) => !now)}
+        onClick={toggle}
       >
         <span className="set-disclosure-label">{label}</span>
-        <CaretRight
-          size={14}
-          className={`set-disclosure-caret${open ? " open" : ""}`}
-          aria-hidden="true"
-        />
+        <span className="set-disclosure-trail">
+          {trailing}
+          <CaretRight
+            size={14}
+            className={`set-disclosure-caret${open ? " open" : ""}`}
+            aria-hidden="true"
+          />
+        </span>
       </button>
       {open && (
         <div id={panelId} className="set-disclosure-body">

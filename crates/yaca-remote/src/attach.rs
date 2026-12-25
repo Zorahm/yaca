@@ -178,7 +178,11 @@ impl Started {
             return;
         }
         if end == PumpEnd::Lagged || overflowed {
-            conn.outbox.send(ServerMessage::Resync { session }).await;
+            // Use `conn.token` (not `token`): `overflowed` cancels the local
+            // attachment token before sending `Resync`.
+            conn.outbox
+                .send_until(ServerMessage::Resync { session }, &conn.token)
+                .await;
         }
     }
 }

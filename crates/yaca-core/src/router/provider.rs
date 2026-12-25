@@ -10,6 +10,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -62,6 +63,7 @@ pub struct RouterProvider {
     /// subagent's requests, which interleave with the agent's, do not replace
     /// the agent's decision.
     sticky: Mutex<HashMap<u64, Sticky>>,
+    sticky_seq: AtomicU64,
     /// Targets that rejected images outright. Kept per target index so one
     /// non-vision target does not blind vision-capable routes.
     blind_targets: Mutex<HashSet<usize>>,
@@ -94,6 +96,8 @@ struct Pick {
 struct Sticky {
     turn: TurnKey,
     pick: Pick,
+    stripped_before: usize,
+    seq: u64,
 }
 
 impl RouterProvider {
@@ -148,6 +152,7 @@ impl RouterProvider {
             decision_pricing,
             decisions,
             sticky: Mutex::new(HashMap::new()),
+            sticky_seq: AtomicU64::new(0),
             blind_targets: Mutex::new(HashSet::new()),
         };
         Ok((router, offered))
@@ -216,11 +221,18 @@ impl RouterProvider {
         (pick, usage)
     }
 
-    fn remember(&self, conversation: u64, sticky: Sticky) {
+    fn remember(&self, conversation: u64, mut sticky: Sticky) {
         let mut map = self.sticky.lock().unwrap_or_else(PoisonError::into_inner);
         if map.len() >= MAX_CONVERSATIONS && !map.contains_key(&conversation) {
-            map.clear();
+            if let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, entry)| entry.seq)
+                .map(|(k, _)| *k)
+            {
+                map.remove(&oldest_key);
+            }
         }
+        sticky.seq = self.sticky_seq.fetch_add(1, Ordering::Relaxed);
         map.insert(conversation, sticky);
     }
 
@@ -229,17 +241,20 @@ impl RouterProvider {
         &self,
         mut req: ProviderRequest,
         pick: Pick,
-        strip: bool,
+        strip_before: Option<usize>,
     ) -> Result<ProviderStream, ProviderError> {
         let target = self.targets.get(pick.target).ok_or_else(|| {
             ProviderError::Config(
                 "the route leads to a model that is not in the router's list".into(),
             )
         })?;
-        if strip {
+        if let Some(until) = strip_before {
             // Reasoning made by another model carries a signature the target
             // refuses, so it goes before the request leaves.
+            let end = until.min(req.messages.len());
+            let tail = req.messages.split_off(end);
             strip_thinking(&mut req.messages);
+            req.messages.extend(tail);
         }
         let target_blind = !target.info.supports_images
             || self
@@ -310,6 +325,7 @@ impl Provider for RouterProvider {
     async fn stream(&self, req: ProviderRequest) -> Result<ProviderStream, ProviderError> {
         if req.model != self.cfg.name {
             if let Some(target) = self.targets.iter().position(|t| t.model.model == req.model) {
+                let len = req.messages.len();
                 return self
                     .send(
                         req,
@@ -318,7 +334,7 @@ impl Provider for RouterProvider {
                             matched: Vec::new(),
                             target,
                         },
-                        false,
+                        Some(len),
                     )
                     .await;
             }
@@ -332,9 +348,9 @@ impl Provider for RouterProvider {
         let (Some(first), Some(last)) = (texts.first(), texts.last()) else {
             // No user text anywhere: there is nothing to decide from, so the
             // default answers and nothing is remembered.
-            return self.send(req, self.fallback(), false).await;
+            return self.send(req, self.fallback(), None).await;
         };
-        let conversation = hash_text(first);
+        let conversation = conversation_key(&req.system, first);
         let turn: TurnKey = (texts.len(), hash_text(last));
 
         // The guard is a temporary: it is released before any await below.
@@ -345,29 +361,40 @@ impl Provider for RouterProvider {
             .get(&conversation)
             .cloned();
 
-        let (pick, strip, usage) = match &previous {
-            Some(sticky) if sticky.turn == turn => (sticky.pick.clone(), false, None),
+        let msg_len = req.messages.len();
+        let (pick, strip_before, usage) = match &previous {
+            Some(sticky) if sticky.turn == turn => (
+                sticky.pick.clone(),
+                (sticky.stripped_before > 0).then_some(sticky.stripped_before),
+                None,
+            ),
             _ => {
                 let (pick, usage) = self.decide(last).await;
                 // Thinking in the history was made by the previous target. With
                 // no record of which that was, it is treated as another model's:
                 // a signature from the wrong model is refused, a lost reasoning
                 // only costs depth.
-                let strip = match &previous {
-                    Some(sticky) => sticky.pick.target != pick.target,
-                    None => true,
+                let stripped_before = match &previous {
+                    Some(sticky) if sticky.pick.target == pick.target => sticky.stripped_before,
+                    _ => msg_len,
                 };
                 self.remember(
                     conversation,
                     Sticky {
                         turn,
                         pick: pick.clone(),
+                        stripped_before,
+                        seq: 0,
                     },
                 );
-                (pick, strip, usage)
+                (
+                    pick,
+                    (stripped_before > 0).then_some(stripped_before),
+                    usage,
+                )
             }
         };
-        let inner = self.send(req, pick, strip).await?;
+        let inner = self.send(req, pick, strip_before).await?;
         if let Some((usage, cost)) = usage {
             let event = ProviderEvent::AsideUsage {
                 usage,
@@ -519,6 +546,9 @@ fn virtual_model(name: &str, targets: &[Target], default: usize) -> Result<Model
         expiration_date: None,
         cache_read: default.info.cache_read,
         cache_write: default.info.cache_write,
+        decision: false,
+        field_sources: None,
+        openrouter_routing: None,
     })
 }
 
@@ -550,6 +580,14 @@ fn is_internal_note(text: &str) -> bool {
         || text.starts_with("[background commands ended]")
         || text.starts_with("[background subagent ")
         || text.starts_with("[hook] ")
+}
+
+fn conversation_key(system: &str, first: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    system.hash(&mut hasher);
+    0u8.hash(&mut hasher);
+    first.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn hash_text(text: &str) -> u64 {

@@ -30,8 +30,12 @@ pub mod claude;
 pub mod hooks;
 pub mod install;
 mod presentation;
+mod specs;
 mod state;
-pub use presentation::{PluginContents, PluginDuplicate};
+pub use presentation::{
+    PluginAgent, PluginCommand, PluginContents, PluginDuplicate, PluginHookSummary, PluginServer,
+};
+pub use specs::{commands, lsp_specs, mcp_specs};
 
 #[cfg(test)]
 mod tests;
@@ -39,11 +43,12 @@ mod tests;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::error::CoreError;
-use crate::mcp::{McpServerSettings, McpSource, PluginLaunch, ServerSpec};
+use crate::lsp::LspServerSettings;
+use crate::mcp::McpServerSettings;
 use crate::slash::SlashCommand;
 use crate::workspace::roots::plain;
 use hooks::PluginHook;
@@ -65,7 +70,7 @@ pub enum PluginFormat {
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub enum PluginOrigin {
-    /// `<config dir>/plugins/`.
+    /// `<config dir>/plugins/` or `<project>/.yaca/plugins/`.
     Yaca,
     /// Installed by Claude Code.
     ClaudeCode,
@@ -73,11 +78,20 @@ pub enum PluginOrigin {
     Marketplace,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub enum PluginScope {
+    #[default]
+    User,
+    Project,
+}
+
 /// A plugin, loaded.
 #[derive(Debug, Clone)]
 pub struct Plugin {
     /// What the switches are keyed by: the manifest name for Yaca's own,
-    /// `name@marketplace` for Claude Code's, as Claude Code keys them.
+    /// `name@marketplace` for installed plugins.
     pub id: String,
     /// The prefix of its components.
     pub name: String,
@@ -89,14 +103,19 @@ pub struct Plugin {
     pub data: PathBuf,
     pub format: PluginFormat,
     pub origin: PluginOrigin,
+    pub scope: PluginScope,
+    /// Human-readable origin label (marketplace name, repo URL, etc.).
+    pub source: Option<String>,
     pub enabled: bool,
     pub skill_dirs: Vec<PathBuf>,
-    /// Directories of named subagents (`agents/`), Claude Code's format.
+    /// Directories or `.md` files of named subagents (`agents/`), Claude Code's format.
     pub agent_dirs: Vec<PathBuf>,
     /// Named `<plugin>:<command>`, the plugin's root put in their bodies.
     pub commands: Vec<SlashCommand>,
     /// By the plugin's own names; [`mcp_specs`] prefixes them.
     pub mcp_servers: BTreeMap<String, McpServerSettings>,
+    /// By the plugin's own names; [`lsp_specs`] prefixes them.
+    pub lsp_servers: BTreeMap<String, LspServerSettings>,
     pub hooks: Vec<PluginHook>,
     /// What did not load and why, in words for the human.
     pub notes: Vec<String>,
@@ -112,6 +131,7 @@ pub struct Contents {
     pub agent_dirs: Vec<PathBuf>,
     pub commands: Vec<SlashCommand>,
     pub mcp_servers: BTreeMap<String, McpServerSettings>,
+    pub lsp_servers: BTreeMap<String, LspServerSettings>,
     pub hooks: Vec<PluginHook>,
     pub notes: Vec<String>,
 }
@@ -157,12 +177,16 @@ pub struct PluginSummary {
     pub version: Option<String>,
     pub description: Option<String>,
     pub origin: PluginOrigin,
+    pub scope: PluginScope,
+    pub source: Option<String>,
     pub format: PluginFormat,
     pub enabled: bool,
     pub path: String,
     pub skills: u32,
+    pub agents: u32,
     pub commands: u32,
     pub mcp_servers: u32,
+    pub lsp_servers: u32,
     pub hooks: u32,
     pub notes: Vec<String>,
     pub contents: PluginContents,
@@ -183,6 +207,9 @@ pub struct PluginSources {
     config_dir: PathBuf,
     /// Claude Code's directory, `~/.claude`. `None` reads only Yaca's own.
     claude_home: Option<PathBuf>,
+    /// Active project root, for project-scoped plugins (`.yaca/plugins/` and
+    /// project installs in `installed_plugins.json` / Claude Code).
+    project: Option<PathBuf>,
 }
 
 impl PluginSources {
@@ -190,6 +217,7 @@ impl PluginSources {
         PluginSources {
             config_dir: config_dir.into(),
             claude_home,
+            project: None,
         }
     }
 
@@ -198,43 +226,123 @@ impl PluginSources {
         PluginSources::new(config_dir, claude_home())
     }
 
+    /// Includes project-scoped plugins for `project` ahead of user-scoped ones.
+    pub fn with_project(mut self, project: Option<PathBuf>) -> Self {
+        self.project = project;
+        self
+    }
+
     pub fn config_dir(&self) -> &Path {
         &self.config_dir
     }
 
     /// Every plugin found, enabled or not, and the reasons for those that
-    /// would not load.
+    /// would not load. User-scoped sources load before project-scoped ones so
+    /// a cloned repository cannot shadow the user's own plugins.
     pub fn load(&self) -> PluginCatalog {
         let switches = state::Switches::load(&self.config_dir);
         let mut catalog = PluginCatalog::default();
         let data_root = self.config_dir.join(DATA_DIR);
+        let proj = self.project.as_deref();
 
         for dir in state::own_plugins(&self.config_dir.join(DIR)) {
-            catalog.add(&dir, None, PluginOrigin::Yaca, &data_root, &switches);
-        }
-        // Ahead of Claude Code's: the same plugin installed in both is Yaca's
-        // copy, which Yaca updates.
-        for (id, path) in install::installed(&self.config_dir) {
             catalog.add(
-                &path,
-                Some((id, None)),
-                PluginOrigin::Marketplace,
+                &dir,
+                None,
+                PluginOrigin::Yaca,
+                PluginScope::User,
+                None,
                 &data_root,
                 &switches,
+                proj,
             );
         }
-        if let Some(home) = &self.claude_home {
-            let enabled_in_claude = state::claude_enabled(home);
-            for install in state::claude_installs(home, &mut catalog.diagnostics) {
-                let fallback = enabled_in_claude.get(&install.id).copied();
+        let installed = install::installed_records(&self.config_dir, proj);
+        // Ahead of Claude Code's: the same plugin installed in both is Yaca's
+        // copy, which Yaca updates.
+        for rec in installed.iter().filter(|r| r.scope == PluginScope::User) {
+            catalog.add(
+                &rec.path,
+                Some((rec.id.clone(), None)),
+                PluginOrigin::Marketplace,
+                rec.scope,
+                Some(rec.source.clone()),
+                &data_root,
+                &switches,
+                proj,
+            );
+        }
+        let (claude_user, claude_project): (Vec<_>, Vec<_>) = match &self.claude_home {
+            Some(home) => {
+                let enabled_in_claude = state::claude_enabled(home, proj);
+                state::claude_installs(home, proj, &mut catalog.diagnostics)
+                    .into_iter()
+                    .map(|install| {
+                        let fallback = enabled_in_claude.get(&install.id).copied();
+                        (install, fallback)
+                    })
+                    .partition(|(install, _)| install.scope == PluginScope::User)
+            }
+            None => (Vec::new(), Vec::new()),
+        };
+        for (install, fallback) in claude_user {
+            let source = install
+                .id
+                .split_once('@')
+                .map(|(_, market)| market.to_string());
+            catalog.add(
+                &install.path,
+                Some((install.id, fallback)),
+                PluginOrigin::ClaudeCode,
+                install.scope,
+                source,
+                &data_root,
+                &switches,
+                proj,
+            );
+        }
+
+        if let Some(proj) = proj {
+            for dir in state::own_plugins(&crate::project::dir(proj).join(DIR)) {
                 catalog.add(
-                    &install.path,
-                    Some((install.id, fallback)),
-                    PluginOrigin::ClaudeCode,
+                    &dir,
+                    None,
+                    PluginOrigin::Yaca,
+                    PluginScope::Project,
+                    None,
                     &data_root,
                     &switches,
+                    Some(proj),
                 );
             }
+        }
+        for rec in installed.into_iter().filter(|r| r.scope == PluginScope::Project) {
+            catalog.add(
+                &rec.path,
+                Some((rec.id, None)),
+                PluginOrigin::Marketplace,
+                rec.scope,
+                Some(rec.source),
+                &data_root,
+                &switches,
+                proj,
+            );
+        }
+        for (install, fallback) in claude_project {
+            let source = install
+                .id
+                .split_once('@')
+                .map(|(_, market)| market.to_string());
+            catalog.add(
+                &install.path,
+                Some((install.id, fallback)),
+                PluginOrigin::ClaudeCode,
+                install.scope,
+                source,
+                &data_root,
+                &switches,
+                proj,
+            );
         }
         catalog
     }
@@ -280,13 +388,17 @@ impl PluginCatalog {
     /// `installed` is the id the plugin was installed under and the switch its
     /// installer keeps for it (Claude Code's `enabledPlugins`); `None` for a
     /// plugin put in Yaca's folder by hand.
+    #[allow(clippy::too_many_arguments)]
     fn add(
         &mut self,
         dir: &Path,
         installed: Option<(String, Option<bool>)>,
         origin: PluginOrigin,
+        scope: PluginScope,
+        source: Option<String>,
         data_root: &Path,
         switches: &state::Switches,
+        project: Option<&Path>,
     ) {
         let shown = plain(dir);
         let Ok(root) = std::fs::canonicalize(dir) else {
@@ -341,12 +453,26 @@ impl PluginCatalog {
         }
 
         let (id, fallback) = match installed {
-            Some((id, in_claude)) => (id, in_claude.unwrap_or(true)),
-            None => (contents.name.clone(), true),
+            Some((id, in_claude)) => (
+                id,
+                if scope == PluginScope::Project {
+                    in_claude.unwrap_or(false)
+                } else {
+                    in_claude.unwrap_or(true)
+                },
+            ),
+            None => (contents.name.clone(), scope != PluginScope::Project),
+        };
+        let enabled = if scope == PluginScope::Project {
+            project
+                .and_then(|proj| switches.get_project(proj, &id))
+                .unwrap_or(fallback)
+        } else {
+            switches.get(&id).unwrap_or(fallback)
         };
         let data = data_root.join(data_name(&id));
         self.plugins.push(Plugin {
-            enabled: switches.get(&id).unwrap_or(fallback),
+            enabled,
             id,
             name: contents.name,
             version: contents.version,
@@ -355,10 +481,13 @@ impl PluginCatalog {
             data,
             format,
             origin,
+            scope,
+            source,
             skill_dirs: contents.skill_dirs,
             agent_dirs: contents.agent_dirs,
             commands: contents.commands,
             mcp_servers: contents.mcp_servers,
+            lsp_servers: contents.lsp_servers,
             hooks: contents.hooks,
             notes: contents.notes,
         });
@@ -425,14 +554,50 @@ fn data_name(id: &str) -> String {
 
 /// Turns a plugin on or off for the sessions opened after this.
 pub fn set_enabled(config_dir: &Path, id: &str, enabled: bool) -> Result<(), CoreError> {
+    set_enabled_in(config_dir, None, id, enabled)
+}
+
+/// Turns a plugin on or off, scoping the switch to `project` when the
+/// matching plugin is project-scoped so enabling a plugin in one repository
+/// never enables an identically named plugin in another.
+pub fn set_enabled_in(
+    config_dir: &Path,
+    project: Option<&Path>,
+    id: &str,
+    enabled: bool,
+) -> Result<(), CoreError> {
     let mut switches = state::Switches::load(config_dir);
-    switches.set(id, enabled);
+    let is_project_plugin = project.is_some_and(|proj| {
+        PluginSources::standard(config_dir)
+            .with_project(Some(proj.to_path_buf()))
+            .load()
+            .get(id)
+            .is_some_and(|p| p.scope == PluginScope::Project)
+    });
+    if let (true, Some(proj)) = (is_project_plugin, project) {
+        switches.set_project(proj, id, enabled);
+    } else {
+        switches.set(id, enabled);
+    }
     switches.save(config_dir)
 }
 
 /// Selects a discovered copy without modifying either installation.
 pub fn prefer_copy(config_dir: &Path, name: &str, path: &str) -> Result<(), CoreError> {
-    let catalog = PluginSources::standard(config_dir).load().report();
+    prefer_copy_in(config_dir, None, name, path)
+}
+
+/// Selects a discovered copy, including project-scoped plugins under `project`.
+pub fn prefer_copy_in(
+    config_dir: &Path,
+    project: Option<&Path>,
+    name: &str,
+    path: &str,
+) -> Result<(), CoreError> {
+    let catalog = PluginSources::standard(config_dir)
+        .with_project(project.map(Path::to_path_buf))
+        .load()
+        .report();
     let valid = catalog
         .plugins
         .iter()
@@ -458,40 +623,4 @@ pub(crate) fn forget_switch(config_dir: &Path, id: &str) -> Result<(), CoreError
     let mut switches = state::Switches::load(config_dir);
     switches.forget(id);
     switches.save(config_dir)
-}
-
-/// The MCP servers of `plugins`, as the session declares them: each under
-/// `plugin:<plugin>:<server>`, started from its plugin's root and with the
-/// plugin's variables.
-pub fn mcp_specs(plugins: &[Plugin]) -> Vec<ServerSpec> {
-    plugins
-        .iter()
-        .flat_map(|p| {
-            p.mcp_servers
-                .iter()
-                .map(move |(name, settings)| ServerSpec {
-                    name: format!("plugin:{}:{name}", p.name),
-                    source: McpSource::Plugin,
-                    settings: settings.clone(),
-                    plugin: Some(PluginLaunch {
-                        root: p.root.clone(),
-                        data: p.data.clone(),
-                        // Agent Plugins §9: nothing but the two plugin variables
-                        // is expanded; Claude Code expands the environment too.
-                        expand_env: p.format == PluginFormat::Claude,
-                    }),
-                    app: None,
-                })
-        })
-        .collect()
-}
-
-/// The commands of `plugins`, in name order.
-pub fn commands(plugins: &[Plugin]) -> Vec<SlashCommand> {
-    let mut out: Vec<SlashCommand> = plugins
-        .iter()
-        .flat_map(|p| p.commands.iter().cloned())
-        .collect();
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    out
 }

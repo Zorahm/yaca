@@ -24,11 +24,15 @@
 //! event loop.
 
 mod fetch;
-mod git;
+pub(crate) mod git;
+pub(crate) mod http;
 pub mod marketplace;
-mod registry;
+pub(crate) mod registry;
 mod review;
+mod smart;
+pub mod source;
 pub use review::PluginPreview;
+pub use smart::{InstallInspection, StagedSkill};
 
 #[cfg(test)]
 mod tests;
@@ -39,14 +43,14 @@ use serde::Serialize;
 
 use crate::error::CoreError;
 use crate::plugin::claude::is_namespace;
-use crate::plugin::{read_package, set_enabled, PluginSources, PluginSummary};
+use crate::plugin::{read_package, set_enabled_in, PluginScope, PluginSources, PluginSummary};
 use crate::workspace::roots::plain;
 use marketplace::{Known, MarketplaceOrigin, MarketplaceSource};
 mod types;
 use registry::{From, Install, Registry};
 pub use types::{CatalogEntry, MarketplaceSummary, UpdateOutcome};
 
-pub use registry::installed;
+pub use registry::{installed, installed_records};
 
 pub const CACHE_DIR: &str = "plugin-cache";
 /// The marketplace name of a plugin installed by address.
@@ -73,12 +77,20 @@ impl Installer {
         Installer::new(config_dir, crate::plugin::claude_home())
     }
 
-    fn known(&self) -> Vec<Known> {
-        marketplace::known(&self.config_dir, self.claude_home.as_deref())
+    fn known_for_project(&self, project: Option<&Path>) -> Vec<Known> {
+        marketplace::known_for_project(&self.config_dir, self.claude_home.as_deref(), project)
     }
 
     fn find(&self, name: &str) -> Result<Known, CoreError> {
-        self.known()
+        self.find_for_project(name, None)
+    }
+
+    fn find_for_project(
+        &self,
+        name: &str,
+        project: Option<&Path>,
+    ) -> Result<Known, CoreError> {
+        self.known_for_project(project)
             .into_iter()
             .find(|k| k.name == name)
             .ok_or_else(|| {
@@ -89,12 +101,20 @@ impl Installer {
     }
 
     pub fn marketplaces(&self) -> Vec<MarketplaceSummary> {
-        self.known().iter().map(|k| self.summary(k)).collect()
+        self.marketplaces_for_project(None)
+    }
+
+    pub fn marketplaces_for_project(&self, project: Option<&Path>) -> Vec<MarketplaceSummary> {
+        self.known_for_project(project)
+            .iter()
+            .map(|k| self.summary(k))
+            .collect()
     }
 
     fn summary(&self, k: &Known) -> MarketplaceSummary {
         let dir = k.dir(&self.config_dir);
-        let fetched = dir.join(marketplace::MANIFEST).is_file();
+        let manifest_file = marketplace::manifest_path(&dir);
+        let fetched = manifest_file.is_some();
         let (plugins, error) = if fetched {
             match marketplace::read(&dir) {
                 Ok(m) => (Some(m.plugins.len() as u32), None),
@@ -110,8 +130,8 @@ impl Installer {
             fetched,
             plugins,
             error,
-            updated_at: std::fs::metadata(dir.join(marketplace::MANIFEST))
-                .ok()
+            updated_at: manifest_file
+                .and_then(|f| std::fs::metadata(f).ok())
                 .and_then(|m| m.modified().ok())
                 .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_secs()),
@@ -121,9 +141,31 @@ impl Installer {
     /// Adds a marketplace by address and fetches it: its name is in its
     /// `marketplace.json`, so it cannot be listed before that.
     pub fn add_marketplace(&self, raw: &str) -> Result<MarketplaceSummary, CoreError> {
-        let source = MarketplaceSource::parse(raw).map_err(err)?;
+        let source = parse_marketplace_input(raw).map_err(err)?;
         let name = match &source {
             MarketplaceSource::Directory { path } => marketplace::read(path).map_err(err)?.name,
+            MarketplaceSource::Url { url } => {
+                let staging = self.staging("marketplace")?;
+                let result = (|| -> Result<String, CoreError> {
+                    let repo = staging.join("repo");
+                    let manifest = fetch::fetch_marketplace_url(url, &repo).map_err(err)?;
+                    if !is_namespace(&manifest.name) {
+                        return Err(err(format!("invalid marketplace name «{}»", manifest.name)));
+                    }
+                    let target = self
+                        .config_dir
+                        .join(marketplace::CLONES_DIR)
+                        .join(&manifest.name);
+                    git::remove_tree(&target);
+                    std::fs::create_dir_all(target.parent().unwrap_or(&self.config_dir))
+                        .map_err(|e| err(e.to_string()))?;
+                    std::fs::rename(&repo, &target)
+                        .map_err(|e| err(format!("cannot move the marketplace into place: {e}")))?;
+                    Ok(manifest.name)
+                })();
+                git::remove_tree(&staging);
+                result?
+            }
             remote => {
                 let staging = self.staging("marketplace")?;
                 let result = (|| -> Result<String, CoreError> {
@@ -158,10 +200,18 @@ impl Installer {
     /// Claude Code, is hidden rather than forgotten. What was installed from it
     /// stays installed; it can no longer be updated from it.
     pub fn remove_marketplace(&self, name: &str) -> Result<(), CoreError> {
+        self.remove_marketplace_for_project(name, None)
+    }
+
+    pub fn remove_marketplace_for_project(
+        &self,
+        name: &str,
+        project: Option<&Path>,
+    ) -> Result<(), CoreError> {
         if !is_namespace(name) {
             return Err(err(format!("invalid marketplace name «{name}»")));
         }
-        let known = self.find(name)?;
+        let known = self.find_for_project(name, project)?;
         let mut list = marketplace::ListFile::load(&self.config_dir);
         list.marketplaces.remove(name);
         if known.origin != MarketplaceOrigin::Own && !list.hidden.iter().any(|h| h == name) {
@@ -178,7 +228,15 @@ impl Installer {
     /// Fetches a marketplace again, or for the first time. A folder is read
     /// where it is and has nothing to fetch.
     pub fn refresh_marketplace(&self, name: &str) -> Result<MarketplaceSummary, CoreError> {
-        let known = self.find(name)?;
+        self.refresh_marketplace_for_project(name, None)
+    }
+
+    pub fn refresh_marketplace_for_project(
+        &self,
+        name: &str,
+        project: Option<&Path>,
+    ) -> Result<MarketplaceSummary, CoreError> {
+        let known = self.find_for_project(name, project)?;
         self.fetch_marketplace(&known)?;
         Ok(self.summary(&known))
     }
@@ -186,6 +244,21 @@ impl Installer {
     fn fetch_marketplace(&self, known: &Known) -> Result<(), CoreError> {
         if !is_namespace(&known.name) {
             return Err(err(format!("invalid marketplace name «{}»", known.name)));
+        }
+        if let Some(json_url) = known.source.json_url() {
+            let staging = self.staging("marketplace")?;
+            let result = (|| {
+                let repo = staging.join("repo");
+                fetch::fetch_marketplace_url(json_url, &repo).map_err(err)?;
+                let target = known.dir(&self.config_dir);
+                git::remove_tree(&target);
+                std::fs::create_dir_all(target.parent().unwrap_or(&self.config_dir))
+                    .map_err(|e| err(e.to_string()))?;
+                std::fs::rename(&repo, &target)
+                    .map_err(|e| err(format!("cannot move the marketplace into place: {e}")))
+            })();
+            git::remove_tree(&staging);
+            return result;
         }
         let Some(url) = known.source.url() else {
             return Ok(());
@@ -207,7 +280,7 @@ impl Installer {
     /// The marketplace's `marketplace.json`, fetched first if it never was.
     fn manifest(&self, known: &Known) -> Result<marketplace::Manifest, CoreError> {
         let dir = known.dir(&self.config_dir);
-        if !dir.join(marketplace::MANIFEST).is_file() {
+        if marketplace::manifest_path(&dir).is_none() {
             self.fetch_marketplace(known)?;
         }
         marketplace::read(&dir).map_err(err)
@@ -215,43 +288,38 @@ impl Installer {
 
     /// What a marketplace offers, with what of it is installed.
     pub fn catalog(&self, name: &str) -> Result<Vec<CatalogEntry>, CoreError> {
-        let known = self.find(name)?;
+        self.catalog_for_project(name, None)
+    }
+
+    pub fn catalog_for_project(
+        &self,
+        name: &str,
+        project: Option<&Path>,
+    ) -> Result<Vec<CatalogEntry>, CoreError> {
+        let known = self.find_for_project(name, project)?;
         let manifest = self.manifest(&known)?;
         let registry = Registry::load(&self.config_dir);
-        Ok(manifest
-            .plugins
-            .iter()
-            .map(|e| {
-                let id = format!("{}@{name}", e.name);
-                CatalogEntry {
-                    installed: registry.plugins.get(&id).map(|i| i.version.clone()),
-                    unavailable: match &e.source {
-                        marketplace::EntrySource::Unsupported(kind) => {
-                            Some(format!("source «{kind}» is not supported in Yaca"))
-                        }
-                        _ => None,
-                    },
-                    id,
-                    name: e.name.clone(),
-                    description: e.description.clone(),
-                    version: e.version.clone(),
-                    category: e.category.clone(),
-                    homepage: e.homepage.clone(),
-                    source: e.source.display(),
-                }
-            })
-            .collect())
+        Ok(smart::catalog_entries(name, &manifest, &registry))
     }
 
     /// Installs `plugin@marketplace` and enables it.
     pub fn install(&self, id: &str) -> Result<PluginSummary, CoreError> {
+        self.install_scoped(id, PluginScope::User, None)
+    }
+
+    pub fn install_scoped(
+        &self,
+        id: &str,
+        scope: PluginScope,
+        project: Option<&Path>,
+    ) -> Result<PluginSummary, CoreError> {
         let (entry_name, market) = id
             .split_once('@')
             .ok_or_else(|| err(format!("«{id}» is not plugin@marketplace")))?;
         if !is_namespace(entry_name) || !is_namespace(market) {
             return Err(err(format!("invalid plugin id «{id}»")));
         }
-        let known = self.find(market)?;
+        let known = self.find_for_project(market, project)?;
         let manifest = self.manifest(&known)?;
         let entry = manifest
             .plugins
@@ -263,32 +331,124 @@ impl Installer {
             marketplace: market.to_string(),
             entry: entry_name.to_string(),
         };
-        self.put(
+        let from_entry = |staging: &Path| {
+            fetch::from_entry(&dir, &manifest, entry, staging, known.allows_file())
+        };
+        self.put_scoped(
             id,
             entry_name,
             market,
             entry.version.clone(),
             from,
-            |staging| fetch::from_entry(&dir, &manifest, entry, staging),
+            scope,
+            project,
+            from_entry,
         )
         .map(|(summary, _)| summary)
     }
 
     /// Installs a plugin from an address — a folder, `owner/repo`, a git
-    /// address — under `<name>@direct`.
+    /// address (including GitHub `/tree/` subpaths), or a single-plugin
+    /// marketplace repo — under `<name>@direct`.
     pub fn install_from(&self, address: &str) -> Result<PluginSummary, CoreError> {
-        // The id carries the package's own name, known only once it is here;
-        // what was fetched to learn it is what gets installed.
+        self.install_from_scoped(address, PluginScope::User, None)
+    }
+
+    pub fn install_from_scoped(
+        &self,
+        address: &str,
+        scope: PluginScope,
+        project: Option<&Path>,
+    ) -> Result<PluginSummary, CoreError> {
+        let parsed = source::parse_input(address).map_err(err)?;
+        if let source::SourceLocation::CatalogEntry {
+            plugin,
+            marketplace,
+        } = &parsed.location
+        {
+            return self.install_scoped(&format!("{plugin}@{marketplace}"), scope, project);
+        }
         let probe = self.staging("probe")?;
         let result = (|| {
-            let fetched = fetch::from_address(address, &probe).map_err(err)?;
+            let fetched = match &parsed.location {
+                source::SourceLocation::LocalDir { path } => {
+                    let package = probe.join("package");
+                    git::copy_tree(path, &package).map_err(err)?;
+                    fetch::Fetched {
+                        package,
+                        revision: git::head(path),
+                    }
+                }
+                source::SourceLocation::Git {
+                    url,
+                    reference,
+                    subpath,
+                    ..
+                } => fetch::from_git(url, reference.as_deref(), subpath.as_deref(), &probe)
+                    .map_err(err)?,
+                _ => fetch::from_address(address, &probe).map_err(err)?,
+            };
             let root = std::fs::canonicalize(&fetched.package).map_err(|e| err(e.to_string()))?;
-            let name = read_package(&root, None).map_err(err)?.1.name;
+            // Single-plugin marketplace repo (like `Leonxlnx/taste-skill`) installed
+            // directly without needing to register the marketplace first. Check this
+            // before root `plugin.json` so marketplace entry overrides (`strict: false`,
+            // `skills` subset, version) are applied identically to `inspect`.
+            let allow_local_entries = matches!(parsed.location, source::SourceLocation::LocalDir { .. })
+                || matches!(&parsed.location, source::SourceLocation::Git { url, .. } if url.trim().to_ascii_lowercase().starts_with("file://"));
+            let (fetched, fallback_name, declared_version) =
+                if let Ok(manifest) = marketplace::read(&root) {
+                    if manifest.plugins.len() == 1
+                        && !matches!(
+                            manifest.plugins[0].source,
+                            marketplace::EntrySource::Unsupported(_)
+                        )
+                    {
+                        let entry = &manifest.plugins[0];
+                        let inner_staging = probe.join("entry");
+                        std::fs::create_dir_all(&inner_staging)
+                            .map_err(|e| err(e.to_string()))?;
+                        let entry_fetched = fetch::from_entry(
+                            &root,
+                            &manifest,
+                            entry,
+                            &inner_staging,
+                            allow_local_entries,
+                        )
+                        .map_err(err)?;
+                        (
+                            fetch::Fetched {
+                                package: entry_fetched.package,
+                                revision: entry_fetched.revision.or(fetched.revision),
+                            },
+                            Some(entry.name.clone()),
+                            entry.version.clone(),
+                        )
+                    } else {
+                        (fetched, None, None)
+                    }
+                } else {
+                    (fetched, None, None)
+                };
+            let pkg_root =
+                std::fs::canonicalize(&fetched.package).map_err(|e| err(e.to_string()))?;
+            let name = read_package(&pkg_root, fallback_name.as_deref())
+                .map_err(err)?
+                .1
+                .name;
             let id = format!("{name}@{DIRECT}");
             let from = From::Address {
                 address: address.to_string(),
             };
-            self.put(&id, &name, DIRECT, None, from, move |_| Ok(fetched))
+            self.put_scoped(
+                &id,
+                &name,
+                DIRECT,
+                declared_version,
+                from,
+                scope,
+                project,
+                move |_| Ok(fetched),
+            )
         })();
         git::remove_tree(&probe);
         result.map(|(summary, _)| summary)
@@ -296,31 +456,41 @@ impl Installer {
 
     /// Fetches the plugin again and replaces it if its files changed.
     pub fn update(&self, id: &str) -> Result<UpdateOutcome, CoreError> {
-        let registry = Registry::load(&self.config_dir);
+        let registry = Registry::load_strict(&self.config_dir)?;
+        let key = registry
+            .find_key(id)
+            .ok_or_else(|| err(format!("{id} was not installed through Yaca")))?;
         let old = registry
             .plugins
-            .get(id)
+            .get(&key)
             .cloned()
             .ok_or_else(|| err(format!("{id} was not installed through Yaca")))?;
+        let logical_id = old.plugin_id(&key).to_string();
         let new = match &old.from {
             From::Marketplace { marketplace, .. } => {
-                let known = self.find(marketplace)?;
+                let known = self.find_for_project(marketplace, old.project.as_deref())?;
                 self.fetch_marketplace(&known)?;
-                self.install(id)?;
-                Registry::load(&self.config_dir).plugins.get(id).cloned()
+                self.install_scoped(&logical_id, old.scope, old.project.as_deref())?;
+                Registry::load_strict(&self.config_dir)?
+                    .plugins
+                    .get(&key)
+                    .cloned()
             }
             From::Address { address } => {
-                self.install_from(address)?;
-                Registry::load(&self.config_dir).plugins.get(id).cloned()
+                self.install_from_scoped(address, old.scope, old.project.as_deref())?;
+                Registry::load_strict(&self.config_dir)?
+                    .plugins
+                    .get(&key)
+                    .cloned()
             }
         }
         .ok_or_else(|| {
             err(format!(
-                "{id} disappeared from the registry during the update"
+                "{logical_id} disappeared from the registry during the update"
             ))
         })?;
         Ok(UpdateOutcome {
-            id: id.to_string(),
+            id: logical_id,
             from: old.version,
             to: new.version,
             changed: old.content != new.content,
@@ -330,14 +500,14 @@ impl Installer {
     /// Every plugin Yaca installed, updated; one that fails does not stop the
     /// others.
     pub fn update_all(&self) -> Vec<(String, Result<UpdateOutcome, CoreError>)> {
-        let ids: Vec<String> = Registry::load(&self.config_dir)
-            .plugins
-            .into_keys()
-            .collect();
-        ids.into_iter()
-            .map(|id| {
-                let outcome = self.update(&id);
-                (id, outcome)
+        let keys: Vec<String> = match Registry::load_strict(&self.config_dir) {
+            Ok(reg) => reg.plugins.into_keys().collect(),
+            Err(e) => return vec![(String::new(), Err(e))],
+        };
+        keys.into_iter()
+            .map(|key| {
+                let outcome = self.update(&key);
+                (key, outcome)
             })
             .collect()
     }
@@ -346,32 +516,63 @@ impl Installer {
     /// `PLUGIN_DATA` is kept — that is where a plugin keeps what the human made
     /// with it.
     pub fn uninstall(&self, id: &str) -> Result<(), CoreError> {
-        let mut registry = Registry::load(&self.config_dir);
+        let mut registry = Registry::load_strict(&self.config_dir)?;
+        let key = registry
+            .find_key(id)
+            .ok_or_else(|| err(format!("{id} was not installed through Yaca")))?;
         let install = registry
             .plugins
-            .remove(id)
+            .remove(&key)
             .ok_or_else(|| err(format!("{id} was not installed through Yaca")))?;
+        let logical_id = install.plugin_id(&key).to_string();
+        let still_referenced = registry
+            .plugins
+            .values()
+            .any(|other| other.path == install.path);
         registry.save(&self.config_dir)?;
-        self.remove_install_dir(&install.path);
-        crate::plugin::forget_switch(&self.config_dir, id)
+        if !still_referenced {
+            self.remove_install_dir(&install.path);
+        }
+        let still_has_id = registry
+            .plugins
+            .iter()
+            .any(|(k, v)| v.plugin_id(k) == logical_id && v.scope == install.scope);
+        if !still_has_id && install.scope == PluginScope::User {
+            crate::plugin::forget_switch(&self.config_dir, &logical_id)?;
+        }
+        Ok(())
     }
 
     /// Fetches into staging, checks, moves into place, records.
     ///
     /// Returns the plugin's summary and whether the files differ from the
     /// version that was installed before.
-    fn put(
+    #[allow(clippy::too_many_arguments)]
+    fn put_scoped(
         &self,
         id: &str,
         name: &str,
         market: &str,
         declared_version: Option<String>,
         from: From,
+        scope: PluginScope,
+        project: Option<&Path>,
         get: impl FnOnce(&Path) -> Result<fetch::Fetched, String>,
     ) -> Result<(PluginSummary, bool), CoreError> {
         if !is_namespace(market) || !is_namespace(name) {
-            return Err(err(format!("invalid plugin or marketplace name: {name}@{market}")));
+            return Err(err(format!(
+                "invalid plugin or marketplace name: {name}@{market}"
+            )));
         }
+        let canonical_project = match scope {
+            PluginScope::Project => {
+                let proj = project.ok_or_else(|| {
+                    err("project scope requires an active project")
+                })?;
+                Some(std::fs::canonicalize(proj).map_err(|e| err(e.to_string()))?)
+            }
+            PluginScope::User => None,
+        };
         let staging = self.staging("install")?;
         let result = (|| -> Result<bool, CoreError> {
             let fetched = get(&staging).map_err(err)?;
@@ -390,8 +591,9 @@ impl Installer {
                 })
                 .unwrap_or_else(|| content.clone());
 
-            let mut registry = Registry::load(&self.config_dir);
-            let previous = registry.plugins.get(id).cloned();
+            let mut registry = Registry::load_strict(&self.config_dir)?;
+            let entry_key = Registry::entry_key(id, scope, canonical_project.as_deref());
+            let previous = registry.plugins.get(&entry_key).cloned();
             let changed = previous.as_ref().is_none_or(|p| p.content != content);
             let target = self
                 .config_dir
@@ -399,38 +601,71 @@ impl Installer {
                 .join(market)
                 .join(name)
                 .join(dir_safe(&version));
-            if changed || previous.as_ref().is_none_or(|p| p.path != target) {
-                git::remove_tree(&target);
+            let mut backup: Option<PathBuf> = None;
+            let mut swapped_target = false;
+            if changed || previous.as_ref().is_none_or(|p| p.path != target) || !target.exists() {
                 std::fs::create_dir_all(target.parent().unwrap_or(&self.config_dir))
                     .map_err(|e| err(e.to_string()))?;
-                std::fs::rename(&package, &target)
-                    .map_err(|e| err(format!("cannot move the plugin into place: {e}")))?;
-                if let Some(p) = &previous {
-                    if p.path != target {
-                        self.remove_install_dir(&p.path);
-                    }
+                if target.exists() {
+                    let bkp = target.with_extension(format!("backup-{}", uuid::Uuid::new_v4().simple()));
+                    std::fs::rename(&target, &bkp).map_err(|e| {
+                        err(format!("cannot back up previous plugin files: {e}"))
+                    })?;
+                    backup = Some(bkp);
                 }
+                if let Err(e) = std::fs::rename(&package, &target) {
+                    if let Some(bkp) = &backup {
+                        let _ = std::fs::rename(bkp, &target);
+                    }
+                    return Err(err(format!("cannot move the plugin into place: {e}")));
+                }
+                swapped_target = true;
             }
             registry.plugins.insert(
-                id.to_string(),
+                entry_key,
                 Install {
-                    path: target,
+                    id: Some(id.to_string()),
+                    path: target.clone(),
                     version,
                     from,
+                    scope,
+                    project: canonical_project.clone(),
                     revision: fetched.revision,
                     content,
                     installed_at: now(),
                 },
             );
-            registry.save(&self.config_dir)?;
+            if let Err(e) = registry.save(&self.config_dir) {
+                if swapped_target {
+                    git::remove_tree(&target);
+                    if let Some(bkp) = &backup {
+                        let _ = std::fs::rename(bkp, &target);
+                    }
+                }
+                return Err(e);
+            }
+            if let Some(bkp) = backup {
+                git::remove_tree(&bkp);
+            }
+            if let Some(p) = &previous {
+                if p.path != target
+                    && !registry
+                        .plugins
+                        .values()
+                        .any(|other| other.path == p.path)
+                {
+                    self.remove_install_dir(&p.path);
+                }
+            }
             if previous.is_none() {
-                set_enabled(&self.config_dir, id, true)?;
+                set_enabled_in(&self.config_dir, canonical_project.as_deref(), id, true)?;
             }
             Ok(changed)
         })();
         git::remove_tree(&staging);
         let changed = result?;
         let report = PluginSources::new(&self.config_dir, self.claude_home.clone())
+            .with_project(canonical_project)
             .load()
             .report();
         let summary = report
@@ -478,6 +713,35 @@ impl Installer {
     }
 }
 
+fn parse_marketplace_input(raw: &str) -> Result<MarketplaceSource, String> {
+    if let Ok(parsed) = source::parse_input(raw) {
+        match parsed.location {
+            source::SourceLocation::LocalDir { path } => {
+                return Ok(MarketplaceSource::Directory { path });
+            }
+            source::SourceLocation::MarketplaceJson { url } => {
+                return Ok(MarketplaceSource::Url { url });
+            }
+            source::SourceLocation::Git {
+                url,
+                display,
+                reference,
+                subpath: None,
+            } => {
+                if marketplace::is_github_shorthand(&display) {
+                    return Ok(MarketplaceSource::Github {
+                        repo: display,
+                        reference,
+                    });
+                }
+                return Ok(MarketplaceSource::Git { url, reference });
+            }
+            _ => {}
+        }
+    }
+    MarketplaceSource::parse(raw)
+}
+
 fn dir_safe(text: &str) -> String {
     let out: String = text
         .chars()
@@ -508,5 +772,15 @@ pub(super) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), Core
             .map_err(|e| err(format!("cannot create {}: {e}", dir.display())))?;
     }
     let text = serde_json::to_string_pretty(value).map_err(|e| err(e.to_string()))?;
-    std::fs::write(path, text).map_err(|e| err(format!("cannot write {}: {e}", plain(path))))
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let temp = dir.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    if let Err(e) = std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, path)) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(err(format!("cannot write {}: {e}", plain(path))));
+    }
+    Ok(())
 }

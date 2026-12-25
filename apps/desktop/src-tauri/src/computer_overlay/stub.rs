@@ -5,16 +5,19 @@
 //! desktop builds hide overlay customization controls via
 //! `computer_overlay_supported() -> false` so no dead controls are shown.
 
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
 use yaca_core::computer::Point;
 
-use super::{OverlayCommand, OverlayCallbacks};
+use super::{OverlayCallbacks, OverlayCommand};
 
 pub const SUPPORTED: bool = false;
 
 pub struct PlatformRuntime;
 
 impl PlatformRuntime {
-    pub fn start(_callbacks: OverlayCallbacks) -> Self {
+    pub fn start(_callbacks: OverlayCallbacks, _kb_hook_active: Arc<AtomicBool>) -> Self {
         PlatformRuntime
     }
 
@@ -23,4 +26,6 @@ impl PlatformRuntime {
     pub fn avoid_input_sync(&self, _point: Point) {}
 
     pub fn capture_excluded_sync(&self, _excluded: bool) {}
+
+    pub fn shutdown(&self) {}
 }

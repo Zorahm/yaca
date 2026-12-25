@@ -45,9 +45,6 @@ impl Tool for WriteFile {
         &[Intent::Agent]
     }
 
-    fn deferred(&self) -> bool {
-        false
-    }
 
     fn target(&self, input: &Value) -> Option<String> {
         input["path"].as_str().map(str::to_owned)
@@ -181,17 +178,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn writing_outside_chat_is_rejected_and_code_external_marks_unsaved() {
+    async fn external_write_marks_unsaved() {
         let dir = TempDir::new();
-        let chat_ws = Workspace::open(dir.path()).unwrap().for_chat();
-        let (chat_ctx, _) = crate::tool::tests_support::ctx_on(chat_ws);
-
-        let err = WriteFile
-            .run(&chat_ctx, json!({ "path": "../outside.rs", "content": "x" }))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ToolError::Rejected(_)), "got {err:?}");
-
         let outside = TempDir::new();
         let target = outside.path().join("ext.rs");
         let target_str = target.to_string_lossy().to_string();

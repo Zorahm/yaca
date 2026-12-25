@@ -33,7 +33,10 @@ pub async fn browser_place(
     let shown = session.zip(rect);
     let _placement = browsers.placement.lock().await;
     for browser in browsers.all() {
-        let mine = match (&shown, browser.session.lock().unwrap().as_ref()) {
+        let mine = match (
+            &shown,
+            browser.session.lock().unwrap_or_else(|e| e.into_inner()).as_ref(),
+        ) {
             (Some((session, rect)), Some(id)) if id.to_string() == *session => Some(*rect),
             _ => None,
         };
@@ -152,7 +155,7 @@ pub async fn browser_tab(
         "new" => browser.new_tab()?,
         "select" | "close" => {
             let closed = {
-                let mut tabs = browser.tabs.lock().unwrap();
+                let mut tabs = browser.tabs.lock().unwrap_or_else(|e| e.into_inner());
                 let index = tabs.pages.iter().position(|tab| Some(tab.id) == id).ok_or("unknown tab")?;
                 if action == "select" {
                     tabs.active = index;
@@ -200,8 +203,8 @@ pub fn browser_control(
 }
 
 #[tauri::command]
-pub fn browser_project_docs(project: String) -> Result<Vec<String>, String> {
-    let root = crate::project_path(&project)?;
+pub fn browser_project_docs(app: AppHandle, project: String) -> Result<Vec<String>, String> {
+    let root = crate::allowed_project(&app, &project)?;
     Ok(["README.md", "docs/README.md", "docs/index.md", "docs/DESIGN.md", "docs/PRODUCT.md"]
         .into_iter()
         .filter(|path| root.join(path).is_file())
@@ -222,21 +225,39 @@ pub fn browser_zoom(
 
 #[tauri::command]
 pub async fn browser_screenshot(
+    app: AppHandle,
     browsers: State<'_, Browsers>,
     session: String,
-    destination: String,
-) -> Result<(), String> {
-    let browser = browsers.get(&session)?;
-    let _turn = browser.calls.try_lock().map_err(|_| "browser_busy")?;
-    let shot = tools::open_page(&browser)?.screenshot(Area::Viewport).await?;
+    title: String,
+) -> Result<bool, String> {
+    let shot = {
+        let browser = browsers.get(&session)?;
+        let _turn = browser.calls.try_lock().map_err(|_| "browser_busy")?;
+        tools::open_page(&browser)?.screenshot(Area::Viewport).await?
+    };
+    let Some(destination) = crate::pick_save_path(
+        &app,
+        "screenshot.png",
+        Some(&title),
+        Some(("PNG", &["png"])),
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        let path = std::path::Path::new(&destination);
-        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).ok_or("missing destination folder")?;
+        let parent = destination
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or("missing destination folder")?;
         let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
         file.write_all(&shot.png).map_err(|e| e.to_string())?;
-        file.persist(path).map_err(|e| e.to_string())?;
-        Ok(())
-    }).await.map_err(|e| e.to_string())?
+        file.persist(&destination).map_err(|e| e.to_string())?;
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(true)
 }
 
 #[tauri::command]

@@ -7,7 +7,7 @@ export type CatalogEntry = {
 /**
  * `plugin@marketplace`.
  */
-id: string, name: string, description: string | null, version: string | null, category: string | null, homepage: string | null, source: string, 
+id: string, marketplace: string, name: string, description: string | null, version: string | null, category: string | null, homepage: string | null, source: string, 
 /**
  * Why Yaca cannot install it; `None` when it can.
  */

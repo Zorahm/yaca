@@ -151,3 +151,44 @@ export function isClick(from: Point, to: Point): boolean {
 export function percent(view: View): number {
   return Math.round(view.scale * 100);
 }
+
+export type ZoomMode = "fit" | "actual" | "custom";
+export type StageState = { view: View | null; mode: ZoomMode };
+
+/** Pure state transition for viewer zoom/rotate/fit updates. */
+export function stepStage(
+  current: StageState,
+  size: Size,
+  box: Size,
+  next: (view: View, size: Size, box: Size) => View,
+  nextMode?: ZoomMode,
+): StageState {
+  if (current.view === null) return current;
+  const updated = next(current.view, size, box);
+  const mode =
+    nextMode !== undefined
+      ? nextMode
+      : updated.scale !== current.view.scale
+        ? "custom"
+        : current.mode;
+  return { view: updated, mode };
+}
+
+/** Toggles between fitted view and 1:1 (or 2x on touch when already 1:1). */
+export function toggleZoomStage(
+  current: StageState,
+  at: Point,
+  touch: boolean,
+  size: Size,
+  box: Size,
+): StageState {
+  if (current.view === null) return current;
+  if (!isFitted(current.view, size, box)) {
+    return { view: fitted(size, box, current.view.turns), mode: "fit" };
+  }
+  const toTwoX = touch && current.view.scale === 1;
+  return {
+    view: zoomAt(current.view, toTwoX ? 2 : 1 / current.view.scale, at, size, box),
+    mode: toTwoX ? "custom" : "actual",
+  };
+}

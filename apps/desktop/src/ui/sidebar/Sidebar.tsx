@@ -22,22 +22,19 @@
  * it, shut again by the scrim, a swipe, Back, or by picking where to go.
  */
 
-import { ArrowCircleUp, ChatCircle, Code, Gear, Plus, Question, WarningCircle, X } from "@phosphor-icons/react";
+import { ArrowCircleUp, Gear, MagnifyingGlass, Plus, Question, WarningCircle, X } from "@phosphor-icons/react";
 import { DropdownMenu } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
 
 import { t } from "../../i18n";
 import { YacaLockup } from "../Logo";
 import { SIDE, type Bounds } from "../resize";
-import { Segments } from "../settings/Row";
 import { Splitter } from "../Splitter";
-import { NoProjectGroup, ProjectGroup } from "./ProjectGroup";
-import { SessionList } from "./SessionList";
-import { PROFILE_KEY } from "../ProfileMenu";
+import { NoProjectSection, ProjectGroup } from "./ProjectGroup";
 import { useSwipeShut } from "./useSwipeShut";
 import { installErrorKey, type UpdateNotice } from "../update";
 import type { Chat } from "../chats";
-import { hasFileDialogs, type Profile, type SessionId } from "../../core/client";
+import { hasFileDialogs, type SessionId } from "../../core/client";
 
 /** Search over the journals is linear in their size (README); the debounce
     keeps it to one pass per pause rather than one per keystroke. */
@@ -47,9 +44,7 @@ export function Sidebar({
   projects,
   onAddProject,
   onEditProject,
-  profile,
-  onProfile,
-  chatRoot,
+  onToggleProjectPin,
   scratchRoot,
   chats,
   activeId,
@@ -58,6 +53,7 @@ export function Sidebar({
   onNewChat,
   onOpenSession,
   onCloseChat,
+  onRenameChat,
   onForgetProject,
   onOpenSettings,
   onCheckUpdates,
@@ -77,9 +73,7 @@ export function Sidebar({
   projects: import("../../core/client").ProjectEntry[];
   onAddProject: () => void;
   onEditProject: (entry: import("../../core/client").ProjectEntry) => void;
-  profile: Profile;
-  onProfile: (profile: Profile) => void;
-  chatRoot: string | null;
+  onToggleProjectPin: (entry: import("../../core/client").ProjectEntry) => void;
   scratchRoot: string | null;
   /** Every chat open in the window, in any project. */
   chats: Chat[];
@@ -91,6 +85,7 @@ export function Sidebar({
   onNewChat: (project: string) => void;
   onOpenSession: (project: string, id: SessionId) => void;
   onCloseChat: (id: SessionId) => void;
+  onRenameChat?: (id: SessionId, title: string) => void;
   onForgetProject: (project: string) => void;
   /** The footer button opens the settings window, not a panel. */
   onOpenSettings: () => void;
@@ -133,6 +128,7 @@ export function Sidebar({
   const [expanded, setExpanded] = useState<Set<string>>(
     () => new Set(current === null ? [] : [current]),
   );
+  const [noProjectExpanded, setNoProjectExpanded] = useState(true);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setQuery(typed), typed ? SEARCH_DEBOUNCE_MS : 0);
@@ -143,8 +139,12 @@ export function Sidebar({
   // this only reacts to the project changing, not to every render.
   useEffect(() => {
     if (current === null) return;
+    if (current === scratchRoot) {
+      setNoProjectExpanded(true);
+      return;
+    }
     setExpanded((now) => (now.has(current) ? now : new Set(now).add(current)));
-  }, [current]);
+  }, [current, scratchRoot]);
 
   function toggle(project: string) {
     setExpanded((now) => {
@@ -188,18 +188,6 @@ export function Sidebar({
           <YacaLockup height={22} />
         </div>
 
-        <div className="side-mode">
-          <Segments
-            label={t("profile.title")}
-            value={profile}
-            options={[
-              { value: "chat", label: t(PROFILE_KEY.chat), icon: <ChatCircle size={14} aria-hidden="true" /> },
-              { value: "code", label: t(PROFILE_KEY.code), icon: <Code size={14} aria-hidden="true" /> },
-            ]}
-            onChange={onProfile}
-          />
-        </div>
-
         <button
           type="button"
           className="side-row side-new"
@@ -212,66 +200,73 @@ export function Sidebar({
           {t("side.new")}
         </button>
 
-        <input
-          className="side-search"
-          type="search"
-          value={typed}
-          placeholder={t("sess.search_placeholder")}
-          aria-label={t("sess.search_placeholder")}
-          onChange={(e) => setTyped(e.target.value)}
-        />
+        <div className="side-search-wrap">
+          <MagnifyingGlass size={15} className="side-search-icon" aria-hidden="true" />
+          <input
+            className="side-search"
+            type="search"
+            value={typed}
+            placeholder={t("sess.search_placeholder")}
+            aria-label={t("sess.search_placeholder")}
+            onChange={(e) => setTyped(e.target.value)}
+          />
+        </div>
       </div>
 
       <div className="side-scroll">
-        {profile === "chat" && chatRoot !== null ? (
-          <SessionList project={chatRoot} open={chats.filter((chat) => chat.project === chatRoot)}
-            activeId={activeId} query={query} reload={reload}
-            onOpen={(id) => onOpenSession(chatRoot, id)} onClose={onCloseChat} />
-        ) : profile === "code" && <>
-        <div className="side-label side-projects-heading">
-          <span>{t("side.projects")}</span>
-          <button type="button" className="side-project-act" disabled={!hasFileDialogs} onClick={onAddProject} aria-label={t("project.create")} title={t("project.create")}><Plus size={14} /></button>
-        </div>
         {scratchRoot !== null && (
-          <NoProjectGroup
+          <NoProjectSection
             project={scratchRoot}
             chats={chats.filter((chat) => chat.project === scratchRoot)}
             activeId={activeId}
             query={query}
             reload={reload}
-            expanded={expanded.has(scratchRoot) || query !== ""}
-            onToggle={() => toggle(scratchRoot)}
+            expanded={noProjectExpanded || query !== ""}
+            onToggle={() => setNoProjectExpanded((now) => !now)}
             onNewChat={() => onNewChat(scratchRoot)}
             onOpen={(id) => onOpenSession(scratchRoot, id)}
             onClose={onCloseChat}
+            onRenameChat={onRenameChat}
           />
         )}
-        {projects.length === 0 ? (
-          <div className="side-empty">{t("side.no_projects")}</div>
-        ) : (
-          projects.map((entry) => (
-            <ProjectGroup
-              key={entry.path}
-              project={entry.path}
-              entry={entry}
-              onEdit={() => onEditProject(entry)}
-              chats={chats.filter((chat) => chat.project === entry.path)}
-              activeId={activeId}
-              query={query}
-              reload={reload}
-              // Searching unfolds everything: a match hidden in a folded
-              // project is a search that answered «nothing» and meant «not
-              // here».
-              expanded={expanded.has(entry.path) || query !== ""}
-              onToggle={() => toggle(entry.path)}
-              onNewChat={() => onNewChat(entry.path)}
-              onForget={() => onForgetProject(entry.path)}
-              onOpen={(id) => onOpenSession(entry.path, id)}
-              onClose={onCloseChat}
-            />
-          ))
-        )}
-        </>}
+        <section className="side-section">
+          <div className="side-label side-projects-heading">
+            <span>{t("side.projects")}</span>
+            <button type="button" className="side-project-act" disabled={!hasFileDialogs} onClick={onAddProject} aria-label={t("project.create")} title={t("project.create")}><Plus size={14} /></button>
+          </div>
+          {projects.length === 0 ? (
+            <div className="side-empty">{t("side.no_projects")}</div>
+          ) : (
+            projects.map((entry, index) => {
+              const showSep = index > 0 && !entry.pinned && projects[index - 1].pinned;
+              return (
+                <div key={entry.path}>
+                  {showSep && <div className="side-pin-sep" role="separator" />}
+                  <ProjectGroup
+                    project={entry.path}
+                    entry={entry}
+                    onEdit={() => onEditProject(entry)}
+                    onTogglePin={() => onToggleProjectPin(entry)}
+                    chats={chats.filter((chat) => chat.project === entry.path)}
+                    activeId={activeId}
+                    query={query}
+                    reload={reload}
+                    // Searching unfolds everything: a match hidden in a folded
+                    // project is a search that answered «nothing» and meant «not
+                    // here».
+                    expanded={expanded.has(entry.path) || query !== ""}
+                    onToggle={() => toggle(entry.path)}
+                    onNewChat={() => onNewChat(entry.path)}
+                    onForget={() => onForgetProject(entry.path)}
+                    onOpen={(id) => onOpenSession(entry.path, id)}
+                    onClose={onCloseChat}
+                    onRenameChat={onRenameChat}
+                  />
+                </div>
+              );
+            })
+          )}
+        </section>
       </div>
 
       {update !== null && (

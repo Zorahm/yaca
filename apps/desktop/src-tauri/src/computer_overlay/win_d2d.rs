@@ -37,6 +37,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use yaca_core::computer::{Point, Rect, WindowId};
 
+/// Result of painting a layered surface with Direct2D.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaintResult {
+    Ok,
+    RecreateTarget,
+    Failed,
+}
+
+const D2DERR_RECREATE_TARGET_HR: i32 = 0x8899_000Cu32 as i32;
+
 /// Excludes a window from screen capture / recordings (Windows 10 2004+).
 const WDA_NONE_VAL: u32 = 0x0000_0000;
 const WDA_EXCLUDEFROMCAPTURE_VAL: u32 = 0x0000_0011;
@@ -231,9 +241,9 @@ impl LayeredSurface {
         width: u32,
         height: u32,
         draw: impl FnOnce(&ID2D1DCRenderTarget),
-    ) -> bool {
+    ) -> PaintResult {
         if !self.ensure_size(width, height) {
-            return false;
+            return PaintResult::Failed;
         }
         let rect = RECT {
             left: 0,
@@ -242,8 +252,11 @@ impl LayeredSurface {
             bottom: height as i32,
         };
         unsafe {
-            if ctx.rt.BindDC(self.hdc, &rect).is_err() {
-                return false;
+            if let Err(err) = ctx.rt.BindDC(self.hdc, &rect) {
+                if err.code().0 == D2DERR_RECREATE_TARGET_HR {
+                    return PaintResult::RecreateTarget;
+                }
+                return PaintResult::Failed;
             }
             ctx.rt.BeginDraw();
             ctx.rt.Clear(Some(&D2D1_COLOR_F {
@@ -253,7 +266,13 @@ impl LayeredSurface {
                 a: 0.0,
             }));
             draw(&ctx.rt);
-            ctx.rt.EndDraw(None, None).is_ok()
+            match ctx.rt.EndDraw(None, None) {
+                Ok(()) => PaintResult::Ok,
+                Err(err) if err.code().0 == D2DERR_RECREATE_TARGET_HR => {
+                    PaintResult::RecreateTarget
+                }
+                Err(_) => PaintResult::Failed,
+            }
         }
     }
 

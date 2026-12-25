@@ -12,4 +12,4 @@ import type { ReasoningCapabilities } from "./ReasoningCapabilities";
  * kinds of source apart is what lets a refresh replace one without eating the
  * other (`provider::models::keep_hand_edits`).
  */
-export type ModelFacts = { reasoning?: ReasoningCapabilities, contextMax?: number, maxOutput?: number, pricing?: Pricing, supportsEffort?: boolean, cacheRead?: number, cacheWrite?: number, inputPrice?: number, outputPrice?: number, };
+export type ModelFacts = { reasoning?: ReasoningCapabilities, contextMax?: number, maxOutput?: number, pricing?: Pricing, supportsEffort?: boolean, cacheRead?: number, cacheWrite?: number, inputPrice?: number, outputPrice?: number, decision?: boolean, };

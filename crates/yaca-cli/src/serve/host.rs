@@ -6,7 +6,7 @@
 //! the window reads too, so a chat a phone starts shows up in the window's list.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
@@ -24,7 +24,7 @@ use yaca_core::{Command, SessionHandle, SessionMeta};
 use yaca_remote::protocol::Startup;
 use yaca_remote::{Host, LiveChat};
 
-use crate::session_config::{session_config, Choice};
+use crate::session_config::{session_config, Choice, ComputerUseChoice};
 
 /// The folders the server is started with, canonical, in the order given, with
 /// repeats dropped. A folder that is not there is an error at start, rather than
@@ -67,7 +67,9 @@ struct RunningChat {
 pub struct CliHost {
     /// Canonical, as [`canonical_projects`] makes them.
     projects: Vec<PathBuf>,
-    computer_use: bool,
+    computer_use: ComputerUseChoice,
+    sandbox: bool,
+    sandbox_network: yaca_core::NetworkMode,
     lsps: Mutex<Option<Arc<yaca_core::lsp::runtime::Registry>>>,
     /// Serializes concurrent chat starts so two phones opening the same
     /// recorded chat get one live chat without holding `live` across startup.
@@ -85,11 +87,18 @@ impl Drop for CliHost {
 }
 
 impl CliHost {
-    pub fn new(projects: Vec<PathBuf>, computer_use: bool) -> Self {
+    pub fn new(
+        projects: Vec<PathBuf>,
+        computer_use: ComputerUseChoice,
+        sandbox: bool,
+        sandbox_network: yaca_core::NetworkMode,
+    ) -> Self {
         let (changed, _) = watch::channel(0);
         Self {
             projects,
             computer_use,
+            sandbox,
+            sandbox_network,
             lsps: Mutex::new(None),
             opening: tokio::sync::Mutex::new(()),
             live: Mutex::new(Vec::new()),
@@ -132,7 +141,7 @@ impl CliHost {
         let initial_busy = handle.state().busy;
         let events = handle.subscribe();
         tokio::spawn(watch_chat_meta(
-            Arc::clone(&handle),
+            Arc::downgrade(&handle),
             events,
             stop.clone(),
             self.changed.clone(),
@@ -155,6 +164,14 @@ impl CliHost {
         }
         self.bump();
         chat
+    }
+    pub(crate) async fn shutdown(&self) {
+        let chats: Vec<RunningChat> = std::mem::take(&mut *lock(&self.live));
+        for running in chats {
+            running.stop.cancel();
+            let _ = running.chat.handle.send(Command::Cancel).await;
+        }
+        self.bump();
     }
 }
 
@@ -179,7 +196,11 @@ impl Host for CliHost {
     fn models(&self) -> Result<Vec<ModelInfo>, String> {
         let dir = registry::config_dir().map_err(|e| e.to_string())?;
         let providers = Providers::load(&dir).map_err(|e| e.to_string())?;
-        let mut models = providers.all_models();
+        let mut models: Vec<ModelInfo> = providers
+            .all_models()
+            .into_iter()
+            .filter(|m| !m.decision && m.provider_id != registry::DECISION_ID)
+            .collect();
         // The router is listed beside the providers' models when its file is
         // usable, as the window's switcher lists it (`routing::offered` there).
         if let Status::Ready(router) = attach::status(&dir, &providers) {
@@ -199,6 +220,9 @@ impl Host for CliHost {
         let _opening = self.opening.lock().await;
         if let Some(id) = &resume {
             if let Some(running) = self.chat(id) {
+                if running.project != name {
+                    return Err(format!("there is no recorded chat {id} in {name}"));
+                }
                 return Ok(running);
             }
             if recorded(&root)?.meta(id).is_none() {
@@ -208,7 +232,14 @@ impl Host for CliHost {
         let lsp_registry = self.lsps()?;
         let (config, provider) = session_config(
             &root,
-            choice_for(startup, resume, Some(lsp_registry), self.computer_use),
+            choice_for(
+                startup,
+                resume,
+                Some(lsp_registry),
+                self.computer_use.clone(),
+                self.sandbox,
+                self.sandbox_network,
+            ),
         )
         .map_err(|e| format!("{e:#}"))?;
         let handle = yaca_core::spawn(config, provider).map_err(|e| e.to_string())?;
@@ -261,23 +292,18 @@ fn choice_for(
     startup: Option<Startup>,
     resume: Option<SessionId>,
     lsp_registry: Option<Arc<yaca_core::lsp::runtime::Registry>>,
-    computer_use: bool,
+    computer_use: ComputerUseChoice,
+    sandbox: bool,
+    sandbox_network: yaca_core::NetworkMode,
 ) -> Choice {
-    let (provider, model, mode, profile, effort) = match startup {
-        Some(s) => (
-            s.provider,
-            s.model,
-            Some(s.mode),
-            Some(s.profile),
-            Some(s.effort),
-        ),
-        None => (String::new(), String::new(), None, None, None),
+    let (provider, model, mode, effort) = match startup {
+        Some(s) => (s.provider, s.model, Some(s.mode), Some(s.effort)),
+        None => (String::new(), String::new(), None, None),
     };
     Choice {
         provider,
         model,
         mode,
-        profile,
         effort,
         resume,
         journal: true,
@@ -285,15 +311,17 @@ fn choice_for(
         additional_roots: Vec::new(),
         lsp_registry,
         auto_compact: true,
-        sandbox: false,
+        sandbox,
+        sandbox_network,
         computer_use,
         budget: None,
+        contract: None,
         checkpoints: true,
-        defer_tools: true,
         keep_background_processes: false,
         headless: false,
         no_lsp: false,
         no_bundled_skills: false,
+        web_search: true,
     }
 }
 
@@ -311,7 +339,7 @@ fn lock<T>(list: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Bumps `changed` whenever a chat's title or busy status changes so remote
 /// clients learn about live updates without polling.
 async fn watch_chat_meta(
-    handle: Arc<SessionHandle>,
+    weak: Weak<SessionHandle>,
     mut events: Receiver<AgentEvent>,
     stop: CancellationToken,
     changed: watch::Sender<u64>,
@@ -322,6 +350,7 @@ async fn watch_chat_meta(
             () = stop.cancelled() => break,
             received = events.recv() => match received {
                 Ok(event) => {
+                    let Some(handle) = weak.upgrade() else { break };
                     let busy = handle.state().busy;
                     let title_set = matches!(event, AgentEvent::TitleSet { .. });
                     if title_set || busy != last_busy {
@@ -330,6 +359,7 @@ async fn watch_chat_meta(
                     }
                 }
                 Err(RecvError::Lagged(_)) => {
+                    let Some(handle) = weak.upgrade() else { break };
                     last_busy = handle.state().busy;
                     changed.send_modify(|count| *count = count.wrapping_add(1));
                 }
@@ -350,7 +380,12 @@ mod tests {
     }
 
     fn host_serving(folder: &Path) -> CliHost {
-        CliHost::new(canonical_projects(&[folder.to_path_buf()]).unwrap(), false)
+        CliHost::new(
+            canonical_projects(&[folder.to_path_buf()]).unwrap(),
+            ComputerUseChoice::default(),
+            false,
+            yaca_core::NetworkMode::Offline,
+        )
     }
 
     #[test]
@@ -434,7 +469,14 @@ mod tests {
 
     #[test]
     fn a_chat_without_a_startup_leaves_the_project_in_charge() {
-        let choice = choice_for(None, None, None, false);
+        let choice = choice_for(
+            None,
+            None,
+            None,
+            ComputerUseChoice::default(),
+            false,
+            yaca_core::NetworkMode::Offline,
+        );
         assert!(choice.provider.is_empty() && choice.model.is_empty());
         assert!(choice.mode.is_none() && choice.effort.is_none());
         assert!(choice.journal);

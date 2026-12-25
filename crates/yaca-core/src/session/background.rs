@@ -106,7 +106,7 @@ impl Background {
             // Asked for before the check: one that finishes between the check
             // and the wait has then already left its signal.
             let signal = self.finished.notified();
-            if enough(&self.state.lock().unwrap()) {
+            if enough(&self.state.lock().unwrap_or_else(|e| e.into_inner())) {
                 return;
             }
             signal.await;
@@ -152,9 +152,34 @@ impl Subagents {
         let shared = self.sender.shared.clone();
         shared.background.sent();
         tokio::spawn(async move {
+            struct PanicGuard {
+                agents: Subagents,
+                shared: std::sync::Arc<super::Shared>,
+                subagent_id: Option<SubagentId>,
+                started: Instant,
+            }
+            impl Drop for PanicGuard {
+                fn drop(&mut self) {
+                    if let Some(id) = self.subagent_id.take() {
+                        let report = self.agents.close_row(
+                            id,
+                            Err(ToolError::failed("subagent task terminated unexpectedly")),
+                            self.started.elapsed().as_millis() as u32,
+                        );
+                        self.shared.background.finish(report);
+                    }
+                }
+            }
             let started = Instant::now();
             let subagent_id = prepared.id.clone();
+            let mut guard = PanicGuard {
+                agents: agents.clone(),
+                shared: shared.clone(),
+                subagent_id: Some(subagent_id.clone()),
+                started,
+            };
             let outcome = agents.execute(prepared, task, &cancel).await;
+            guard.subagent_id = None;
             let report =
                 agents.close_row(subagent_id, outcome, started.elapsed().as_millis() as u32);
             shared.background.finish(report);

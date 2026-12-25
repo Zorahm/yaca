@@ -13,12 +13,15 @@
  * caption on the model's behalf.
  */
 
+import { Image as ImageIcon } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
 
 import { flatRows, MULTI_FILE_TOOLS, type ActionRow } from "../core/feed";
 import { capitalize, t, tp, type Key, type PluralBase } from "../i18n";
 import { baseName, plainPath } from "./format";
-import { actionFailed, pathKey } from "./fileActivity";
+import { actionFailed, inputPath, pathKey } from "./fileActivity";
+import { parseRead } from "./readOutput";
+import { isImagePath } from "./viewer/gallery";
 
 /** Tools whose actions are captioned by the UI, mapped to their present-tense key. */
 const FILE_TOOLS: Record<string, Key> = {
@@ -26,6 +29,7 @@ const FILE_TOOLS: Record<string, Key> = {
   // A read is captioned here as well: which file was read is known exactly,
   // and the name has to be the thing a person can press.
   Read: "act.reading",
+  ReadImage: "act.analyzing_image",
   Write: "act.creating",
   Edit: "act.modifying",
   NotebookEdit: "act.modifying",
@@ -74,6 +78,10 @@ const TOOL_STATUS_KEYS: Record<string, { running: Key; done: Key }> = {
   ComputerObserve: { running: "tool.computer_observe_running", done: "tool.computer_observe_done" },
   ComputerAct: { running: "tool.computer_act_running", done: "tool.computer_act_done" },
   ComputerWindow: { running: "tool.computer_window_running", done: "tool.computer_window_done" },
+  verify_process: { running: "tool.verify_process_running", done: "tool.verify_process_done" },
+  verify_browser: { running: "tool.verify_browser_running", done: "tool.verify_browser_done" },
+  verify_http: { running: "tool.verify_http_running", done: "tool.verify_http_done" },
+  verify_exec: { running: "tool.verify_exec_running", done: "tool.verify_exec_done" },
 };
 
 /** System tools whose live status always uses the friendly dictionary caption rather than raw target/tool. */
@@ -94,6 +102,56 @@ export function liveSystemStatus(rows: ActionRow[]): string | null {
   return null;
 }
 
+function sendBatchCount(row: ActionRow): number {
+  if (
+    row.tool !== "Send" ||
+    typeof row.input !== "object" ||
+    row.input === null ||
+    !Array.isArray((row.input as Record<string, unknown>).files)
+  ) {
+    return 0;
+  }
+  return ((row.input as Record<string, unknown>).files as unknown[]).length;
+}
+
+/**
+ * Returns a present-tense status label for the latest running action in `rows`,
+ * used in the group header when no actions have finished yet.
+ */
+export function liveWorkStatus(rows: ActionRow[]): string | null {
+  const all = flatRows(rows);
+  for (let i = all.length - 1; i >= 0; i -= 1) {
+    const row = all[i];
+    if (row.state !== "running") continue;
+    if (FEED_BACKED_TOOLS.has(row.tool)) {
+      const entry = TOOL_STATUS_KEYS[row.tool];
+      if (entry) return t(entry.running);
+    }
+    if (row.tool === "Move") {
+      const pair = movePaths(row);
+      if (pair) return t("act.moving", { from: baseName(pair.from), to: baseName(pair.to) });
+      return t("tool.move_running");
+    }
+    const batch = sendBatchCount(row);
+    if (batch > 1) return tp("sent.sending_many", batch);
+    const image = isImageRead(row);
+    const form: Key | undefined = image ? "act.analyzing_image" : FILE_TOOLS[row.tool];
+    const name = fileName(row);
+    if (form && name) return t(form, { name });
+    if (row.tool === "WebSearch" && row.target) {
+      return t("tool.web_search_query", { query: row.target });
+    }
+    if (row.tool === "WebFetch" && row.target) {
+      return t("tool.web_fetch_url", { url: row.target });
+    }
+    const entry = TOOL_STATUS_KEYS[row.tool];
+    if (entry) return t(entry.running);
+    if (row.description) return row.description;
+    return t("act.running");
+  }
+  return null;
+}
+
 /**
  * A directory has no `FileFact`: its row is one action over many files, and
  * a fact names one. The caption comes from the tool and the path, the count
@@ -105,12 +163,109 @@ const DIRECTORY_TOOL = "DeleteDir";
 const MARK = "\0";
 
 /**
+ * Whether this row is reading an image file (`Read` on an image, or legacy
+ * `ReadImage`). Completed calls rely on byte-verified `meta.pictures`; running
+ * and failed calls fall back to the path extension.
+ */
+export function isImageRead(row: ActionRow): boolean {
+  if (row.tool === "ReadImage") return true;
+  if (row.tool !== "Read") return false;
+  if (row.state === "done") {
+    if ((row.meta?.pictures?.length ?? 0) > 0) return true;
+    return row.target !== null && isImagePath(row.target) && parseRead(row.output) === null;
+  }
+  return row.target !== null && isImagePath(row.target);
+}
+
+function readTarget(row: ActionRow): string | null {
+  if ((row.tool === "Read" || row.tool === "ReadImage") && row.meta?.pictures?.length) {
+    return row.meta.pictures[0];
+  }
+  return (row.target && row.target.trim() !== "" ? row.target : null) ?? inputPath(row);
+}
+
+function positiveInt(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 1
+    ? Math.floor(value)
+    : null;
+}
+
+function formatLineSpan(from: number, to: number): string {
+  return from === to ? String(from) : `${from}–${to}`;
+}
+
+const SHOWING_LINES = /\[showing lines (\d+)[–-](\d+) of (\d+)\]/;
+
+/**
+ * Returns a compact line range (e.g. `565–594`) for partial `Read` calls,
+ * or `null` when the whole file was read or no range is known.
+ */
+export function readRange(row: ActionRow): string | null {
+  if (row.tool !== "Read" || isImageRead(row)) return null;
+  const input = typeof row.input === "object" && row.input !== null
+    ? (row.input as Record<string, unknown>)
+    : null;
+  const offset = input ? positiveInt(input.offset) : null;
+  const limit = input ? positiveInt(input.limit) : null;
+
+  if (row.state === "running") {
+    if (offset !== null && limit !== null) {
+      return formatLineSpan(offset, offset + limit - 1);
+    }
+    if (offset !== null && offset > 1) return `${offset}…`;
+    if (limit !== null) return formatLineSpan(1, limit);
+    return null;
+  }
+
+  if (row.state !== "done") return null;
+
+  const marker = SHOWING_LINES.exec(row.output);
+  if (marker) {
+    const from = Number(marker[1]);
+    const to = Number(marker[2]);
+    const total = Number(marker[3]);
+    if (from > 1 || to < total) return formatLineSpan(from, to);
+    return null;
+  }
+
+  const parsed = parseRead(row.output);
+  const total = row.meta?.items ?? null;
+  if (parsed && parsed.lines.length > 0) {
+    const first = parsed.lines[0].newLine;
+    const last = parsed.lines[parsed.lines.length - 1].newLine;
+    if (first !== null && last !== null) {
+      if (first > 1 || Boolean(row.meta?.truncated) || (total !== null && last < total)) {
+        return formatLineSpan(first, last);
+      }
+      return null;
+    }
+  }
+
+  if (offset !== null || limit !== null) {
+    const start = offset ?? 1;
+    if (limit !== null) {
+      const rawEnd = start + limit - 1;
+      const end = total !== null ? Math.min(rawEnd, total) : rawEnd;
+      if (start === 1 && total !== null && end >= total && !row.meta?.truncated) {
+        return null;
+      }
+      return formatLineSpan(start, Math.max(start, end));
+    }
+    if (start > 1) {
+      if (total !== null && total >= start) return formatLineSpan(start, total);
+      return `${start}…`;
+    }
+  }
+  return null;
+}
+
+/**
  * A row about one file: a write, an edit, a deletion, a move, a read. Such a
  * row is laid out its own way (`ActionRow`): the counters and the caret stand
  * right after the name, not at the far edge.
  */
 export function isFileRow(row: ActionRow): boolean {
-  return row.fact !== null || (row.tool in FILE_TOOLS && row.target !== null);
+  return row.fact !== null || (row.tool in FILE_TOOLS && readTarget(row) !== null);
 }
 
 /**
@@ -119,7 +274,9 @@ export function isFileRow(row: ActionRow): boolean {
  */
 export function filePath(row: ActionRow): string | null {
   if (row.fact) return row.fact.path;
-  if (row.tool === "Read" && row.state === "done") return row.target;
+  if ((row.tool === "Read" || row.tool === "ReadImage") && row.state === "done") {
+    return readTarget(row);
+  }
   return null;
 }
 
@@ -163,20 +320,82 @@ export function caption(
   }
 }
 
+function commandText(row: ActionRow): string | null {
+  const raw = (row.target && row.target.trim() !== "" ? row.target : null)
+    ?? (typeof row.input === "object" && row.input !== null
+      ? ((row.input as Record<string, unknown>).command ?? (row.input as Record<string, unknown>).cmd)
+      : null);
+  if (typeof raw !== "string") return null;
+  const singleLine = raw.replace(/\s+/g, " ").trim();
+  return singleLine === "" ? null : singleLine;
+}
+
+function movePaths(row: ActionRow): { from: string; to: string } | null {
+  if (typeof row.input !== "object" || row.input === null) return null;
+  const obj = row.input as Record<string, unknown>;
+  const from = typeof obj.from === "string" && obj.from.trim() !== "" ? obj.from.trim() : null;
+  const to = typeof obj.to === "string" && obj.to.trim() !== "" ? obj.to.trim() : null;
+  return from && to ? { from, to } : null;
+}
+
 function failure(row: ActionRow, displayName?: string): ReactNode {
   // Turn cancellation arrives without a message: unfinished tools show "cancelled".
   if (row.message === null) {
     return <span className="row-dim">{t("act.cancelled")}</span>;
   }
   const name = displayName ?? fileName(row);
-  if (!name) return <span className="row-verb-fail">{t("act.failed")}</span>;
-  return withVerb("act.edit_failed", "name", name, "row-verb-fail");
+  if (name) {
+    const key: Key =
+      row.tool === "Read" || row.tool === "ReadImage" ? "act.read_failed" : "act.edit_failed";
+    return withVerb(key, "name", name, "row-verb-fail");
+  }
+  if (row.tool === "Bash") {
+    const cmd = commandText(row);
+    if (cmd) {
+      return withVerbNode(
+        "act.command_failed",
+        "command",
+        <span className="mono-target">{cmd}</span>,
+        "row-verb-fail",
+      );
+    }
+  }
+  if (row.target && row.target.trim() !== "") {
+    return (
+      <>
+        <span className="row-verb-fail">{t("act.failed")}</span>
+        {" · "}
+        <span className="mono-target">{row.target}</span>
+      </>
+    );
+  }
+  return <span className="row-verb-fail">{t("act.failed")}</span>;
 }
 
 function present(row: ActionRow, onOpenFile?: (path: string) => void, displayName?: string): ReactNode {
-  const form = FILE_TOOLS[row.tool];
+  if (row.tool === "Move") {
+    const pair = movePaths(row);
+    if (pair) {
+      return t("act.moving", { from: baseName(pair.from), to: baseName(pair.to) });
+    }
+    return <span className="row-verb">{t("tool.move_running")}</span>;
+  }
+  const batch = sendBatchCount(row);
+  if (batch > 1) return <span className="row-verb">{tp("sent.sending_many", batch)}</span>;
+  const image = isImageRead(row);
+  const form: Key | undefined = image ? "act.analyzing_image" : FILE_TOOLS[row.tool];
   const name = displayName ?? fileName(row);
-  if (form && name) return withName(form, name, onOpenFile, filePath(row) ?? undefined);
+  if (form && name) {
+    const range = readRange(row);
+    return withName(
+      form,
+      name,
+      onOpenFile,
+      filePath(row) ?? undefined,
+      image,
+      range ? <span className="row-range">{range}</span> : undefined,
+    );
+  }
 
   const toolStatus = TOOL_STATUS_KEYS[row.tool];
   if (SYSTEM_CAPTION_TOOLS.has(row.tool) && toolStatus) {
@@ -186,13 +405,23 @@ function present(row: ActionRow, onOpenFile?: (path: string) => void, displayNam
   // The model writes its caption in the past tense (§5.4.1). Rewriting its
   // words into the present tense would invent text for it, so show as-is.
   if (row.description) return row.description;
+  if (row.tool === "WebSearch" && row.target) {
+    return <span className="row-verb">{t("tool.web_search_query", { query: row.target })}</span>;
+  }
+  if (row.tool === "WebFetch" && row.target) {
+    return <span className="row-verb">{t("tool.web_fetch_url", { url: row.target })}</span>;
+  }
   if (row.target) return <span className="mono-target">{row.target}</span>;
   if (toolStatus) return <span className="row-verb">{t(toolStatus.running)}</span>;
   return <span className="mono-target">{row.tool}</span>;
 }
 
 function past(row: ActionRow, onOpenFile?: (path: string) => void, displayName?: string): ReactNode {
-  if (row.tool === "Send" && row.target) return withName("sent.sent", baseName(row.target));
+  if (row.tool === "Send") {
+    const batch = sendBatchCount(row);
+    if (batch > 1) return <span className="row-verb">{tp("sent.sent_many", batch)}</span>;
+    if (row.target) return withName("sent.sent", baseName(row.target));
+  }
   const fact = row.fact;
   if (fact) {
     if (fact.kind === "moved" && fact.movedFrom) {
@@ -213,8 +442,18 @@ function past(row: ActionRow, onOpenFile?: (path: string) => void, displayName?:
   if (row.tool === DIRECTORY_TOOL && row.target) {
     return withName("act.deleted_dir", baseName(row.target));
   }
-  if (row.tool === "Read" && row.target) {
-    return withName("act.read", displayName ?? baseName(row.target), onOpenFile, row.target);
+  const target = readTarget(row);
+  if ((row.tool === "Read" || row.tool === "ReadImage") && target) {
+    const image = isImageRead(row);
+    const range = readRange(row);
+    return withName(
+      image ? "act.analyzed_image" : "act.read",
+      displayName ?? baseName(target),
+      onOpenFile,
+      target,
+      image,
+      range ? <span className="row-range">{range}</span> : undefined,
+    );
   }
 
   const toolStatus = TOOL_STATUS_KEYS[row.tool];
@@ -242,15 +481,25 @@ function withName(
   name: string,
   onOpenFile?: (path: string) => void,
   path?: string,
+  imageIcon = false,
+  suffix?: ReactNode,
 ): ReactNode {
   const [head, ...tail] = t(key, { name: MARK }).split(MARK);
   const rest = tail.join(MARK);
   const words = (text: string) => text && <span className="row-verb">{text}</span>;
+  const icon = imageIcon ? (
+    <ImageIcon size={15} className="row-image-icon" aria-hidden="true" />
+  ) : null;
+  const label = imageIcon ? <span className="row-name-label">{name}</span> : name;
   if (onOpenFile === undefined || path === undefined) {
     return (
       <>
         {words(head)}
-        <span className="row-name">{name}</span>
+        <span className={imageIcon ? "row-name row-name-image" : "row-name"}>
+          {icon}
+          {label}
+        </span>
+        {suffix}
         {words(rest)}
       </>
     );
@@ -262,15 +511,17 @@ function withName(
     <>
       {words(head)}
       <span
-        className="row-name row-name-open"
+        className={imageIcon ? "row-name row-name-open row-name-image" : "row-name row-name-open"}
         title={plainPath(path)}
         onClick={(event) => {
           event.stopPropagation();
           onOpenFile(path);
         }}
       >
-        {name}
+        {icon}
+        {label}
       </span>
+      {suffix}
       {words(rest)}
     </>
   );
@@ -288,19 +539,30 @@ function withVerb(
   value: string,
   className: string,
 ): ReactNode {
+  return withVerbNode(key, slot, value, className);
+}
+
+function withVerbNode(
+  key: Key,
+  slot: string,
+  value: ReactNode,
+  className: string,
+): ReactNode {
   const [head, ...tail] = t(key, { [slot]: MARK }).split(MARK);
+  const rest = tail.join(MARK);
   return (
     <>
-      <span className={className}>{head}</span>
+      {head && <span className={className}>{head}</span>}
       {value}
-      {tail.join(MARK)}
+      {rest && <span className={className}>{rest}</span>}
     </>
   );
 }
 
 function fileName(row: ActionRow): string | null {
   if (row.fact) return baseName(row.fact.path);
-  if (row.tool in FILE_TOOLS && row.target) return baseName(row.target);
+  const target = readTarget(row);
+  if (row.tool in FILE_TOOLS && target) return baseName(target);
   return null;
 }
 
@@ -329,6 +591,12 @@ export function rowFiles(row: ActionRow): number | null {
   const files = fileChildren(row);
   if (files.length > 0) return files.length;
   if (row.tool !== DIRECTORY_TOOL || row.state !== "done") return null;
+  return row.meta?.items ?? null;
+}
+
+/** How many web sources a completed `WebSearch` call returned. */
+export function rowSources(row: ActionRow): number | null {
+  if (row.tool !== "WebSearch" || row.state !== "done") return null;
   return row.meta?.items ?? null;
 }
 
@@ -384,6 +652,9 @@ export function summary(rows: ActionRow[]): Summary {
   let failed = 0;
 
   for (const row of flatRows(rows)) {
+    // Running/pending actions have not happened yet and must not inflate
+    // completed counters in the group header.
+    if (row.state === "running") continue;
     const bad = actionFailed(row);
     // System tools that render their own UI block don't count under generic tool calls unless they failed.
     if (!bad && FEED_BACKED_TOOLS.has(row.tool)) continue;
@@ -391,8 +662,7 @@ export function summary(rows: ActionRow[]): Summary {
     if (!bad && fileChildren(row).length > 0) continue;
     if (bad) failed += 1;
 
-    // Unfinished deletions must not claim "Deleted N files" while waiting for
-    // permission or running; failed/denied deletions count as unsuccessful tools.
+    // Failed/denied deletions did not delete files and count as unsuccessful tools.
     if ((row.tool === "Delete" || row.tool === DIRECTORY_TOOL) && row.state !== "done") {
       if (bad) {
         tools.count += 1;
@@ -418,7 +688,7 @@ export function summary(rows: ActionRow[]): Summary {
           ? modified
           : row.tool === "Delete" || row.tool === DIRECTORY_TOOL
             ? deleted
-            : row.tool === "Read"
+            : row.tool === "Read" || row.tool === "ReadImage"
               ? reads
               : row.tool === "Bash"
                 ? commands
@@ -426,7 +696,9 @@ export function summary(rows: ActionRow[]): Summary {
 
     // A deleted directory counts the files it took: "deleted 14 files" is
     // what happened, and "deleted 1" would not be.
-    const path = row.fact?.path ?? (row.tool === "Read" ? row.target : null);
+    const path =
+      row.fact?.path ??
+      (row.tool === "Read" || row.tool === "ReadImage" ? readTarget(row) : null);
     if (path && row.state === "done") {
       const seen = seenFiles.get(bucket) ?? new Set<string>();
       const key = pathKey(path);

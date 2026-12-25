@@ -5,7 +5,7 @@
 
 use yaca_core::event::AgentEvent;
 use yaca_core::Command;
-use yaca_core::{Effort, Mode, Profile};
+use yaca_core::{Effort, Mode};
 use yaca_remote::protocol::{
     Call, CallError, CallResult, ChatSummary, ClientMessage, DeviceId, HostInfo, Reply,
     ServerMessage, Startup, PROTOCOL_VERSION,
@@ -26,7 +26,6 @@ fn host_info() -> HostInfo {
 fn startup() -> Startup {
     Startup {
         mode: Mode::Auto,
-        profile: Profile::Code,
         provider: "anthropic".to_owned(),
         model: "model-0".to_owned(),
         effort: Effort::High,

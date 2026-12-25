@@ -18,9 +18,12 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::lsp::LspServerSettings;
 use crate::mcp::McpServerSettings;
 use crate::permission::ScopeKey;
+use crate::plugin::{Plugin, PluginScope};
 use crate::settings::{HooksSettings, Settings, VerifySettings};
+use crate::workspace::roots::plain;
 
 /// Where project settings approvals are stored under `<config_dir>`.
 const APPROVALS_FILE: &str = "project-approved.json";
@@ -45,10 +48,23 @@ impl ProjectTrustSummary {
     /// Returns `Some` when `settings` declares at least one executable or
     /// privilege-elevating section, or `None` when the settings are passive.
     pub fn of(settings: &Settings) -> Option<Self> {
-        let hooks = hook_count(settings.hooks());
+        Self::of_session(settings, &[])
+    }
+
+    /// Like [`ProjectTrustSummary::of`], also counting executable
+    /// declarations (hooks, MCP servers, LSP servers) from project-scoped
+    /// plugins.
+    pub fn of_session(settings: &Settings, plugins: &[Plugin]) -> Option<Self> {
+        let mut hooks = hook_count(settings.hooks());
         let has_verify = settings.verify.is_some();
         let rules = settings.permissions.rules.len() as u32;
-        let mcp_servers = settings.mcp_servers.len() as u32;
+        let mut mcp_servers = settings.mcp_servers.len() as u32;
+        for plugin in plugins.iter().filter(|p| p.scope == PluginScope::Project) {
+            hooks = hooks.saturating_add(plugin.hooks.len() as u32);
+            mcp_servers = mcp_servers
+                .saturating_add(plugin.mcp_servers.len() as u32)
+                .saturating_add(plugin.lsp_servers.len() as u32);
+        }
         if hooks == 0 && !has_verify && rules == 0 && mcp_servers == 0 {
             None
         } else {
@@ -70,25 +86,62 @@ fn hook_count(hooks: &HooksSettings) -> u32 {
     total as u32
 }
 
-/// Canonical subset of `Settings` that executes code or grants permissions.
+/// Canonical subset of `Settings` (and project-scoped plugins) that executes
+/// code or grants permissions.
 #[derive(Serialize)]
 struct Privileged<'a> {
     hooks: Option<&'a HooksSettings>,
     verify: Option<&'a VerifySettings>,
     rules: &'a [ScopeKey],
     mcp_servers: &'a BTreeMap<String, McpServerSettings>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    plugins: Vec<PrivilegedPlugin<'a>>,
+}
+
+#[derive(Serialize)]
+struct PrivilegedPlugin<'a> {
+    id: &'a str,
+    root: String,
+    hooks: Vec<String>,
+    mcp_servers: &'a BTreeMap<String, McpServerSettings>,
+    lsp_servers: &'a BTreeMap<String, LspServerSettings>,
 }
 
 /// BLAKE3 fingerprint of the executable and privilege-elevating sections of
 /// `settings`. Passive fields (mode, model, shadow exclusions, permission
 /// denies, budget caps) are excluded so changing them does not revoke trust.
 pub fn fingerprint(settings: &Settings) -> String {
+    fingerprint_session(settings, &[])
+}
+
+/// Like [`fingerprint`], also hashing executable declarations from
+/// project-scoped plugins so adding or altering a project plugin invalidates
+/// prior approval.
+pub fn fingerprint_session(settings: &Settings, plugins: &[Plugin]) -> String {
     let hooks = settings.hooks.as_ref().filter(|h| hook_count(h) > 0);
+    let mut plugin_entries: Vec<PrivilegedPlugin<'_>> = plugins
+        .iter()
+        .filter(|p| {
+            p.scope == PluginScope::Project
+                && (!p.hooks.is_empty()
+                    || !p.mcp_servers.is_empty()
+                    || !p.lsp_servers.is_empty())
+        })
+        .map(|p| PrivilegedPlugin {
+            id: &p.id,
+            root: plain(&p.root),
+            hooks: p.hooks.iter().map(|h| format!("{h:?}")).collect(),
+            mcp_servers: &p.mcp_servers,
+            lsp_servers: &p.lsp_servers,
+        })
+        .collect();
+    plugin_entries.sort_by(|a, b| (a.id, &a.root).cmp(&(b.id, &b.root)));
     let payload = Privileged {
         hooks,
         verify: settings.verify.as_ref(),
         rules: &settings.permissions.rules,
         mcp_servers: &settings.mcp_servers,
+        plugins: plugin_entries,
     };
     let text = serde_json::to_string(&payload).unwrap_or_default();
     blake3::hash(text.as_bytes()).to_hex().to_string()
@@ -124,10 +177,16 @@ impl ProjectApprovals {
     /// Returns `true` when `settings` has no privileged sections or when its
     /// current fingerprint has been explicitly approved for this project.
     pub fn is_approved(&self, settings: &Settings) -> bool {
-        if ProjectTrustSummary::of(settings).is_none() {
+        self.is_approved_session(settings, &[])
+    }
+
+    /// Like [`ProjectApprovals::is_approved`], also checking project-scoped
+    /// plugins.
+    pub fn is_approved_session(&self, settings: &Settings, plugins: &[Plugin]) -> bool {
+        if ProjectTrustSummary::of_session(settings, plugins).is_none() {
             return true;
         }
-        let wanted = fingerprint(settings);
+        let wanted = fingerprint_session(settings, plugins);
         self.book()
             .get(&self.project)
             .is_some_and(|saved| *saved == wanted)
@@ -135,14 +194,20 @@ impl ProjectApprovals {
 
     /// Records approval for the current privileged sections of `settings`.
     pub fn record(&self, settings: &Settings) {
+        self.record_session(settings, &[]);
+    }
+
+    /// Like [`ProjectApprovals::record`], also fingerprinting project-scoped
+    /// plugins.
+    pub fn record_session(&self, settings: &Settings, plugins: &[Plugin]) {
         let Some(file) = &self.file else {
             return;
         };
         let mut book = self.book();
-        if ProjectTrustSummary::of(settings).is_none() {
+        if ProjectTrustSummary::of_session(settings, plugins).is_none() {
             book.remove(&self.project);
         } else {
-            book.insert(self.project.clone(), fingerprint(settings));
+            book.insert(self.project.clone(), fingerprint_session(settings, plugins));
         }
         let written = file
             .parent()

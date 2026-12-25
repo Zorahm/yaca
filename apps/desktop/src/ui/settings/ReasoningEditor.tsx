@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { ModelInfo } from "../../core/client";
 import { EFFORT_KEY, EFFORT_LEVELS, effortLevels } from "../../core/reasoning";
 import { t } from "../../i18n";
@@ -10,6 +11,7 @@ export function ReasoningEditor({
   model: ModelInfo;
   onUpdate: (model: ModelInfo) => void;
 }) {
+  const [customizing, setCustomizing] = useState(false);
   const levels = effortLevels(model);
   const configuredLevels = effortLevels({ ...model, supportsEffort: true });
   const unknownLevels =
@@ -28,14 +30,15 @@ export function ReasoningEditor({
             {t("prov.effort_enabled")}
           </button>
         )}
-        {levels.map((level) => (
+        {/* The pills of the open customizer already say which levels are allowed. */}
+        {!customizing && levels.map((level) => (
           <span key={level} className="chip-cap">
             {t(EFFORT_KEY[level])}
           </span>
         ))}
         {unknownLevels && <span className="prov-api-hint">{t("prov.effort_unknown")}</span>}
       </div>
-      <details>
+      <details onToggle={(event) => setCustomizing(event.currentTarget.open)}>
         <summary>{t("prov.effort_customize")}</summary>
         <div className="prov-effort-controls">
           {EFFORT_LEVELS.map((level) => {

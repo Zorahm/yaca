@@ -78,14 +78,11 @@ async fn the_tool_is_offered_only_where_there_is_a_server_to_ask() {
         let mut rx = handle.subscribe();
         ask(&handle, "hello").await;
         turn(&mut rx).await;
-        let search = provider.seen.lock().unwrap()[0]
+        let has_lsp = provider.seen.lock().unwrap()[0]
             .tools
             .iter()
-            .find(|t| t.name == "ToolSearch")
-            .expect("ToolSearch is offered")
-            .description
-            .clone();
-        assert_eq!(search.contains("- Lsp:"), expected, "{search}");
+            .any(|t| t.name == "Lsp");
+        assert_eq!(has_lsp, expected);
     }
 }
 

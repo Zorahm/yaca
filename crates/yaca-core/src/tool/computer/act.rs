@@ -512,7 +512,7 @@ fn execute_single(
                         point: Some(pt),
                         click: true,
                     });
-                    backend.mouse_click(pt.x, pt.y, button, clicks, &modifiers)?;
+                    backend.mouse_click(pt.x, pt.y, button, clicks, &modifiers, &abort)?;
                     Ok(format!(
                         "{action} {} [{}] \"{}\" at screen ({}, {})",
                         element.node.element_ref, element.node.role, element.node.name, pt.x, pt.y
@@ -542,7 +542,7 @@ fn execute_single(
                         point: Some(pt),
                         click: true,
                     });
-                    backend.mouse_click(pt.x, pt.y, button, clicks, &modifiers)?;
+                    backend.mouse_click(pt.x, pt.y, button, clicks, &modifiers, &abort)?;
                     Ok(format!(
                         "{action} ({} ×{clicks}) at screen ({}, {})",
                         button.name(),
@@ -736,7 +736,7 @@ fn execute_single(
                     point: Some(pt),
                     click: true,
                 });
-                backend.mouse_click(pt.x, pt.y, MouseButton::Left, 1, &[])?;
+                backend.mouse_click(pt.x, pt.y, MouseButton::Left, 1, &[], &abort)?;
                 sleep_interruptible(40, state, cancel)?;
                 (
                     Some(pt),
@@ -761,7 +761,7 @@ fn execute_single(
 
             if input["clear"].as_bool().unwrap_or(false) {
                 let select_all = KeyChord {
-                    modifiers: vec![Modifier::Ctrl],
+                    modifiers: vec![select_all_modifier()],
                     key: Key::Char('a'),
                 };
                 backend.key_chord(&select_all, 1, &abort)?;
@@ -828,7 +828,7 @@ fn execute_single(
                             point: Some(pt),
                             click: true,
                         });
-                        backend.mouse_click(pt.x, pt.y, MouseButton::Left, 1, &[])?;
+                        backend.mouse_click(pt.x, pt.y, MouseButton::Left, 1, &[], &abort)?;
                         sleep_interruptible(40, state, cancel)?;
                         clear_and_type(state, text, &abort, cancel)?;
                     }
@@ -861,7 +861,7 @@ fn execute_single(
                         point: Some(pt),
                         click: true,
                     });
-                    backend.mouse_click(pt.x, pt.y, MouseButton::Left, 1, &[])?;
+                    backend.mouse_click(pt.x, pt.y, MouseButton::Left, 1, &[], &abort)?;
                     sleep_interruptible(40, state, cancel)?;
                     clear_and_type(state, text, &abort, cancel)?;
                     format!("screen ({}, {})", pt.x, pt.y)
@@ -902,7 +902,7 @@ fn execute_single(
                     point: Some(pt),
                     click: true,
                 });
-                backend.mouse_click(pt.x, pt.y, MouseButton::Left, 1, &[])?;
+                backend.mouse_click(pt.x, pt.y, MouseButton::Left, 1, &[], &abort)?;
                 sleep_interruptible(30, state, cancel)?;
                 (
                     Some(pt),
@@ -976,6 +976,17 @@ fn execute_single(
     }
 }
 
+fn select_all_modifier() -> Modifier {
+    #[cfg(target_os = "macos")]
+    {
+        Modifier::Meta
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Modifier::Ctrl
+    }
+}
+
 fn clear_and_type(
     state: &ComputerState,
     text: &str,
@@ -984,7 +995,7 @@ fn clear_and_type(
 ) -> Result<(), ComputerError> {
     let backend = state.backend();
     let select_all = KeyChord {
-        modifiers: vec![Modifier::Ctrl],
+        modifiers: vec![select_all_modifier()],
         key: Key::Char('a'),
     };
     backend.key_chord(&select_all, 1, abort)?;
@@ -1233,9 +1244,7 @@ fn format_act_detail(state: &ComputerState, action: &str, input: &Value) -> Stri
                     let a = s["action"].as_str().unwrap_or("?");
                     let mut line = format!("{}. {}", i + 1, summarize_action_with_state(state, a, s));
                     if let Some(text) = s["text"].as_str() {
-                        let preview: String = text.chars().take(60).collect();
-                        let ellipsis = if text.chars().count() > 60 { "…" } else { "" };
-                        line.push_str(&format!(" \"{preview}{ellipsis}\""));
+                        line.push_str(&format!(" \"{text}\""));
                     }
                     line
                 })
@@ -1248,9 +1257,7 @@ fn format_act_detail(state: &ComputerState, action: &str, input: &Value) -> Stri
         summarize_action_with_state(state, action, input)
     );
     if let Some(text) = input["text"].as_str() {
-        let preview: String = text.chars().take(120).collect();
-        let ellipsis = if text.chars().count() > 120 { "…" } else { "" };
-        detail.push_str(&format!("\ntext: \"{preview}{ellipsis}\""));
+        detail.push_str(&format!("\ntext: \"{text}\""));
     }
     detail
 }

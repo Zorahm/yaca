@@ -25,6 +25,7 @@ const MAX_LINE_BYTES: usize = 8 * 1024;
 #[derive(Default)]
 pub struct Utf8Stream {
     tail: Vec<u8>,
+    ansi: AnsiStripper,
 }
 
 impl Utf8Stream {
@@ -56,7 +57,7 @@ impl Utf8Stream {
                         Some(bad) => {
                             if let Some(text) = legacy::decode(&buf) {
                                 self.tail.clear();
-                                return text;
+                                return self.ansi.push(&text);
                             }
                             out.push(char::REPLACEMENT_CHARACTER);
                             at += bad;
@@ -67,17 +68,171 @@ impl Utf8Stream {
         }
 
         self.tail = buf[at..].to_vec();
-        out
+        self.ansi.push(&out)
     }
 
     /// The pipe closed. Whatever is left will never be completed.
     pub fn flush(&mut self) -> String {
-        if self.tail.is_empty() {
-            return String::new();
-        }
-        let tail = std::mem::take(&mut self.tail);
-        legacy::decode(&tail).unwrap_or_else(|| String::from_utf8_lossy(&tail).into_owned())
+        let mut out = if self.tail.is_empty() {
+            String::new()
+        } else {
+            let tail = std::mem::take(&mut self.tail);
+            let decoded = legacy::decode(&tail)
+                .unwrap_or_else(|| String::from_utf8_lossy(&tail).into_owned());
+            self.ansi.push(&decoded)
+        };
+        out.push_str(&self.ansi.flush());
+        out
     }
+}
+
+/// Maximum bytes held while waiting for an escape sequence terminator.
+const MAX_ANSI_SEQ_LEN: usize = 256;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum AnsiState {
+    #[default]
+    Plain,
+    /// Just saw `\x1b`.
+    Esc,
+    /// Inside a CSI sequence (`\x1b[` or `\u{009B}`).
+    Csi,
+    /// Inside an OSC sequence (`\x1b]`), ends at BEL or ST (`\x1b\\`).
+    Osc,
+    /// Inside an OSC sequence after `\x1b`, expecting `\\`.
+    OscEsc,
+    /// Inside a DCS/SOS/PM/APC string (`\x1bP`/`X`/`^`/`_`), ends at ST (`\x1b\\`).
+    StString,
+    /// Inside a DCS/SOS/PM/APC string after `\x1b`, expecting `\\`.
+    StStringEsc,
+    /// Inside a 2+ byte ESC sequence with intermediate bytes (`0x20..=0x2F`).
+    EscIntermediate,
+}
+
+/// Streaming ANSI/VT100 escape sequence stripper.
+///
+/// Sequences may be split across pipe reads; state is preserved across `push`
+/// calls so partial escapes never leak into model output or the UI.
+#[derive(Default)]
+pub struct AnsiStripper {
+    state: AnsiState,
+    seq_len: usize,
+}
+
+impl AnsiStripper {
+    pub fn push(&mut self, text: &str) -> String {
+        if self.state == AnsiState::Plain && !text.contains('\x1b') && !text.contains('\u{009B}') {
+            return text.to_owned();
+        }
+        let mut out = String::with_capacity(text.len());
+        for ch in text.chars() {
+            match self.state {
+                AnsiState::Plain => {
+                    if ch == '\x1b' {
+                        self.state = AnsiState::Esc;
+                        self.seq_len = 1;
+                    } else if ch == '\u{009B}' {
+                        self.state = AnsiState::Csi;
+                        self.seq_len = 1;
+                    } else {
+                        out.push(ch);
+                    }
+                }
+                AnsiState::Esc => {
+                    self.seq_len += 1;
+                    match ch {
+                        '[' => self.state = AnsiState::Csi,
+                        ']' => self.state = AnsiState::Osc,
+                        'P' | 'X' | '^' | '_' => self.state = AnsiState::StString,
+                        ' '..='/' => self.state = AnsiState::EscIntermediate,
+                        '0'..='~' => self.reset(),
+                        '\x1b' => self.seq_len = 1,
+                        _ => {
+                            self.reset();
+                            out.push(ch);
+                        }
+                    }
+                }
+                AnsiState::EscIntermediate => {
+                    self.seq_len += 1;
+                    if (' '..='/').contains(&ch) && self.seq_len < MAX_ANSI_SEQ_LEN {
+                        // Still reading intermediate bytes.
+                    } else {
+                        self.reset();
+                        if !('0'..='~').contains(&ch) {
+                            out.push(ch);
+                        }
+                    }
+                }
+                AnsiState::Csi => {
+                    self.seq_len += 1;
+                    if ('@'..='~').contains(&ch) {
+                        self.reset();
+                    } else if self.seq_len >= MAX_ANSI_SEQ_LEN
+                        || !(' '..='?').contains(&ch)
+                    {
+                        self.reset();
+                        if ch == '\x1b' {
+                            self.state = AnsiState::Esc;
+                            self.seq_len = 1;
+                        } else {
+                            out.push(ch);
+                        }
+                    }
+                }
+                AnsiState::Osc => {
+                    self.seq_len += 1;
+                    if ch == '\x07' {
+                        self.reset();
+                    } else if ch == '\x1b' {
+                        self.state = AnsiState::OscEsc;
+                    } else if self.seq_len >= MAX_ANSI_SEQ_LEN {
+                        self.reset();
+                    }
+                }
+                AnsiState::OscEsc => {
+                    if ch == '\\' {
+                        self.reset();
+                    } else {
+                        self.state = AnsiState::Osc;
+                    }
+                }
+                AnsiState::StString => {
+                    self.seq_len += 1;
+                    if ch == '\x1b' {
+                        self.state = AnsiState::StStringEsc;
+                    } else if self.seq_len >= MAX_ANSI_SEQ_LEN {
+                        self.reset();
+                    }
+                }
+                AnsiState::StStringEsc => {
+                    if ch == '\\' {
+                        self.reset();
+                    } else {
+                        self.state = AnsiState::StString;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Drops any incomplete trailing escape sequence when the stream ends.
+    pub fn flush(&mut self) -> String {
+        self.reset();
+        String::new()
+    }
+
+    fn reset(&mut self) {
+        self.state = AnsiState::Plain;
+        self.seq_len = 0;
+    }
+}
+
+/// Removes ANSI/VT100 escape sequences from a complete string.
+pub fn strip_ansi(text: &str) -> String {
+    let mut stripper = AnsiStripper::default();
+    stripper.push(text)
 }
 
 /// Output that is not UTF-8, read the way the platform meant it.
@@ -441,5 +596,25 @@ mod tests {
         // The budget is a promise, not a suggestion: the marker is the only
         // thing allowed past it.
         assert!(text.len() < 800, "got {} bytes", text.len());
+    }
+
+    #[test]
+    fn ansi_sequences_are_stripped_even_across_chunk_boundaries() {
+        assert_eq!(
+            strip_ansi("\x1b[1m\x1b[32m✓\x1b[39m\x1b[22m \x1b[2m(49 tests)\x1b[22m"),
+            "✓ (49 tests)"
+        );
+        assert_eq!(
+            strip_ansi("\x1b]8;;https://example.com\x07link\x1b]8;;\x07\x1b(B"),
+            "link"
+        );
+
+        let mut stream = Utf8Stream::default();
+        let mut out = String::new();
+        out.push_str(&stream.push(b"ok \x1b["));
+        out.push_str(&stream.push(b"32;1mpass"));
+        out.push_str(&stream.push(b"\x1b[0m\n"));
+        out.push_str(&stream.flush());
+        assert_eq!(out, "ok pass\n");
     }
 }

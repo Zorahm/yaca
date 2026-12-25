@@ -102,7 +102,7 @@ pub(crate) fn adopt_key(old_service: &str, new_service: &str, provider: &str) {
 /// PascalCase identifiers on read so disk data continues to work.
 pub fn canonical_tool_name(name: &str) -> &str {
     match name {
-        "read_file" => "Read",
+        "read_file" | "read_image" | "ReadImage" => "Read",
         "grep" => "Grep",
         "glob" => "Glob",
         "write_file" => "Write",
@@ -112,6 +112,7 @@ pub fn canonical_tool_name(name: &str) -> &str {
         "bash" => "Bash",
         "bash_output" => "BashOutput",
         "web_fetch" => "WebFetch",
+        "web_search" => "WebSearch",
         "todo_write" => "TodoWrite",
         "exit_plan_mode" => "ExitPlanMode",
         other => other,
@@ -126,6 +127,8 @@ mod tests {
     #[test]
     fn old_tool_names_map_to_new_ones() {
         assert_eq!(canonical_tool_name("read_file"), "Read");
+        assert_eq!(canonical_tool_name("read_image"), "Read");
+        assert_eq!(canonical_tool_name("ReadImage"), "Read");
         assert_eq!(canonical_tool_name("grep"), "Grep");
         assert_eq!(canonical_tool_name("glob"), "Glob");
         assert_eq!(canonical_tool_name("write_file"), "Write");

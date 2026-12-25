@@ -10,24 +10,34 @@ use std::path::PathBuf;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
+use tokio::sync::broadcast::error::RecvError;
 use yaca_core::event::{AgentEvent, StopReason};
 use yaca_core::id::SessionId;
 use yaca_core::mcp::McpStatus;
 use yaca_core::process::ProcessState;
-use yaca_core::{Command, Effort, Mode, PermissionAnswer, Profile};
+use yaca_core::{Command, Effort, Mode, PermissionAnswer};
 
-use session_config::{session_config, Choice};
+use session_config::{session_config, Choice, ComputerUseFlags};
 
+mod chatgpt;
 mod lsp;
 mod mcp;
 mod plugins;
+mod sandbox;
 mod serve;
 mod session_config;
 mod sessions;
 mod skills;
+mod update;
+mod verify;
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
+    /// Sign in with a ChatGPT subscription (OAuth 2.0 + PKCE) and manage profiles.
+    Chatgpt {
+        #[command(subcommand)]
+        action: chatgpt::Action,
+    },
     /// List language servers, install one, or change its remembered project switch.
     Lsp {
         #[command(subcommand)]
@@ -53,9 +63,11 @@ enum Cmd {
         logout: Option<String>,
     },
 
-    /// List the skills the project and you have, and what is wrong with the
-    /// ones that did not load.
-    Skills,
+    /// List, install (`npx skills add`-style), update, remove, or search skills.
+    Skills {
+        #[command(subcommand)]
+        action: Option<skills::Action>,
+    },
 
     /// List your plugins — Yaca's own and those Claude Code installed — and
     /// turn one on or off for the chats opened after this.
@@ -71,6 +83,19 @@ enum Cmd {
     /// Serve this machine's projects to a phone, with no window open, until
     /// Ctrl+C. The phone pairs with the QR code the command prints.
     Serve(serve::Options),
+
+    /// Ask GitHub whether a newer Yaca release exists for this build's
+    /// channel, and print it with its changelog. Nothing is installed.
+    CheckUpdate,
+
+    /// Inspect, approve, audit, or manage the OS sandbox and WFP network broker.
+    Sandbox {
+        #[command(subcommand)]
+        action: sandbox::Action,
+    },
+
+    /// Launch Yaca Verify runtime verification against the project.
+    Verify(verify::Options),
 }
 
 #[derive(Parser, Debug)]
@@ -101,11 +126,9 @@ struct Args {
 
     /// plan | manual | auto | edits — session mode (§8).
     ///
-    /// The default is the same as the window's: the CLI cannot have its own,
-    /// or it would test a different core than the one running under the
-    /// interface.
-    #[arg(long, default_value = "auto")]
-    mode: String,
+    /// Without it, the project's `.yaca/settings.json` decides, then the core's default.
+    #[arg(long)]
+    mode: Option<String>,
 
     /// What to do with permission requests: deny | allow.
     ///
@@ -114,17 +137,9 @@ struct Args {
     #[arg(long, default_value = "deny")]
     permissions: String,
 
-    /// low | medium | high | extra | max
-    #[arg(short, long, default_value = "extra")]
-    effort: String,
-
-    /// code | chat — what the run is for (§7.1).
-    ///
-    /// `code` is the default, as in the window. `chat` is a chat about the
-    /// person's documents: the same tools, without the language server and the
-    /// notebook, and a prompt about Word, Excel and PowerPoint instead of source.
-    #[arg(long, default_value = "code")]
-    profile: String,
+    /// auto | none | minimal | low | medium | high | extra | max
+    #[arg(short, long)]
+    effort: Option<String>,
 
     /// Work in a git worktree of this run's own, on branch `yaca/<session>`.
     ///
@@ -160,15 +175,22 @@ struct Args {
     #[arg(long)]
     trust_project: bool,
 
-    /// Run shell commands inside an OS sandbox (`bwrap` on Linux,
-    /// `sandbox-exec` on macOS, strict Job Object UI limits on Windows).
+    /// Run shell commands inside an OS sandbox (Windows AppContainer + Job
+    /// Objects, `bwrap` on Linux, `sandbox-exec` on macOS).
     #[arg(long)]
     sandbox: bool,
 
-    /// Enable OS-level Computer Use tools (screenshots, accessibility tree,
-    /// mouse/keyboard emulation, and window management).
+    /// Network mode for sandboxed commands: `offline` (zero-UAC default) or
+    /// `allowlist-proxy` (requires `yaca-net-broker` on Windows).
+    #[arg(long, value_name = "MODE", default_value = "offline")]
+    sandbox_network: String,
+
+    /// Approve `.yaca/sandbox.toml` via TOFU SHA-256 for this project.
     #[arg(long)]
-    computer_use: bool,
+    trust_sandbox: bool,
+
+    #[command(flatten)]
+    computer_use: ComputerUseFlags,
 
     /// Disable automatic context compaction when the context window fills up.
     #[arg(long)]
@@ -187,10 +209,9 @@ struct Args {
     #[arg(long)]
     no_bundled_skills: bool,
 
-    /// Send all tool schemas up front instead of deferring secondary and MCP
-    /// tools behind `ToolSearch`.
+    /// Disable local keyless web search (`WebSearch`).
     #[arg(long)]
-    no_defer_tools: bool,
+    no_web_search: bool,
 
     /// Keep running background commands alive when `yaca` exits (for servers
     /// or daemons started during a headless task).
@@ -204,6 +225,26 @@ struct Args {
     /// Hard total token cap for this session/run.
     #[arg(long, value_name = "TOKENS")]
     max_tokens: Option<u64>,
+
+    /// Path to a JSON task contract file (`goal`, `scope`, `never`, `checks`, `criteria`).
+    #[arg(long, value_name = "FILE")]
+    contract: Option<PathBuf>,
+
+    /// Task contract goal (combines with or overrides `--contract`).
+    #[arg(long, value_name = "TEXT")]
+    goal: Option<String>,
+
+    /// Allowed write-scope glob pattern for this task (repeatable, e.g. `src/api/**`).
+    #[arg(long = "scope", value_name = "GLOB")]
+    scope: Vec<String>,
+
+    /// Forbidden write glob pattern for this task (repeatable, e.g. `db/**`).
+    #[arg(long = "never", value_name = "GLOB")]
+    never: Vec<String>,
+
+    /// Shell verification command (`done_when`) that must exit 0 before the turn finishes (repeatable).
+    #[arg(long = "done-when", value_name = "CMD")]
+    done_when: Vec<String>,
 }
 
 #[tokio::main]
@@ -218,6 +259,7 @@ async fn main() -> Result<()> {
     let args = Args::parse();
 
     match args.command {
+        Some(Cmd::Chatgpt { action }) => return chatgpt::run(action).await,
         Some(Cmd::Lsp { action }) => return lsp::run(&args.project, action).await,
         Some(Cmd::Session(cmd)) => return sessions::run(&args.project, cmd),
         Some(Cmd::Mcp {
@@ -225,13 +267,16 @@ async fn main() -> Result<()> {
             login,
             logout,
         }) => return mcp::run(&args.project, approve, login, logout).await,
-        Some(Cmd::Skills) => return skills::run(&args.project),
+        Some(Cmd::Skills { action }) => return skills::run(&args.project, action),
         Some(Cmd::Plugins {
             action,
             enable,
             disable,
-        }) => return plugins::run(action, enable, disable),
+        }) => return plugins::run(&args.project, action, enable, disable),
         Some(Cmd::Serve(options)) => return serve::run(&args.project, options).await,
+        Some(Cmd::CheckUpdate) => return update::run().await,
+        Some(Cmd::Sandbox { action }) => return sandbox::run(&args.project, action),
+        Some(Cmd::Verify(options)) => return verify::run(&args.project, options).await,
         None => {}
     }
     let prompt = args
@@ -262,6 +307,39 @@ async fn main() -> Result<()> {
         b.validate().map_err(|why| anyhow::anyhow!("{why}"))?;
     }
 
+    let mut contract: Option<yaca_core::TaskContract> = match &args.contract {
+        Some(path) => {
+            let raw = std::fs::read_to_string(path)
+                .with_context(|| format!("cannot read contract file {}", path.display()))?;
+            let parsed: yaca_core::TaskContract = serde_json::from_str(&raw)
+                .with_context(|| format!("invalid contract JSON in {}", path.display()))?;
+            Some(parsed)
+        }
+        None => None,
+    };
+    if args.goal.is_some()
+        || !args.scope.is_empty()
+        || !args.never.is_empty()
+        || !args.done_when.is_empty()
+    {
+        let c = contract.get_or_insert_with(Default::default);
+        if let Some(goal) = args.goal {
+            c.goal = goal;
+        }
+        c.scope.extend(args.scope);
+        c.never.extend(args.never);
+        c.checks
+            .extend(args.done_when.into_iter().map(|command| yaca_core::ContractCheck {
+                command,
+                cwd: None,
+                timeout_secs: None,
+            }));
+    }
+    if let Some(c) = contract.take() {
+        let compiled = c.compile().map_err(|why| anyhow::anyhow!("{why}"))?;
+        contract = Some(compiled.contract().clone());
+    }
+
     let allow_everything = match args.permissions.as_str() {
         "allow" => true,
         "deny" => false,
@@ -274,9 +352,8 @@ async fn main() -> Result<()> {
         Choice {
             provider: args.provider.unwrap_or_default(),
             model: args.model.unwrap_or_default(),
-            mode: Some(parse_mode(&args.mode)?),
-            profile: Some(parse_profile(&args.profile)?),
-            effort: Some(parse_effort(&args.effort)?),
+            mode: args.mode.as_deref().map(parse_mode).transpose()?,
+            effort: args.effort.as_deref().map(parse_effort).transpose()?,
             resume: args.resume.map(SessionId::from),
             journal,
             isolate: args.isolate,
@@ -284,18 +361,21 @@ async fn main() -> Result<()> {
             lsp_registry: None,
             auto_compact: !args.no_auto_compact,
             sandbox: args.sandbox,
-            computer_use: args.computer_use,
+            sandbox_network: parse_sandbox_network(&args.sandbox_network)?,
+            computer_use: args.computer_use.resolve()?,
             budget,
+            contract,
             checkpoints: !args.no_checkpoints,
-            defer_tools: !args.no_defer_tools,
             keep_background_processes: args.keep_background,
             headless: true,
             no_lsp: args.no_lsp,
             no_bundled_skills: args.no_bundled_skills,
+            web_search: !args.no_web_search,
         },
     )?;
 
     let handle = yaca_core::spawn(config, provider)?;
+    let mut events = handle.subscribe();
     if handle.state().project_trust_pending.is_some() {
         if args.trust_project {
             handle.send(Command::ApproveProjectSettings).await?;
@@ -306,7 +386,15 @@ async fn main() -> Result<()> {
             );
         }
     }
-    let mut events = handle.subscribe();
+    if handle.state().sandbox_trust_pending.is_some() {
+        if args.trust_sandbox {
+            handle.send(Command::ApproveSandboxManifest).await?;
+        } else {
+            eprintln!(
+                "warning: .yaca/sandbox.toml is untrusted; pass --trust-sandbox or run 'yaca sandbox approve'"
+            );
+        }
+    }
 
     if allow_everything {
         // Turn on bypass before the first turn so Auto mode does not burn an
@@ -322,17 +410,41 @@ async fn main() -> Result<()> {
         .await?;
 
     let mut out = std::io::stdout().lock();
+    let mut in_inline = false;
     loop {
-        let event = events
-            .recv()
-            .await
-            .context("cannot read the turn's event stream")?;
+        let event = match events.recv().await {
+            Ok(event) => event,
+            Err(RecvError::Lagged(n)) => {
+                tracing::warn!(dropped = n, "CLI event stream lagged");
+                if !handle.state().busy {
+                    if in_inline {
+                        writeln!(out)?;
+                        out.flush()?;
+                    }
+                    return Ok(());
+                }
+                continue;
+            }
+            Err(RecvError::Closed) => bail!("event stream closed before the turn finished"),
+        };
         if args.jsonl {
             serde_json::to_writer(&mut out, &event)?;
             out.write_all(b"\n")?;
             out.flush()?;
-        } else if let Some(line) = human(&event) {
-            writeln!(out, "{line}")?;
+        } else if let Some(rendered) = human(&event) {
+            match rendered {
+                HumanOutput::Inline(text) => {
+                    write!(out, "{text}")?;
+                    in_inline = true;
+                }
+                HumanOutput::Line(line) => {
+                    if in_inline {
+                        writeln!(out)?;
+                        in_inline = false;
+                    }
+                    writeln!(out, "{line}")?;
+                }
+            }
             out.flush()?;
         }
 
@@ -387,14 +499,6 @@ async fn main() -> Result<()> {
     }
 }
 
-fn parse_profile(s: &str) -> Result<Profile> {
-    Ok(match s {
-        "code" => Profile::Code,
-        "chat" => Profile::Chat,
-        other => anyhow::bail!("unknown profile: {other}"),
-    })
-}
-
 fn parse_mode(s: &str) -> Result<Mode> {
     Ok(match s {
         "plan" => Mode::Plan,
@@ -407,6 +511,9 @@ fn parse_mode(s: &str) -> Result<Mode> {
 
 fn parse_effort(s: &str) -> Result<Effort> {
     Ok(match s {
+        "auto" => Effort::Auto,
+        "none" => Effort::None,
+        "minimal" => Effort::Minimal,
         "low" => Effort::Low,
         "medium" => Effort::Medium,
         "high" => Effort::High,
@@ -427,51 +534,81 @@ fn checkpoint_reason(reason: &yaca_core::CheckpointReason) -> String {
     }
 }
 
+enum HumanOutput {
+    Inline(String),
+    Line(String),
+}
+
 /// The human-readable form. Deliberately rough: this is not the feed, just a
 /// window on the stream.
-fn human(event: &AgentEvent) -> Option<String> {
+fn human(event: &AgentEvent) -> Option<HumanOutput> {
     Some(match event {
-        AgentEvent::TextDelta { text, .. } => text.clone(),
+        AgentEvent::TextDelta { text, .. } => return Some(HumanOutput::Inline(text.clone())),
         AgentEvent::RouteDecided {
             route,
             provider,
             model,
             ..
-        } => format!(
+        } => HumanOutput::Line(format!(
             "\x1b[2mRoute: {} → {provider}/{model}\x1b[0m",
             route.as_deref().unwrap_or("default")
-        ),
-        AgentEvent::ThinkingDelta { text, .. } => format!("\x1b[2m{text}\x1b[0m"),
+        )),
+        AgentEvent::ThinkingDelta { text, .. } => {
+            return Some(HumanOutput::Inline(format!("\x1b[2m{text}\x1b[0m")));
+        }
         AgentEvent::ToolCallStarted {
             tool,
             description,
             target,
             ..
-        } => {
+        } => HumanOutput::Line(if tool == "WebSearch" && description.is_none() {
+            let q = target.as_deref().unwrap_or("");
+            format!("\n\x1b[33m● Searching web:\x1b[0m \x1b[2m\"{q}\"...\x1b[0m")
+        } else if tool == "WebFetch" && description.is_none() {
+            let url = target.as_deref().unwrap_or("");
+            format!("\n\x1b[33m● Reading URL:\x1b[0m \x1b[2m{url}\x1b[0m")
+        } else {
             let label = description.clone().unwrap_or_else(|| tool.clone());
             let target_text = target.as_deref().unwrap_or("");
             format!("\n\x1b[33m● {label}\x1b[0m \x1b[2m{target_text}\x1b[0m")
-        }
+        }),
         // Tool output as it arrives — the very point of command streaming:
         // without this branch the CLI would show the agent's work after the
         // tool finished, turning a progress stream into a dump.
-        AgentEvent::ToolCallProgress { chunk, .. } => format!("\x1b[2m{chunk}\x1b[0m"),
-        AgentEvent::ToolCallFinished { meta, .. } => {
+        AgentEvent::ToolCallProgress { chunk, .. } => {
+            return Some(HumanOutput::Inline(format!("\x1b[2m{chunk}\x1b[0m")));
+        }
+        AgentEvent::ToolCallFinished { meta, .. } => HumanOutput::Line(if let Some(items) = meta.items {
+            format!(
+                "\x1b[2m  {items} items · {} lines · {} ms\x1b[0m",
+                meta.lines, meta.duration_ms
+            )
+        } else {
             format!(
                 "\x1b[2m  {} lines · {} ms\x1b[0m",
                 meta.lines, meta.duration_ms
             )
+        }),
+        AgentEvent::ToolCallFailed { message, .. } => {
+            HumanOutput::Line(format!("\x1b[31m  ✕ {message}\x1b[0m"))
         }
-        AgentEvent::ToolCallFailed { message, .. } => format!("\x1b[31m  ✕ {message}\x1b[0m"),
-        AgentEvent::ToolCallRejected { reason, .. } => format!("\x1b[33m  ⊘ {reason}\x1b[0m"),
-        AgentEvent::ToolCallDenied { reason, .. } => {
-            let why = reason.as_deref().unwrap_or("no reason");
-            format!("\x1b[31m  ⊘ Denied by you: {why}\x1b[0m")
+        AgentEvent::ToolCallRejected { reason, .. } => {
+            HumanOutput::Line(format!("\x1b[33m  ⊘ {reason}\x1b[0m"))
         }
-        AgentEvent::PermissionRequested { request } => format!(
+        AgentEvent::ToolCallDenied {
+            reason, stopped, ..
+        } => {
+            if *stopped {
+                HumanOutput::Line("\x1b[2m  ⊘ Stopped\x1b[0m".into())
+            } else {
+                let why = reason.as_deref().unwrap_or("no reason");
+                HumanOutput::Line(format!("\x1b[31m  ⊘ Denied by you: {why}\x1b[0m"))
+            }
+        }
+        AgentEvent::PermissionRequested { request } => HumanOutput::Line(format!(
             "\n\x1b[33m? {:?} · {} ({} of {})\x1b[0m\n  \x1b[2m{}\x1b[0m",
             request.kind, request.target, request.position, request.total, request.detail
-        ),
+        )),
         AgentEvent::QuestionAsked { request } => {
             let options: Vec<String> = request
                 .options
@@ -479,34 +616,108 @@ fn human(event: &AgentEvent) -> Option<String> {
                 .enumerate()
                 .map(|(i, o)| format!("  {}. {}", i + 1, o.label))
                 .collect();
-            format!(
+            HumanOutput::Line(format!(
                 "\n\x1b[33m? {}\x1b[0m\n\x1b[2m{}\x1b[0m",
                 request.question,
                 options.join("\n")
-            )
+            ))
         }
+        AgentEvent::ElicitationRequested { request } => HumanOutput::Line(format!(
+            "\n\x1b[33m? MCP {} elicitation: {}\x1b[0m",
+            request.server, request.message
+        )),
         AgentEvent::RetryScheduled {
             attempt,
             of,
             delay_ms,
             ..
-        } => format!(
+        } => HumanOutput::Line(format!(
             "\x1b[2mRetry in {} s · attempt {attempt} of {of}\x1b[0m",
             delay_ms / 1000
-        ),
+        )),
         AgentEvent::Error { code, message, .. } => {
-            format!("\x1b[31mError {code}: {message}\x1b[0m")
+            HumanOutput::Line(format!("\x1b[31mError {code}: {message}\x1b[0m"))
         }
-        AgentEvent::PlanProposed { plan } => format!("\n--- plan ---\n{plan}\n"),
-        AgentEvent::TextShown { path, text, .. } => format!("\n--- {path} ---\n{text}\n"),
-        AgentEvent::FileSent { file } => format!(
-            "\n[file] {} · {} · {} bytes · SHA-256 {}\n",
-            file.title, file.name, file.size, file.sha256
-        ),
-        AgentEvent::FileChanged { fact, .. } => format!(
+        AgentEvent::HookReported {
+            plugin,
+            event,
+            text,
+            ..
+        } => HumanOutput::Line(format!("\x1b[2mHook {plugin} ({event}): {text}\x1b[0m")),
+        AgentEvent::TitleSet { title } => {
+            HumanOutput::Line(format!("\x1b[2mTitle: {title}\x1b[0m"))
+        }
+        AgentEvent::TodosUpdated { items } => {
+            HumanOutput::Line(format!("\x1b[2mTodos: {} item(s)\x1b[0m", items.len()))
+        }
+        AgentEvent::SubagentTextDelta { text, .. } => {
+            return Some(HumanOutput::Inline(format!("\x1b[2m{text}\x1b[0m")));
+        }
+        AgentEvent::SubagentThinkingDelta { text, .. } => {
+            return Some(HumanOutput::Inline(format!("\x1b[2m{text}\x1b[0m")));
+        }
+        AgentEvent::SubagentMessage { text, .. } => {
+            HumanOutput::Line(format!("\n\x1b[2m[subagent] {text}\x1b[0m"))
+        }
+        AgentEvent::PlanProposed { plan, contract } => {
+            let mut out = format!("\n--- plan ---\n{plan}\n");
+            if let Some(c) = contract {
+                out.push_str(&format!(
+                    "\n--- proposed contract ---\n{}\n",
+                    yaca_core::contract::format_summary(c)
+                ));
+            }
+            HumanOutput::Line(out)
+        }
+        AgentEvent::ContractUpdated { contract } => HumanOutput::Line(match contract {
+            None => "\x1b[2mContract cleared\x1b[0m".to_string(),
+            Some(state) => {
+                let mut lines = vec![format!(
+                    "\x1b[2mContract: {}\x1b[0m",
+                    if state.contract.goal.is_empty() {
+                        "active"
+                    } else {
+                        state.contract.goal.as_str()
+                    }
+                )];
+                for r in &state.results {
+                    let mark = match r.status {
+                        yaca_core::ContractCheckStatus::Pending => "○",
+                        yaca_core::ContractCheckStatus::Running => "●",
+                        yaca_core::ContractCheckStatus::Passed => "✓",
+                        yaca_core::ContractCheckStatus::Failed
+                        | yaca_core::ContractCheckStatus::TimedOut
+                        | yaca_core::ContractCheckStatus::Broken => "✕",
+                    };
+                    lines.push(format!("  {mark} {}", r.command));
+                }
+                lines.join("\n")
+            }
+        }),
+        AgentEvent::TextShown { path, text, .. } => {
+            HumanOutput::Line(format!("\n--- {path} ---\n{text}\n"))
+        }
+        AgentEvent::FileSent { file } => {
+            let path = file.display_path.as_deref().unwrap_or(&file.name);
+            let origin = match file.origin {
+                Some(yaca_core::sent::FileOrigin::Temp) => " · temp",
+                Some(yaca_core::sent::FileOrigin::External) => " · external",
+                _ => "",
+            };
+            let exec = if file.is_executable == Some(true) {
+                " · executable"
+            } else {
+                ""
+            };
+            HumanOutput::Line(format!(
+                "\n[file] {} · {} · {} bytes{origin}{exec}\n",
+                file.title, path, file.size
+            ))
+        }
+        AgentEvent::FileChanged { fact, .. } => HumanOutput::Line(format!(
             "\x1b[2m  {} +{} −{}\x1b[0m",
             fact.path, fact.added, fact.removed
-        ),
+        )),
         AgentEvent::McpUpdated { servers } => {
             let lines: Vec<String> = servers
                 .iter()
@@ -532,50 +743,60 @@ fn human(event: &AgentEvent) -> Option<String> {
                     format!("  {} · {status_text}", s.name)
                 })
                 .collect();
-            format!("\n\x1b[2mMCP:\n{}\x1b[0m", lines.join("\n"))
+            HumanOutput::Line(format!("\n\x1b[2mMCP:\n{}\x1b[0m", lines.join("\n")))
         }
         AgentEvent::ProcessesUpdated { processes } => {
             let lines: Vec<String> = processes
                 .iter()
                 .map(|p| format!("  {} {} · {}", p.id, p.command, state_text(&p.state)))
                 .collect();
-            format!("\n\x1b[2mProcesses:\n{}\x1b[0m", lines.join("\n"))
+            HumanOutput::Line(format!("\n\x1b[2mProcesses:\n{}\x1b[0m", lines.join("\n")))
         }
         // §5.8. The id is printed because the CLI has no panel to click: it is
         // the only way to name a point when driving the core by hand.
-        AgentEvent::CheckpointCreating { reason, .. } => format!(
+        AgentEvent::CheckpointCreating { reason, .. } => HumanOutput::Line(format!(
             "\n\x1b[2mCreating checkpoint · {}\x1b[0m",
             checkpoint_reason(reason)
-        ),
+        )),
         AgentEvent::CheckpointCreationFinished { .. } => {
-            "\n\x1b[2mCheckpoint creation finished\x1b[0m".into()
+            HumanOutput::Line("\n\x1b[2mCheckpoint creation finished\x1b[0m".into())
         }
-        AgentEvent::CheckpointCreated { checkpoint } => format!(
+        AgentEvent::CheckpointCreated { checkpoint } => HumanOutput::Line(format!(
             "\n\x1b[2m── ● {} · {}\x1b[0m",
             checkpoint.id,
             checkpoint_reason(&checkpoint.reason)
-        ),
+        )),
         AgentEvent::CheckpointRestored { files, .. } => {
-            format!("\n\x1b[32mRolled back · {files} file(s)\x1b[0m")
+            HumanOutput::Line(format!("\n\x1b[32mRolled back · {files} file(s)\x1b[0m"))
         }
         // §5.11. The summary is printed whole: this is the one place it can be
         // read before the next turn, and reading it is the point.
-        AgentEvent::ContextCompacted { summary, freed } => format!(
+        AgentEvent::ContextCompacted { summary, freed } => HumanOutput::Line(format!(
             "\n\x1b[2m── history compacted · freed ~{}k tokens ──\x1b[0m\n{summary}\n",
             freed / 1000
-        ),
+        )),
         AgentEvent::SummaryEdited { summary } => {
-            format!("\n\x1b[2m── summary rewritten ──\x1b[0m\n{summary}\n")
+            HumanOutput::Line(format!("\n\x1b[2m── summary rewritten ──\x1b[0m\n{summary}\n"))
         }
-        AgentEvent::ProcessOutputReset { text, .. } => format!("\x1b[2m{text}\x1b[0m"),
-        AgentEvent::ProcessOutput { chunk, .. } => format!("\x1b[2m{chunk}\x1b[0m"),
-        AgentEvent::UsageUpdated { usage } => format!(
+        AgentEvent::ContextBudgetReached {
+            used_tokens,
+            limit_tokens,
+        } => HumanOutput::Line(format!(
+            "\n\x1b[2m── context budget reached ({used_tokens}/{limit_tokens} tokens) · generating final answer ──\x1b[0m"
+        )),
+        AgentEvent::ProcessOutputReset { text, .. } => {
+            HumanOutput::Line(format!("\x1b[2m{text}\x1b[0m"))
+        }
+        AgentEvent::ProcessOutput { chunk, .. } => {
+            return Some(HumanOutput::Inline(format!("\x1b[2m{chunk}\x1b[0m")));
+        }
+        AgentEvent::UsageUpdated { usage } => HumanOutput::Line(format!(
             "\n\x1b[2m{}k/{}k · ${:.4}\x1b[0m",
             usage.context_used / 1000,
             usage.context_max / 1000,
             usage.cost_usd
-        ),
-        AgentEvent::TurnCancelled { .. } => "\n\x1b[2mStopped\x1b[0m".into(),
+        )),
+        AgentEvent::TurnCancelled { .. } => HumanOutput::Line("\n\x1b[2mStopped\x1b[0m".into()),
         _ => return None,
     })
 }
@@ -586,6 +807,14 @@ fn state_text(state: &ProcessState) -> String {
         ProcessState::Exited { code: Some(code) } => format!("code {code}"),
         ProcessState::Exited { code: None } => "killed by signal".into(),
         ProcessState::Stopped => "stopped".into(),
+    }
+}
+
+fn parse_sandbox_network(s: &str) -> Result<yaca_core::NetworkMode> {
+    match s {
+        "offline" => Ok(yaca_core::NetworkMode::Offline),
+        "allowlist-proxy" => Ok(yaca_core::NetworkMode::AllowlistProxy),
+        other => bail!("unknown sandbox network mode: {other} (expected offline or allowlist-proxy)"),
     }
 }
 
@@ -604,5 +833,73 @@ mod tests {
                 "subcommand `{name}` is missing from sessions::NAMES"
             );
         }
+    }
+
+    #[test]
+    fn computer_use_mode_flags_parse_and_resolve() {
+        let parsed = Args::try_parse_from([
+            "yaca",
+            "--computer-use-mode",
+            "cua-driver",
+            "--cua-driver-path",
+            "/opt/bin/cua-driver",
+            "--cua-no-overlay",
+            "--cua-extra-tools",
+            "open calculator",
+        ])
+        .unwrap();
+        let choice = parsed.computer_use.resolve().unwrap();
+        assert!(choice.enabled);
+        assert_eq!(choice.mode, yaca_core::ComputerUseMode::CuaDriver);
+        assert_eq!(
+            choice.cua_driver.binary_path.as_deref(),
+            Some("/opt/bin/cua-driver")
+        );
+        assert!(!choice.cua_driver.overlay);
+        assert!(choice.cua_driver.extra_tools);
+
+        // Passing a `--cua-*` flag implies `cua-driver` mode instead of silently no-oping.
+        let implied = Args::try_parse_from(["yaca", "--cua-no-overlay", "hello"]).unwrap();
+        let implied_choice = implied.computer_use.resolve().unwrap();
+        assert!(implied_choice.enabled);
+        assert_eq!(implied_choice.mode, yaca_core::ComputerUseMode::CuaDriver);
+        assert!(!implied_choice.cua_driver.overlay);
+
+        // Combining `--computer-use-mode native` with `--cua-*` flags is rejected.
+        let conflict = Args::try_parse_from([
+            "yaca",
+            "--computer-use-mode",
+            "native",
+            "--cua-extra-tools",
+            "hello",
+        ])
+        .unwrap();
+        assert!(conflict.computer_use.resolve().is_err());
+
+        // Whitespace-only `--cua-driver-path` normalizes to `None`.
+        let blank_path = Args::try_parse_from([
+            "yaca",
+            "--computer-use-mode",
+            "cua-driver",
+            "--cua-driver-path",
+            "   ",
+            "hello",
+        ])
+        .unwrap();
+        assert!(blank_path.computer_use.resolve().unwrap().cua_driver.binary_path.is_none());
+
+        // Plain `--computer-use` enables Native mode; invalid mode is rejected at parse time.
+        let native_only = Args::try_parse_from(["yaca", "--computer-use", "hello"]).unwrap();
+        let native_choice = native_only.computer_use.resolve().unwrap();
+        assert!(native_choice.enabled);
+        assert_eq!(native_choice.mode, yaca_core::ComputerUseMode::Native);
+        assert!(Args::try_parse_from(["yaca", "--computer-use-mode", "bogus", "hello"]).is_err());
+
+        let default_parsed = Args::try_parse_from(["yaca", "hello"]).unwrap();
+        let default_choice = default_parsed.computer_use.resolve().unwrap();
+        assert!(!default_choice.enabled);
+        assert_eq!(default_choice.mode, yaca_core::ComputerUseMode::Native);
+        assert!(default_choice.cua_driver.overlay);
+        assert!(!default_choice.cua_driver.extra_tools);
     }
 }

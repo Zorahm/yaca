@@ -6,11 +6,15 @@
 //!
 //! # Which version is newer
 //!
-//! The release **channel** outranks the numbers: `alpha < beta < rc < release`,
-//! and only inside one channel do the numbers decide. So `1.0.0-beta` is newer
-//! than `1.2.0-alpha` whatever the digits, and a plain `1.0.0` is newer than any
-//! beta. This is the order a person means by "newer" for a project that moves
-//! alpha, beta, release and restarts the numbers on the way.
+//! Semver precedence: the numbers decide first, and only between equal numbers
+//! does the channel (`alpha < beta < rc < release`), then the prerelease number.
+//! So `1.9.0-beta` is newer than `1.0.9`, and `1.0.0` is newer than
+//! `1.0.0-rc.3`.
+//!
+//! The channel used to outrank the numbers. That held only while the project
+//! went through each channel once: after `v1.0.9` was followed by
+//! `v1.9.0-beta`, every beta build was offered the older release, and the
+//! installer would have carried it out. The tests keep that sequence.
 //!
 //! A build is only offered releases of its own channel or a more stable one: a
 //! person on a release is not nagged about betas, a person on a beta is told
@@ -45,13 +49,14 @@ enum Channel {
     Release,
 }
 
-/// A parsed version. Field order is comparison order: channel first.
+/// A parsed version. Field order is comparison order: the numbers, then the
+/// channel, then the prerelease number (semver precedence).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version {
-    channel: Channel,
     major: u64,
     minor: u64,
     patch: u64,
+    channel: Channel,
     /// The number after the label: `beta.2`, `beta2` and `beta-2` are all 2.
     pre: u64,
 }
@@ -60,7 +65,7 @@ impl Version {
     /// `1.0.0`, `v1.2`, `1.0.0-beta`, `1.0.0-beta.2`. Build metadata after
     /// `+` is ignored. `None` for anything that does not start with a number.
     pub fn parse(text: &str) -> Option<Version> {
-        let text = text.trim().trim_start_matches(['v', 'V']);
+        let text = strip_v(text.trim());
         let text = text.split('+').next().unwrap_or(text);
         let (core, pre) = match text.split_once('-') {
             Some((core, pre)) => (core, Some(pre)),
@@ -106,6 +111,12 @@ impl Version {
             pre,
         })
     }
+}
+
+/// A tag without its one leading `v`: `v1.0.1-beta` is `1.0.1-beta`, and
+/// `vv1.0` stays unreadable.
+fn strip_v(tag: &str) -> &str {
+    tag.strip_prefix(['v', 'V']).unwrap_or(tag)
 }
 
 /// A release that is newer than the running build.
@@ -257,12 +268,17 @@ fn pick(releases: Vec<GhRelease>, current: Version) -> Option<ReleaseInfo> {
         .into_iter()
         .filter(|r| !r.draft)
         .filter_map(|r| Version::parse(&r.tag_name).map(|v| (v, r)))
-        // Own channel or a more stable one, and actually newer.
-        .filter(|(v, _)| v.channel >= current.channel && *v > current)
+        // Own channel or a more stable one, and never offer GitHub-flagged
+        // prereleases on the stable Release channel.
+        .filter(|(v, r)| {
+            v.channel >= current.channel
+                && *v > current
+                && !(current.channel == Channel::Release && r.prerelease)
+        })
         .max_by_key(|(v, _)| *v)
         .map(|(_, r)| ReleaseInfo {
             tag: r.tag_name.clone(),
-            version: r.tag_name.trim_start_matches(['v', 'V']).to_string(),
+            version: strip_v(&r.tag_name).to_string(),
             name: r
                 .name
                 .filter(|n| !n.trim().is_empty())
@@ -315,10 +331,12 @@ async fn check_at(api: &str, current: &str) -> Result<UpdateCheck, UpdateError> 
         .map_err(|_| UpdateError::Offline)?;
 
     let status = response.status();
-    // GitHub answers an exhausted anonymous quota with 403, or 429 when asked
-    // too fast; both mean "not now" rather than "broken".
-    if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS
-    {
+    let remaining = response
+        .headers()
+        .get("x-ratelimit-remaining")
+        .and_then(|v| v.to_str().ok());
+    let retry_after = response.headers().contains_key("retry-after");
+    if rate_limited(status.as_u16(), remaining, retry_after) {
         return Err(UpdateError::RateLimited);
     }
     if !status.is_success() {
@@ -327,6 +345,14 @@ async fn check_at(api: &str, current: &str) -> Result<UpdateCheck, UpdateError> 
 
     let body = response.text().await.map_err(|_| UpdateError::Offline)?;
     decide(current, &body)
+}
+
+/// Whether GitHub said "not now" rather than "no". 429 always does; 403 does
+/// only with an exhausted quota (`x-ratelimit-remaining: 0`) or the
+/// `retry-after` of the secondary limit. Any other 403 (a blocked address, a
+/// proxy page) is a real refusal, and waiting will not change it.
+fn rate_limited(status: u16, remaining: Option<&str>, retry_after: bool) -> bool {
+    status == 429 || (status == 403 && (remaining == Some("0") || retry_after))
 }
 
 #[cfg(test)]
@@ -338,18 +364,20 @@ mod tests {
     }
 
     #[test]
-    fn a_beta_is_newer_than_an_alpha_whatever_the_digits() {
-        assert!(v("1.0.0-beta") > v("1.2.0-alpha"));
-        assert!(v("1.0.0-beta") > v("9.9.9-alpha"));
-        assert!(v("0.0.1-beta") > v("1.0.4-alpha"));
+    fn the_numbers_decide_before_the_channel() {
+        assert!(v("1.9.0-beta") > v("1.0.9"));
+        assert!(v("1.2.0-alpha") > v("1.0.0-beta"));
+        assert!(v("2.0.0-alpha") > v("1.99.99"));
+        assert!(v("1.0.4-alpha") > v("0.0.1-beta"));
     }
 
     #[test]
-    fn a_release_is_newer_than_any_prerelease() {
+    fn a_release_is_newer_than_its_own_prereleases() {
         assert!(v("1.0.0") > v("1.0.0-beta"));
-        assert!(v("1.0.0") > v("1.2.0-beta"));
         assert!(v("1.0.0") > v("1.0.0-rc.3"));
         assert!(v("1.0.0-rc") > v("1.0.0-beta.9"));
+        assert!(v("1.0.0-beta") > v("1.0.0-alpha.5"));
+        assert!(v("1.0.0-alpha") > v("1.0.0-dev"));
     }
 
     #[test]
@@ -373,7 +401,7 @@ mod tests {
 
     #[test]
     fn nonsense_does_not_parse() {
-        for text in ["", "latest", "v", "1.x.0", "1.2.3.4", "-beta"] {
+        for text in ["", "latest", "v", "1.x.0", "1.2.3.4", "-beta", "vv1.0"] {
             assert!(Version::parse(text).is_none(), "{text:?}");
         }
     }
@@ -422,7 +450,7 @@ mod tests {
     }
 
     #[test]
-    fn a_beta_is_told_about_the_release_and_picks_the_newest() {
+    fn a_beta_picks_the_newest_and_is_told_about_the_release() {
         let got = answer(
             "1.0.0-beta",
             vec![
@@ -432,7 +460,36 @@ mod tests {
                 release("v0.9.0", ""),
             ],
         );
+        assert_eq!(got.latest.unwrap().version, "1.0.1-beta");
+
+        let got = answer(
+            "1.0.0-beta",
+            vec![release("v1.0.0", ""), release("v0.9.0", "")],
+        );
         assert_eq!(got.latest.unwrap().version, "1.0.0");
+    }
+
+    #[test]
+    fn a_beta_after_a_release_is_not_offered_the_older_release() {
+        // The published history at the time of the fix: a beta cycle, two
+        // releases, then the next beta with higher numbers.
+        let history = || {
+            vec![
+                release("v1.9.0-beta", ""),
+                release("v1.0.9", ""),
+                release("v1.0.8", ""),
+                release("v1.0.7-beta", ""),
+                release("v1.0.0-beta", ""),
+            ]
+        };
+        assert_eq!(answer("1.9.0-beta", history()).latest, None);
+        // And the release is not pulled onto the beta.
+        assert_eq!(answer("1.0.9", history()).latest, None);
+        assert_eq!(answer("1.0.8", history()).latest.unwrap().version, "1.0.9");
+        assert_eq!(
+            answer("1.0.7-beta", history()).latest.unwrap().version,
+            "1.9.0-beta"
+        );
     }
 
     #[test]
@@ -445,9 +502,11 @@ mod tests {
     }
 
     #[test]
-    fn an_alpha_is_offered_the_beta_that_followed() {
+    fn an_alpha_is_offered_a_beta_with_the_same_or_higher_numbers_only() {
+        let got = answer("1.2.0-alpha", vec![release("v1.2.0-beta", "")]);
+        assert_eq!(got.latest.unwrap().version, "1.2.0-beta");
         let got = answer("1.2.0-alpha", vec![release("v1.0.0-beta", "")]);
-        assert_eq!(got.latest.unwrap().version, "1.0.0-beta");
+        assert_eq!(got.latest, None);
     }
 
     #[test]
@@ -488,6 +547,16 @@ mod tests {
             UpdateError::BadResponse
         );
         assert_eq!(decide("soon", "[]").unwrap_err(), UpdateError::BadVersion);
+    }
+
+    #[test]
+    fn only_an_exhausted_quota_is_a_rate_limit() {
+        assert!(rate_limited(429, None, false));
+        assert!(rate_limited(403, Some("0"), false));
+        assert!(rate_limited(403, Some("12"), true));
+        assert!(!rate_limited(403, Some("12"), false));
+        assert!(!rate_limited(403, None, false));
+        assert!(!rate_limited(500, Some("0"), false));
     }
 
     fn asset(name: &str) -> GhAsset {

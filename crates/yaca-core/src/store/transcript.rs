@@ -63,6 +63,7 @@ pub fn entries(records: &[Record]) -> Vec<Entry> {
             Record::Message { .. }
             | Record::Prefix { .. }
             | Record::Renamed { .. }
+            | Record::Pinned { .. }
             | Record::Subagent { .. } => {}
         }
     }
@@ -158,6 +159,7 @@ mod tests {
                     id: "c1".into(),
                     name: "Read".into(),
                     input: serde_json::json!({ "path": "a.rs" }),
+                    thought_signature: None,
                 },
             ])),
             message(Message::tool_results(vec![ContentBlock::ToolResult {
@@ -186,6 +188,7 @@ mod tests {
                 id: "c1".into(),
                 name: "Read".into(),
                 input: serde_json::json!({}),
+                thought_signature: None,
             },
             ContentBlock::Text {
                 text: "I see.".into(),

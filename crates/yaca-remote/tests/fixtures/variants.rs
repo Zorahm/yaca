@@ -17,7 +17,6 @@ use yaca_core::permission::{Invariant, PermissionAnswer, PermissionKind, ScopeKe
 use yaca_core::process::ProcessState;
 use yaca_core::question::QuestionReply;
 use yaca_core::usage::ContextSource;
-use yaca_core::Profile;
 use yaca_remote::protocol::{Attention, ErrorCode, Refusal, PROTOCOL_VERSION};
 
 pub fn stop_reasons() -> Vec<StopReason> {
@@ -43,6 +42,8 @@ pub fn permission_kinds() -> Vec<PermissionKind> {
         PermissionKind::FetchUrl,
         PermissionKind::McpWrite,
         PermissionKind::ComputerUse,
+        PermissionKind::SandboxNetwork,
+        PermissionKind::SandboxGitPush,
     ]
 }
 
@@ -60,6 +61,9 @@ pub fn scope_keys() -> Vec<ScopeKey> {
         },
         ScopeKey::McpServer {
             server: "asana".into(),
+        },
+        ScopeKey::SandboxGitBranch {
+            branch: "main".into(),
         },
     ]
 }
@@ -188,11 +192,6 @@ pub fn todo_statuses() -> Vec<TodoStatus> {
         TodoStatus::InProgress,
         TodoStatus::Completed,
     ]
-}
-
-/// Both profiles: the state is written with each of them.
-pub fn profiles() -> Vec<Profile> {
-    Profile::ALL.to_vec()
 }
 
 pub fn context_sources() -> Vec<ContextSource> {

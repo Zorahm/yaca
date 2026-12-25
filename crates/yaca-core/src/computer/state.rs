@@ -128,6 +128,9 @@ impl Observation {
 
     pub fn find_by_name_and_role(&self, name: &str, role: Option<&str>) -> Option<&StoredElement> {
         let wanted_name = name.trim();
+        if wanted_name.is_empty() {
+            return None;
+        }
         let wanted_role = role.map(str::trim).filter(|r| !r.is_empty());
 
         let matches_role = |el: &&StoredElement| {
@@ -342,6 +345,24 @@ impl ComputerState {
             let _ = self.backend.key_up(key);
         }
         self.backend.release_all_inputs();
+    }
+}
+
+impl Drop for ComputerState {
+    fn drop(&mut self) {
+        let has_buttons = !self
+            .held_buttons
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty();
+        let has_keys = !self
+            .held_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty();
+        if has_buttons || has_keys {
+            self.release_held_inputs();
+        }
     }
 }
 

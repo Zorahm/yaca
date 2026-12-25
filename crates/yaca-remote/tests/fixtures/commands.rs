@@ -69,6 +69,8 @@ pub fn all() -> Vec<Command> {
             server: "pyright".to_owned(),
         },
         Command::ApproveProjectSettings,
+        Command::ApproveSandboxManifest,
+        Command::RejectSandboxManifest,
         Command::SetAutoCompact { on: false },
         Command::RevertHunk {
             path: "src/greet.rs".to_owned(),
@@ -77,17 +79,38 @@ pub fn all() -> Vec<Command> {
         Command::UpdateTodos {
             items: crate::nested_panels::todo_items(),
         },
+        Command::SetContract {
+            contract: Some(yaca_core::TaskContract {
+                goal: "Update greeting".to_owned(),
+                scope: vec!["src/**".to_owned()],
+                never: vec!["src/auth/**".to_owned()],
+                constraints: Vec::new(),
+                checks: vec![yaca_core::ContractCheck {
+                    command: "cargo test".to_owned(),
+                    cwd: None,
+                    timeout_secs: None,
+                }],
+                criteria: Vec::new(),
+            }),
+        },
+        Command::SetContract { contract: None },
+        Command::StartVerify {
+            prompt: Some("Check the login page".to_owned()),
+            strict: false,
+        },
+        Command::AbortVerify,
+        Command::ResolveVerifyPrompt {
+            request_id: ids::request(50),
+            reply: yaca_core::runtime_verify::VerifyPromptReply::RemoteDb {
+                decision: yaca_core::runtime_verify::VerifyDbDecision::Shadow,
+            },
+        },
     ];
 
     commands.extend(
         variants::modes()
             .into_iter()
             .map(|mode| Command::SetMode { mode }),
-    );
-    commands.extend(
-        variants::profiles()
-            .into_iter()
-            .map(|profile| Command::SetProfile { profile }),
     );
     commands.extend(
         variants::efforts()

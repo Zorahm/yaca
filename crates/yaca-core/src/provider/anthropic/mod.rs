@@ -55,11 +55,29 @@ impl Provider for AnthropicProvider {
     async fn stream(&self, req: ProviderRequest) -> Result<ProviderStream, ProviderError> {
         let headers = http::header_map(&self.spec, self.key.as_deref())?;
 
+        let openrouter_provider = if super::openrouter::is_openrouter_spec(&self.spec) {
+            let model_routing = self
+                .spec
+                .model(&req.model)
+                .and_then(|m| m.openrouter_routing.as_ref());
+            super::openrouter::build_provider_param(
+                self.spec.openrouter_routing.as_ref(),
+                model_routing,
+            )
+        } else {
+            None
+        };
+
+        let mut payload = body::build_body(&req);
+        if let Some(provider) = openrouter_provider {
+            payload["provider"] = provider;
+        }
+
         let resp = self
             .http
             .post(self.spec.api("/messages"))
             .headers(headers)
-            .json(&body::build_body(&req))
+            .json(&payload)
             .send()
             .await
             .map_err(http::network_error)?;

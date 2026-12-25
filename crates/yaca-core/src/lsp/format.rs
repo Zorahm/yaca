@@ -286,7 +286,10 @@ pub(crate) fn render_outline(answer: &Value, cap: usize) -> (String, usize) {
                 );
             }
             if let Some(children) = symbol.get("children").and_then(Value::as_array) {
-                walk(children, depth + 1, out, shown, cap, total);
+                const MAX_OUTLINE_DEPTH: usize = 32;
+                if depth + 1 < MAX_OUTLINE_DEPTH {
+                    walk(children, depth + 1, out, shown, cap, total);
+                }
             }
         }
     }

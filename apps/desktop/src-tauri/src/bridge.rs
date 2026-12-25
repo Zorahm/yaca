@@ -20,7 +20,7 @@
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::broadcast::Receiver;
 use tokio_util::sync::CancellationToken;
 use yaca_core::event::AgentEvent;
@@ -53,6 +53,8 @@ pub async fn pump(
     // The window goes on past a lag. A lost delta is a glitch, and a lag that never catches
     // up is worse; the remote server stops instead, because its client starts over anyway.
     yaca_remote::frame::pump(events, stop, FRAME, Lag::Skip, move |events| {
+        app.state::<crate::state::AppState>()
+            .record_presented_events(&events);
         let _ = app.emit(
             channel,
             EventFrame {

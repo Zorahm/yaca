@@ -42,6 +42,8 @@ const QUESTION: Record<PermissionKind, Key> = {
   fetchUrl: "ask.fetch_url",
   mcpWrite: "ask.mcp_write",
   computerUse: "ask.computer_use",
+  sandboxNetwork: "ask.sandbox_network",
+  sandboxGitPush: "ask.sandbox_git_push",
 };
 
 
@@ -322,6 +324,8 @@ function scopeLabel(scope: ScopeKey): string {
       return t("ask.scope.domain", { host: scope.host });
     case "mcpServer":
       return t("ask.scope.mcp_server", { server: scope.server });
+    case "sandboxGitBranch":
+      return t("ask.scope.sandbox_git_branch", { branch: scope.branch });
     case "directory":
       return scope.path === ""
         ? t("ask.scope.directory_root")

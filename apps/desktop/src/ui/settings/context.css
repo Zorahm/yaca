@@ -88,6 +88,16 @@
   background: var(--surface);
 }
 
+.ctx-skill-card-clickable {
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.ctx-skill-card-clickable:hover {
+  border-color: var(--line-strong);
+  background: var(--sunk);
+}
+
 .ctx-skill-head {
   display: flex;
   align-items: flex-start;

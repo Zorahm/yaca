@@ -55,6 +55,7 @@ pub struct Completion {
     pub stop_reason: StopReason,
     pub usage: TokenCounts,
     pub cost: Option<f64>,
+    pub inference_provider: Option<String>,
     pub aside_usage: Vec<(TokenCounts, crate::usage::Pricing, Option<f64>)>,
     /// `(provider, model)` the request was routed to, from the last `Routed`
     /// the request carried; `None` when the provider did not route it. The
@@ -85,6 +86,7 @@ enum Partial {
         name: String,
         json: String,
         preview: PreviewInput,
+        thought_signature: Option<String>,
     },
 }
 
@@ -95,6 +97,7 @@ pub struct Accumulator {
     stop_reason: Option<StopReason>,
     usage: TokenCounts,
     cost: Option<f64>,
+    inference_provider: Option<String>,
     aside_usage: Vec<(TokenCounts, crate::usage::Pricing, Option<f64>)>,
     /// The last `Routed` of this request. Not a feed event here: the turn
     /// decides whether the human sees it, once per turn (`turn::steps`).
@@ -109,6 +112,7 @@ impl Accumulator {
             stop_reason: None,
             usage: TokenCounts::default(),
             cost: None,
+            inference_provider: None,
             aside_usage: Vec::new(),
             route: None,
         }
@@ -170,6 +174,7 @@ impl Accumulator {
                         name,
                         json: String::new(),
                         preview: PreviewInput::default(),
+                        thought_signature: None,
                     },
                 };
                 self.blocks.insert(index, partial);
@@ -204,11 +209,21 @@ impl Accumulator {
             }
 
             ProviderEvent::SignatureDelta { index, signature } => {
-                if let Some(Partial::Thinking { signature: sig, .. }) = self.blocks.get_mut(&index)
-                {
-                    // The signature must go back unchanged, otherwise
-                    // the next request will be rejected.
-                    sig.get_or_insert_with(String::new).push_str(&signature);
+                match self.blocks.get_mut(&index) {
+                    Some(Partial::Thinking { signature: sig, .. }) => {
+                        // The signature must go back unchanged, otherwise
+                        // the next request will be rejected.
+                        sig.get_or_insert_with(String::new).push_str(&signature);
+                    }
+                    Some(Partial::ToolUse {
+                        thought_signature: sig,
+                        ..
+                    }) => {
+                        // Gemini / Vertex attach `extra_content.google.thought_signature`
+                        // to tool calls and reject the next turn without it.
+                        sig.get_or_insert_with(String::new).push_str(&signature);
+                    }
+                    _ => {}
                 }
                 vec![]
             }
@@ -222,6 +237,7 @@ impl Accumulator {
                     name,
                     json,
                     preview,
+                    ..
                 }) = self.blocks.get_mut(&index)
                 {
                     json.push_str(&partial_json);
@@ -244,6 +260,10 @@ impl Accumulator {
 
             ProviderEvent::Cost { usd } => {
                 self.cost = Some(usd);
+                vec![]
+            }
+            ProviderEvent::InferenceProvider { provider } => {
+                self.inference_provider = Some(provider);
                 vec![]
             }
             ProviderEvent::AsideUsage {
@@ -286,6 +306,16 @@ impl Accumulator {
         }]
     }
 
+    pub fn preparing_call_ids(&self) -> Vec<CallId> {
+        self.blocks
+            .values()
+            .filter_map(|b| match b {
+                Partial::ToolUse { id, .. } => Some(CallId::from(id.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn finish(self) -> Completion {
         let mut blocks = Vec::new();
         let mut calls = Vec::new();
@@ -310,7 +340,13 @@ impl Accumulator {
                     signature,
                 }),
                 Partial::Redacted { data } => blocks.push(ContentBlock::RedactedThinking { data }),
-                Partial::ToolUse { id, name, json, .. } => {
+                Partial::ToolUse {
+                    id,
+                    name,
+                    json,
+                    thought_signature,
+                    ..
+                } => {
                     // An empty string is a legal case: a tool with no arguments.
                     let parsed = if json.trim().is_empty() {
                         Ok(serde_json::json!({}))
@@ -328,6 +364,7 @@ impl Accumulator {
                         id: id.clone(),
                         name: name.clone(),
                         input: input.clone(),
+                        thought_signature,
                     });
                     calls.push(PendingCall {
                         id,
@@ -348,6 +385,7 @@ impl Accumulator {
             stop_reason: self.stop_reason.unwrap_or(StopReason::EndTurn),
             usage: self.usage,
             cost: self.cost,
+            inference_provider: self.inference_provider,
             aside_usage: self.aside_usage,
             routed,
         }

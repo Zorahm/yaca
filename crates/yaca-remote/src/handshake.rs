@@ -30,16 +30,17 @@ use crate::writer::encode;
 const HANDSHAKE_OVERALL_TIMEOUT: Duration = Duration::from_secs(15);
 
 tokio::task_local! {
-    static HANDSHAKE_PERMIT: RefCell<Option<OwnedSemaphorePermit>>;
+    static HANDSHAKE_PERMIT: RefCell<Option<(OwnedSemaphorePermit, Box<dyn Send>)>>;
 }
 
-/// Attaches a handshake concurrency permit to the current task until
-/// [`run`] finishes (or the task is dropped).
-pub(crate) fn scope_permit<F: Future>(
+/// Attaches a handshake concurrency permit and optional per-IP guard to the
+/// current task until [`run`] finishes (or the task is dropped).
+pub(crate) fn scope_permit<F: Future, G: Send + 'static>(
     permit: OwnedSemaphorePermit,
+    ip_guard: G,
     fut: F,
 ) -> impl Future<Output = F::Output> {
-    HANDSHAKE_PERMIT.scope(RefCell::new(Some(permit)), fut)
+    HANDSHAKE_PERMIT.scope(RefCell::new(Some((permit, Box::new(ip_guard)))), fut)
 }
 
 struct PermitGuard;
@@ -70,6 +71,7 @@ pub(crate) async fn run(
     {
         Ok(guard) => guard,
         Err(_) => {
+            shared.limiter.record(peer, Instant::now());
             tracing::debug!(%peer, "handshake timed out");
             None
         }
@@ -142,6 +144,10 @@ async fn pair(
     code: &str,
     device_name: &str,
 ) -> Option<LiveGuard> {
+    let Some(_ticket) = shared.limiter.try_begin_verify(peer, Instant::now()) else {
+        refuse(ws, shared, peer, Refusal::TooManyAttempts).await;
+        return None;
+    };
     if !shared.pairing.redeem(code) {
         refuse(ws, shared, peer, Refusal::PairingFailed).await;
         return None;
@@ -182,6 +188,10 @@ async fn hello(
     device: &DeviceId,
     device_token: &str,
 ) -> Option<LiveGuard> {
+    let Some(_ticket) = shared.limiter.try_begin_verify(peer, Instant::now()) else {
+        refuse(ws, shared, peer, Refusal::TooManyAttempts).await;
+        return None;
+    };
     if !shared.devices.verify(device, device_token) {
         refuse(ws, shared, peer, Refusal::Unauthorized).await;
         return None;
@@ -450,6 +460,7 @@ mod tests {
             Pairing::new(),
             tls,
             fp.clone(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
         ));
         (shared, client_tls_config(&fp))
     }

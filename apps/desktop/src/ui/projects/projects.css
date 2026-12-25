@@ -40,7 +40,7 @@
 .project-editor-actions { justify-content: flex-end; margin-top: 20px; flex-wrap: wrap; }
 .project-error { color: var(--err); font-size: 12px; overflow-wrap: anywhere; margin-top: 12px; }
 .side-project-count { flex: none; color: var(--muted); font: 11px var(--mono); }
-.side-projects-heading { display: flex; align-items: center; justify-content: space-between; }
+.side-projects-heading { display: flex; align-items: center; justify-content: space-between; padding-right: 6px; }
 
 /* --- Composer project picker chip & searchable popover --- */
 

@@ -1,0 +1,57 @@
+# Maintainer: ZorahM
+# Reusable Arch Linux PKGBUILD for Yaca desktop.
+# Supports prerelease versions by stripping hyphens in pkgver
+# (e.g. 1.9.0-beta -> 1.9.0beta) because makepkg forbids '-' in pkgver and
+# pacman's vercmp treats 1.9.0_beta > 1.9.0 (breaking upgrades), whereas
+# 1.9.0beta < 1.9.0 orders correctly as a prerelease.
+#
+# In CI, the binary is prebuilt natively on Arch with `tauri build --no-bundle`
+# and YACA_SRC_DIR points to a builder-owned staging directory (/tmp/arch-build).
+
+_rawver="${YACA_RAW_VERSION:-1.9.0-beta}"
+pkgname=yaca-desktop
+pkgver="${_rawver//-/}"
+pkgrel="${YACA_PKGREL:-1}"
+pkgdesc="Yaca desktop application"
+arch=('x86_64')
+url="https://github.com/Zorahm/yaca"
+license=('MIT')
+depends=(
+  'webkit2gtk-4.1'
+  'gtk3'
+  'libsoup3'
+  'openssl'
+  'dbus'
+  'hicolor-icon-theme'
+  'libayatana-appindicator'
+)
+# Avoid generating an extra -debug split package on modern Arch base-devel.
+options=('!debug')
+source=()
+sha256sums=()
+
+package() {
+  local src_root="${YACA_SRC_DIR:-${startdir}/../..}"
+
+  install -Dm755 "${src_root}/target/release/yaca-desktop" \
+    "${pkgdir}/usr/bin/yaca-desktop"
+
+  install -Dm644 "${src_root}/packaging/arch/yaca-desktop.desktop" \
+    "${pkgdir}/usr/share/applications/yaca-desktop.desktop"
+
+  install -Dm644 "${src_root}/apps/desktop/src-tauri/icons/32x32.png" \
+    "${pkgdir}/usr/share/icons/hicolor/32x32/apps/yaca-desktop.png"
+  install -Dm644 "${src_root}/apps/desktop/src-tauri/icons/64x64.png" \
+    "${pkgdir}/usr/share/icons/hicolor/64x64/apps/yaca-desktop.png"
+  install -Dm644 "${src_root}/apps/desktop/src-tauri/icons/128x128.png" \
+    "${pkgdir}/usr/share/icons/hicolor/128x128/apps/yaca-desktop.png"
+  install -Dm644 "${src_root}/apps/desktop/src-tauri/icons/128x128@2x.png" \
+    "${pkgdir}/usr/share/icons/hicolor/256x256/apps/yaca-desktop.png"
+  install -Dm644 "${src_root}/apps/desktop/src-tauri/icons/icon.png" \
+    "${pkgdir}/usr/share/icons/hicolor/512x512/apps/yaca-desktop.png"
+
+  if [ -f "${src_root}/LICENSE" ]; then
+    install -Dm644 "${src_root}/LICENSE" \
+      "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  fi
+}

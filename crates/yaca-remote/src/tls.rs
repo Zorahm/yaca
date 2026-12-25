@@ -16,11 +16,12 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::ServerConfig;
 
 use crate::error::Error;
-use crate::files::write_atomic;
+use crate::files::{write_atomic, FileLock};
 use crate::secret::sha256_hex;
 
 const CERT_FILE: &str = "cert.pem";
 const KEY_FILE: &str = "key.pem";
+const LOCK_FILE: &str = "identity.lock";
 /// Only a label: no client checks the name, because trust comes from the pinned
 /// fingerprint.
 const SUBJECT: &str = "yaca.local";
@@ -41,6 +42,7 @@ impl Identity {
     /// a fresh certificate would silently break every paired phone, and a human
     /// should decide that, not a fallback.
     pub fn load_or_create(dir: &Path) -> Result<Self, Error> {
+        let _lock = FileLock::acquire(&dir.join(LOCK_FILE))?;
         let cert_path = dir.join(CERT_FILE);
         let key_path = dir.join(KEY_FILE);
         if cert_path.exists() && key_path.exists() {

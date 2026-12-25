@@ -51,6 +51,8 @@ fn spec(id: &str, model: ModelInfo) -> ProviderSpec {
         base_url: format!("https://{id}.example.com"),
         headers: Default::default(),
         models: vec![model],
+        openrouter_routing: None,
+        priority_paygo: false,
     }
 }
 

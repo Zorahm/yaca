@@ -118,10 +118,33 @@ fn anthropic_model(m: &AnthropicModel) -> ModelInfo {
     // The other way round: only a stated "no" turns images off (see
     // `ModelInfo::supports_images`).
     info.supports_images = supported(&m.capabilities, &["image_input"]).unwrap_or(true);
+    let mut sources = crate::usage::ModelFieldSources {
+        context: m
+            .max_input_tokens
+            .map(|_| crate::usage::FieldSource::ProviderApi),
+        max_output: m
+            .max_tokens
+            .map(|_| crate::usage::FieldSource::ProviderApi),
+        reasoning: (supported(&m.capabilities, &["effort"]).is_some()
+            || supported(&m.capabilities, &["thinking"]).is_some())
+        .then_some(crate::usage::FieldSource::ProviderApi),
+        ..Default::default()
+    };
+    if !sources.is_empty() {
+        info.field_sources = Some(sources);
+    } else {
+        sources = Default::default();
+        let _ = sources;
+    }
     if m.max_input_tokens.is_some() || m.max_tokens.is_some() || m.capabilities.is_some() {
         let mut facts = crate::usage::ModelFacts::of(&info);
         facts.max_output = m.max_tokens;
         facts.supports_effort = supported(&m.capabilities, &["effort"]);
+        // Anthropic's Models API does not return pricing; leave pricing unset in
+        // `fetched` so catalog enrichment can populate it with accurate provenance.
+        facts.pricing = None;
+        facts.input_price = None;
+        facts.output_price = None;
         info.fetched = Some(facts);
     }
     info

@@ -16,9 +16,11 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use yaca_core::provider::registry;
-use yaca_remote::addresses::lan_addresses;
+use yaca_remote::addresses::advertised_addresses;
 use yaca_remote::settings::{remote_dir, RemoteSettings};
 use yaca_remote::{RemoteServer, ServerOptions};
+
+use crate::session_config::ComputerUseFlags;
 
 use commands::Flow;
 use host::CliHost;
@@ -39,9 +41,15 @@ pub struct Options {
     /// Show a pairing code at start, even when a phone is paired already.
     #[arg(long)]
     pub pair: bool,
-    /// Enable OS-level Computer Use tools in served chats.
+    /// Run shell commands inside an OS sandbox (Windows AppContainer + Job
+    /// Objects, `bwrap` on Linux, `sandbox-exec` on macOS).
     #[arg(long)]
-    pub computer_use: bool,
+    pub sandbox: bool,
+    /// Network mode for sandboxed commands: `offline` or `allowlist-proxy`.
+    #[arg(long, value_name = "MODE", default_value = "offline")]
+    pub sandbox_network: String,
+    #[command(flatten)]
+    pub computer_use: ComputerUseFlags,
 }
 
 /// Serves until Ctrl+C, or until `quit` is typed.
@@ -59,9 +67,17 @@ pub async fn run(default_project: &Path, options: Options) -> Result<()> {
         .port
         .unwrap_or_else(|| RemoteSettings::load(&dir).port);
     let bind = options.bind;
+    let computer_use = options.computer_use.resolve()?;
+    let sandbox_network = crate::parse_sandbox_network(&options.sandbox_network)?;
+    let host = Arc::new(CliHost::new(
+        projects.clone(),
+        computer_use,
+        options.sandbox,
+        sandbox_network,
+    ));
     let server = RemoteServer::start(
         ServerOptions { dir, port, bind },
-        Arc::new(CliHost::new(projects.clone(), options.computer_use)),
+        Arc::clone(&host) as Arc<dyn yaca_remote::Host>,
     )
     .await
     .with_context(|| format!("could not listen on {}", SocketAddr::new(bind, port)))?;
@@ -70,7 +86,7 @@ pub async fn run(default_project: &Path, options: Options) -> Result<()> {
         server.local_addr(),
         server.fingerprint(),
         &projects,
-        &lan_addresses(),
+        &advertised_addresses(bind),
     );
     if options.pair || server.devices().is_empty() {
         output::pairing(&server.offer_pairing()?)?;
@@ -98,6 +114,7 @@ pub async fn run(default_project: &Path, options: Options) -> Result<()> {
             }
         }
     }
+    host.shutdown().await;
     Ok(())
 }
 
@@ -161,5 +178,20 @@ mod tests {
     fn a_port_out_of_range_or_a_bad_address_is_refused() {
         assert!(Args::try_parse_from(["yaca", "serve", "--port", "70000"]).is_err());
         assert!(Args::try_parse_from(["yaca", "serve", "--bind", "not-an-address"]).is_err());
+    }
+
+    #[test]
+    fn serve_accepts_cua_driver_flags() {
+        let options = serve_options(&[
+            "yaca",
+            "serve",
+            "--computer-use-mode",
+            "cua-driver",
+            "--cua-no-overlay",
+        ]);
+        let choice = options.computer_use.resolve().unwrap();
+        assert!(choice.enabled);
+        assert_eq!(choice.mode, yaca_core::ComputerUseMode::CuaDriver);
+        assert!(!choice.cua_driver.overlay);
     }
 }

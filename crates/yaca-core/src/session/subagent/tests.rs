@@ -66,6 +66,7 @@ fn balanced_history_drops_trailing_unmatched_tool_use() {
         id: "c1".into(),
         name: "Read".into(),
         input: serde_json::json!({"path": "a.rs"}),
+        thought_signature: None,
     }]));
     session.ensure_balanced_history();
     assert_eq!(session.history.len(), 1);
@@ -78,11 +79,10 @@ fn build_for(
     memory: Option<&MemoryIndex>,
 ) -> String {
     let reg = ToolRegistry::standard().delegated();
-    let caps = prompt::PromptCapabilities::from_registry(&reg, intent, Profile::Code, false);
+    let caps = prompt::PromptCapabilities::from_registry(&reg, intent, false);
     prompt::build_subagent(&prompt::SubagentPrompt {
         project_root: Path::new("/p"),
         intent,
-        profile: Profile::Code,
         shell: Shell::default(),
         caps,
         co_author_commits: false,

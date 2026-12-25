@@ -64,6 +64,7 @@ describe("sending", () => {
   it("recognises a built-in command", () => {
     expect(builtinFor("/compact", BUILTINS)).toBe("compact");
     expect(builtinFor("/compact ", BUILTINS)).toBe("compact");
+    expect(builtinFor("/plugins", ["plugins"])).toBe("plugins");
   });
 
   it("does not treat a project name as a command: the core expands it", () => {

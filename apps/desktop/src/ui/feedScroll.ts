@@ -54,21 +54,45 @@ export function followTarget(state: ScrollState): number {
 export const DRIFT_PX = 8;
 
 /**
+ * Updates the pinned scroll anchor when the viewport height grows.
+ *
+ * When the composer shrinks (e.g. exiting input mode or clearing lines) or a
+ * notice bar closes, the scrollport grows and the browser clamps `scrollTop`
+ * downward by up to that height increase. Shifting the commanded anchor by the
+ * same delta keeps that clamp from looking like a human scroll upward.
+ */
+export function shiftCommandedForViewport(
+  commanded: number | null,
+  prevViewportSize: number,
+  nextViewportSize: number,
+): number | null {
+  if (commanded === null) return null;
+  const grew = Math.max(0, nextViewportSize - prevViewportSize);
+  return grew > 0 ? Math.max(0, commanded - grew) : commanded;
+}
+
+/**
  * Whether a pinned viewport still belongs to the feed.
  *
- * Pinned release must NOT be a threshold over the measured bottom: that
- * measurement lags the true end by frames, and one stream batch bigger than
- * the margin would read as "the human scrolled up" and cut the pin mid-stream.
- * Instead, while the feed has commanded a position, only a reading this far
- * above that command counts as human motion. Without a command yet (first
- * frames, before anything was scrolled) the threshold applies. `shouldStick`
- * stays the re-engage test once the pin is off.
+ * When `userDriven` is `false` (no active scrollbar drag, touch swipe, or
+ * pointer-scroll gesture), a `scroll` reading cannot be the human scrolling up:
+ * it comes from browser scroll clamping, `virtua` re-measuring items on a tab
+ * or width change, or focus/visibility transitions. Holding the pin in that
+ * case prevents involuntary rewinds to older messages.
+ *
+ * When `userDriven` is `true`, pinned release checks motion above the last
+ * commanded anchor (`Math.min(commanded, followTarget(state))`) rather than a
+ * bare bottom threshold, because the measured bottom lags a frame during
+ * streaming. Without a command yet, `shouldStick` applies.
  */
 export function shouldHold(
   state: ScrollState,
   commanded: number | null,
   driftPx: number = DRIFT_PX,
+  userDriven: boolean = true,
 ): boolean {
+  if (!userDriven) return true;
   if (commanded === null) return shouldStick(state);
-  return state.offset >= commanded - driftPx || shouldStick(state);
+  const anchor = Math.min(commanded, followTarget(state));
+  return state.offset >= anchor - driftPx || shouldStick(state);
 }

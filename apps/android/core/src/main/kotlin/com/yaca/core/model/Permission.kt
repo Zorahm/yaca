@@ -15,6 +15,8 @@ enum class PermissionKind {
     @SerialName("fetchUrl") FETCH_URL,
     @SerialName("mcpWrite") MCP_WRITE,
     @SerialName("computerUse") COMPUTER_USE,
+    @SerialName("sandboxNetwork") SANDBOX_NETWORK,
+    @SerialName("sandboxGitPush") SANDBOX_GIT_PUSH,
 }
 
 /**

@@ -21,6 +21,7 @@ pub const AGENT_EVENTS: &[&str] = &[
     "elicitationRequested",
     "elicitationResolved",
     "todosUpdated",
+    "contractUpdated",
     "titleSet",
     "textShown",
     "fileSent",
@@ -40,6 +41,7 @@ pub const AGENT_EVENTS: &[&str] = &[
     "checkpointRestored",
     "contextCompacted",
     "summaryEdited",
+    "contextBudgetReached",
     "subagentUsage",
     "subagentMessage",
     "subagentTextDelta",
@@ -52,13 +54,16 @@ pub const AGENT_EVENTS: &[&str] = &[
     "retryScheduled",
     "stateChanged",
     "hookReported",
+    "verifyStatusChanged",
+    "verifyPromptRequested",
+    "verifyPromptResolved",
+    "verifyReportReady",
 ];
 
 pub const COMMANDS: &[&str] = &[
     "sendMessage",
     "cancel",
     "setMode",
-    "setProfile",
     "setModel",
     "setEffort",
     "previewCheckpoint",
@@ -82,9 +87,15 @@ pub const COMMANDS: &[&str] = &[
     "setLspServerEnabled",
     "installLspServer",
     "approveProjectSettings",
+    "approveSandboxManifest",
+    "rejectSandboxManifest",
     "setAutoCompact",
     "revertHunk",
     "updateTodos",
+    "setContract",
+    "startVerify",
+    "abortVerify",
+    "resolveVerifyPrompt",
 ];
 
 pub const CLIENT_MESSAGES: &[&str] = &["pair", "hello", "request"];
@@ -151,9 +162,18 @@ pub const PERMISSION_KINDS: &[&str] = &[
     "fetchUrl",
     "mcpWrite",
     "computerUse",
+    "sandboxNetwork",
+    "sandboxGitPush",
 ];
 
-pub const SCOPE_KEYS: &[&str] = &["tool", "directory", "commandPrefix", "domain", "mcpServer"];
+pub const SCOPE_KEYS: &[&str] = &[
+    "tool",
+    "directory",
+    "commandPrefix",
+    "domain",
+    "mcpServer",
+    "sandboxGitBranch",
+];
 
 pub const PERMISSION_ANSWERS: &[&str] = &["allow", "allowAlways", "deny", "denyAlways"];
 

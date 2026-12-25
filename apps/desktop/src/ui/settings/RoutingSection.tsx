@@ -11,13 +11,15 @@ import {
   routingText,
   saveRouting,
   type ModelInfo,
+  type ModelRef,
   type RoutingStatus,
 } from "../../core/client";
-import { DECISION_PROVIDER_ID } from "../../core/provider";
+import { isDecisionModel } from "../../core/provider";
 import { t } from "../../i18n";
-import { modelKey, modelLabel } from "../modelSearch";
-import { Badge, InlineConfirm, SettingsSection } from "./Primitives";
-import { Row, Select } from "./Row";
+import { ModelSelector } from "../ModelSelector";
+import { modelKey } from "../modelSearch";
+import { Badge, InlineConfirm, RowDisclosure, SettingsSection } from "./Primitives";
+import { Row, Switch } from "./Row";
 import {
   configText,
   emptyPicks,
@@ -56,11 +58,13 @@ const TEMPLATE = JSON.stringify(
 
 export function RoutingSection({
   models,
+  defaultDecider = null,
   onChanged,
   draft: savedDraft,
   onDraftChange,
 }: {
   models: ModelInfo[];
+  defaultDecider?: ModelRef | null;
   onChanged: () => void;
   draft: string | null;
   onDraftChange: (draft: string | null) => void;
@@ -72,6 +76,8 @@ export function RoutingSection({
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [picks, setPicks] = useState<Picks>(emptyPicks);
+  const [open, setOpen] = useState(() => savedDraft !== null);
+  const [editorOpen, setEditorOpen] = useState(() => savedDraft !== null);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -83,13 +89,9 @@ export function RoutingSection({
 
   const routable = models
     .filter((m) => m.providerId !== ROUTER_PROVIDER_ID)
-    .sort(
-      (a, b) =>
-        Number(b.providerId === DECISION_PROVIDER_ID) -
-        Number(a.providerId === DECISION_PROVIDER_ID),
-    );
-  const decisionReady = routable.some((m) => m.providerId === DECISION_PROVIDER_ID);
-  const chatTargets = routable.filter((m) => m.providerId !== DECISION_PROVIDER_ID);
+    .sort((a, b) => Number(isDecisionModel(b)) - Number(isDecisionModel(a)));
+  const decisionReady = routable.some(isDecisionModel);
+  const chatTargets = routable.filter((m) => !isDecisionModel(m));
   const built = configText(routable, picks);
 
   const load = useCallback(
@@ -100,6 +102,10 @@ export function RoutingSection({
         setStatus(now);
         setDisk(text);
         setError(null);
+        if (now.state === "broken") {
+          setOpen(true);
+          setEditorOpen(true);
+        }
         const effective = keepDraft && savedDraft !== null ? savedDraft : (text ?? TEMPLATE);
         setDraft(effective);
         if (!keepDraft) onDraftChange(null);
@@ -118,12 +124,23 @@ export function RoutingSection({
     void load(savedDraft !== null);
   }, [load, savedDraft]);
 
-  // Prune wizard picks when the model list refreshes and a chosen model vanishes.
+  // Prune wizard picks when the model list refreshes and a chosen model vanishes,
+  // and pre-fill the decider from the active Decision model when nothing is picked yet.
   useEffect(() => {
     const valid = new Set(routable.map(modelKey));
+    const preferredDecider =
+      defaultDecider !== null && valid.has(`${defaultDecider.provider}\n${defaultDecider.model}`)
+        ? `${defaultDecider.provider}\n${defaultDecider.model}`
+        : NO_MODEL;
     setPicks((now) => {
+      const decider =
+        now.decider !== NO_MODEL && valid.has(now.decider)
+          ? now.decider
+          : disk === null
+            ? preferredDecider
+            : NO_MODEL;
       const next: Picks = {
-        decider: now.decider === NO_MODEL || valid.has(now.decider) ? now.decider : NO_MODEL,
+        decider,
         fallback: now.fallback === NO_MODEL || valid.has(now.fallback) ? now.fallback : NO_MODEL,
         strong: now.strong === NO_MODEL || valid.has(now.strong) ? now.strong : NO_MODEL,
       };
@@ -133,7 +150,7 @@ export function RoutingSection({
         ? now
         : next;
     });
-  }, [routable]);
+  }, [routable, defaultDecider, disk]);
 
   const dirty = draft !== (disk ?? TEMPLATE);
   const hasExistingOrDirty = disk !== null || dirty;
@@ -182,145 +199,216 @@ export function RoutingSection({
     onDraftChange(built);
     setSaved(false);
     setError(null);
+    setEditorOpen(true);
   };
 
-  return (
-    <SettingsSection
-      title={t("routing.title")}
-      hint={t("routing.lede")}
-      action={
-        status !== null && (
-          <Badge
-            tone={
-              status.state === "ready" ? "ok" : status.state === "broken" ? "err" : "neutral"
-            }
-          >
-            {status.state === "absent" && t("routing.state_absent")}
-            {status.state === "ready" && t("routing.state_ready", { name: status.model.id })}
-            {status.state === "broken" && t("routing.state_broken", { error: status.error })}
-          </Badge>
-        )
-      }
-    >
-      {error !== null && (
-        <div className="set-error" role="alert">
-          <span>{error}</span>
-          {status === null && (
-            <button type="button" className="btn btn-small" onClick={() => void load(false)}>
-              {t("prov.retry")}
-            </button>
-          )}
-        </div>
-      )}
+  const statusBadge =
+    status !== null ? (
+      <Badge
+        tone={
+          status.state === "ready" ? "ok" : status.state === "broken" ? "err" : "neutral"
+        }
+      >
+        {status.state === "absent" && t("routing.state_absent")}
+        {status.state === "ready" && t("routing.state_ready", { name: status.model.id })}
+        {status.state === "broken" && t("routing.state_broken", { error: status.error })}
+      </Badge>
+    ) : null;
 
-      <SettingsSection title={t("routing.wizard_title")} hint={t("routing.wizard_lede")}>
-        {!decisionReady && <p className="set-subhint">{t("routing.decision_hint")}</p>}
-        {routable.length > 0 && chatTargets.length === 0 && (
-          <p className="set-subhint">{t("routing.decision_only_hint")}</p>
-        )}
-        {routable.length === 0 ? (
-          <p className="set-empty">{t("routing.wizard_none")}</p>
-        ) : (
-          <div className="set-rows">
-            {(
-              [
-                ["decider", "routing.wizard_decider"],
-                ["fallback", "routing.wizard_default"],
-                ["strong", "routing.wizard_strong"],
-              ] as const
-            ).map(([field, label]) => {
-              const list = field === "decider" ? routable : chatTargets;
-              return (
-                <Row key={field} name={t(label)}>
-                  <Select
-                    mono
-                    label={t(label)}
-                    value={picks[field]}
-                    options={[
-                      { value: NO_MODEL, label: t("routing.wizard_pick") },
-                      ...list.map((m) => ({
-                        value: modelKey(m),
-                        label: `${modelLabel(m)} · ${m.providerId}`,
-                      })),
-                    ]}
-                    onChange={(value) => setPicks((now) => ({ ...now, [field]: value }))}
-                  />
-                </Row>
-              );
-            })}
-            <div className="set-row">
-              <div className="set-row-text">
-                <span className="set-row-hint">{t("routing.next_chat")}</span>
+  return (
+    <div className="set-section">
+      <div className="set-rows">
+        <RowDisclosure
+          label={t("routing.title")}
+          hint={t("routing.lede")}
+          trailing={statusBadge}
+          open={open}
+          onOpenChange={setOpen}
+        >
+          {error !== null && (
+            <div className="set-error" role="alert">
+              <span>{error}</span>
+              {status === null && (
+                <button type="button" className="btn btn-small" onClick={() => void load(false)}>
+                  {t("prov.retry")}
+                </button>
+              )}
+            </div>
+          )}
+
+          <SettingsSection title={t("routing.wizard_title")} hint={t("routing.wizard_lede")}>
+            {!decisionReady && <p className="set-subhint">{t("routing.decision_hint")}</p>}
+            {routable.length > 0 && chatTargets.length === 0 && (
+              <p className="set-subhint">{t("routing.decision_only_hint")}</p>
+            )}
+            {routable.length === 0 ? (
+              <p className="set-empty">{t("routing.wizard_none")}</p>
+            ) : (
+              <div className="set-rows">
+                {(() => {
+                  const preferredDeciderKey =
+                    defaultDecider !== null &&
+                    routable.some((m) => modelKey(m) === `${defaultDecider.provider}\n${defaultDecider.model}`)
+                      ? `${defaultDecider.provider}\n${defaultDecider.model}`
+                      : null;
+                  const inheritsActive =
+                    preferredDeciderKey !== null && picks.decider === preferredDeciderKey;
+                  const pickedDecider =
+                    picks.decider === NO_MODEL
+                      ? null
+                      : (routable.find((m) => modelKey(m) === picks.decider) ?? null);
+                  return (
+                    <>
+                      {preferredDeciderKey !== null && defaultDecider !== null && (
+                        <Row
+                          name={t("routing.wizard_decider")}
+                          hint={`${t("settings.inherit")}: ${defaultDecider.model}`}
+                        >
+                          <Switch
+                            on={inheritsActive}
+                            label={t("routing.wizard_decider")}
+                            onChange={(useActive) => {
+                              if (useActive) {
+                                setPicks((now) => ({ ...now, decider: preferredDeciderKey }));
+                              } else {
+                                setPicks((now) => ({ ...now, decider: NO_MODEL }));
+                              }
+                            }}
+                          />
+                        </Row>
+                      )}
+                      {!inheritsActive && (
+                        <Row name={t("routing.wizard_decider")}>
+                          <ModelSelector
+                            mono
+                            label={t("routing.wizard_decider")}
+                            variant="select"
+                            models={routable}
+                            value={pickedDecider ? { model: pickedDecider.id, provider: pickedDecider.providerId } : null}
+                            noneLabel={t("routing.wizard_pick")}
+                            onChange={(chosen) =>
+                              setPicks((now) => ({
+                                ...now,
+                                decider: chosen ? modelKey(chosen) : NO_MODEL,
+                              }))
+                            }
+                          />
+                        </Row>
+                      )}
+                    </>
+                  );
+                })()}
+                {(
+                  [
+                    ["fallback", "routing.wizard_default"],
+                    ["strong", "routing.wizard_strong"],
+                  ] as const
+                ).map(([field, label]) => {
+                  const list = chatTargets;
+                  const picked =
+                    picks[field] === NO_MODEL
+                      ? null
+                      : (list.find((m) => modelKey(m) === picks[field]) ?? null);
+                  return (
+                    <Row key={field} name={t(label)}>
+                      <ModelSelector
+                        mono
+                        label={t(label)}
+                        variant="select"
+                        models={list}
+                        value={picked ? { model: picked.id, provider: picked.providerId } : null}
+                        noneLabel={t("routing.wizard_pick")}
+                        onChange={(chosen) =>
+                          setPicks((now) => ({
+                            ...now,
+                            [field]: chosen ? modelKey(chosen) : NO_MODEL,
+                          }))
+                        }
+                      />
+                    </Row>
+                  );
+                })}
+                <div className="set-row">
+                  <div className="set-row-text">
+                    <span className="set-row-hint">{t("routing.next_chat")}</span>
+                  </div>
+                  <div className="set-row-control">
+                    {hasExistingOrDirty ? (
+                      <InlineConfirm
+                        triggerLabel={t("routing.wizard_build")}
+                        confirmLabel={t("routing.wizard_overwrite")}
+                        cancelLabel={t("prov.form_cancel")}
+                        triggerClassName="btn btn-small"
+                        disabled={built === null}
+                        onConfirm={applyBuilt}
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-small"
+                        disabled={built === null}
+                        onClick={applyBuilt}
+                      >
+                        {t("routing.wizard_build")}
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
-              <div className="set-row-control">
-                {hasExistingOrDirty ? (
-                  <InlineConfirm
-                    triggerLabel={t("routing.wizard_build")}
-                    confirmLabel={t("routing.wizard_overwrite")}
-                    cancelLabel={t("prov.form_cancel")}
-                    triggerClassName="btn btn-small"
-                    disabled={built === null}
-                    onConfirm={applyBuilt}
-                  />
-                ) : (
+            )}
+          </SettingsSection>
+
+          <div className="set-section">
+            <div className="set-rows">
+              <RowDisclosure
+                label={t("routing.editor")}
+                open={editorOpen}
+                onOpenChange={setEditorOpen}
+              >
+                <textarea
+                  className="prov-input prov-input-mono routing-editor"
+                  aria-label={t("routing.editor")}
+                  spellCheck={false}
+                  value={draft}
+                  disabled={status === null}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    setDraft(next);
+                    onDraftChange(next);
+                    setSaved(false);
+                  }}
+                />
+
+                <div className="routing-actions">
                   <button
                     type="button"
-                    className="btn btn-small"
-                    disabled={built === null}
-                    onClick={applyBuilt}
+                    className="btn btn-small btn-accent"
+                    disabled={busy || !dirty || status === null}
+                    onClick={() => void save()}
                   >
-                    {t("routing.wizard_build")}
+                    {t("routing.save")}
                   </button>
-                )}
-              </div>
+                  {disk !== null && (
+                    <InlineConfirm
+                      triggerLabel={t("routing.remove")}
+                      confirmLabel={t("mcp.delete_confirm")}
+                      cancelLabel={t("prov.form_cancel")}
+                      triggerClassName="btn btn-small btn-danger"
+                      disabled={busy}
+                      onConfirm={() => void remove()}
+                    />
+                  )}
+                  {saved && (
+                    <span className="set-subhint" role="status">
+                      {t("routing.saved")}
+                    </span>
+                  )}
+                </div>
+              </RowDisclosure>
             </div>
           </div>
-        )}
-      </SettingsSection>
-
-      <div className="set-section">
-        <div className="routing-card">
-          <textarea
-            className="prov-input prov-input-mono routing-editor"
-            aria-label={t("routing.editor")}
-            spellCheck={false}
-            value={draft}
-            disabled={status === null}
-            onChange={(event) => {
-              const next = event.target.value;
-              setDraft(next);
-              onDraftChange(next);
-              setSaved(false);
-            }}
-          />
-
-          <div className="routing-actions">
-            <button
-              type="button"
-              className="btn btn-small btn-accent"
-              disabled={busy || !dirty || status === null}
-              onClick={() => void save()}
-            >
-              {t("routing.save")}
-            </button>
-            {disk !== null && (
-              <InlineConfirm
-                triggerLabel={t("routing.remove")}
-                confirmLabel={t("mcp.delete_confirm")}
-                cancelLabel={t("prov.form_cancel")}
-                triggerClassName="btn btn-small btn-danger"
-                disabled={busy}
-                onConfirm={() => void remove()}
-              />
-            )}
-            {saved && (
-              <span className="set-subhint" role="status">
-                {t("routing.saved")}
-              </span>
-            )}
-          </div>
-        </div>
+        </RowDisclosure>
       </div>
-    </SettingsSection>
+    </div>
   );
 }

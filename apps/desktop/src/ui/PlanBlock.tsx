@@ -12,12 +12,14 @@ import { t } from "../i18n";
 
 export function PlanBlock({
   plan,
+  hasContract = false,
   edited = false,
   busy,
   onOpen,
   onExecute,
 }: {
   plan: string;
+  hasContract?: boolean;
   edited?: boolean;
   busy: boolean;
   onOpen: () => void;
@@ -34,6 +36,7 @@ export function PlanBlock({
         <div className="plan-compact-info">
           <div className="plan-title">
             {t("plan.title")}
+            {hasContract && <span className="plan-badge">{t("plan.contract_badge")}</span>}
             {edited && <span className="plan-badge">{t("plan.edited")}</span>}
           </div>
           {preview && <p className="plan-compact-preview">{preview}</p>}

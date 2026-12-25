@@ -16,7 +16,19 @@
  * dragged.
  */
 
-import { Article, FileText, ListChecks, Robot, X } from "@phosphor-icons/react";
+import {
+  Article,
+  FileArchive,
+  FilePdf,
+  FileText,
+  FilmStrip,
+  Globe,
+  Image as ImageIcon,
+  ListChecks,
+  Robot,
+  Table,
+  X,
+} from "@phosphor-icons/react";
 import {
   createContext,
   useCallback,
@@ -29,12 +41,13 @@ import {
 } from "react";
 
 import { t, tp, type Key } from "../../i18n";
-import { baseName } from "../format";
+import { baseName, plainPath } from "../format";
 import type { Bounds } from "../resize";
 import { Splitter } from "../Splitter";
 import { useBrowserCover } from "../browser/cover";
+import type { PanelFileIconKind } from "./fileKind";
 
-export type PanelKind = "checkpoints" | "processes" | "mcp" | "lsp" | "agents" | "subagent" | "file";
+export type PanelKind = "contract" | "verify" | "checkpoints" | "processes" | "mcp" | "lsp" | "agents" | "subagent" | "file";
 
 export type PanelFrame = {
   current: PanelKind;
@@ -43,8 +56,8 @@ export type PanelFrame = {
    * one: a tab with nothing behind it would be a button that does nothing.
    */
   filePath: string | null;
-  /** Distinguishes workspace files, sent artifacts, and proposed plans on the tab. */
-  fileKind?: "file" | "artifact" | "plan";
+  /** Distinguishes workspace files, images, HTML, PDF, tables, media, archives, artifacts, and plans on the tab. */
+  fileKind?: PanelFileIconKind;
   /** Closes the open file / artifact / plan tab without forcing the whole panel shut if another tab was active. */
   onCloseFile?: () => void;
   /** Title of the subagent side chat tab when one is open. */
@@ -59,6 +72,8 @@ export type PanelFrame = {
   runningProcesses?: number;
   mcpError?: boolean;
   lspError?: boolean;
+  contractStatus?: "none" | "active" | "running" | "error";
+  verifyStatus?: "idle" | "running" | "passed" | "failed";
   onSwitch: (kind: PanelKind) => void;
   onClose: () => void;
   width: number;
@@ -74,6 +89,8 @@ export type PanelFrame = {
 export const PanelFrameContext = createContext<PanelFrame | null>(null);
 
 const TABS: { kind: Exclude<PanelKind, "file" | "subagent">; label: Key }[] = [
+  { kind: "contract", label: "panel.tab_contract" },
+  { kind: "verify", label: "panel.tab_verify" },
   { kind: "checkpoints", label: "top.checkpoints" },
   { kind: "processes", label: "top.processes" },
   { kind: "mcp", label: "panel.tab_mcp" },
@@ -121,7 +138,8 @@ export function Panel({
   // A panel is only ever drawn by the window, which provides the frame.
   if (frame === null) return null;
 
-  const fileName = frame.filePath === null ? null : baseName(frame.filePath);
+  const displayFilePath = frame.filePath === null ? null : plainPath(frame.filePath);
+  const fileName = displayFilePath === null ? null : baseName(displayFilePath);
   const name =
     frame.current === "file"
       ? (fileName ?? "")
@@ -143,6 +161,21 @@ export function Panel({
       {kind === "processes" && (frame.runningProcesses ?? 0) > 0 && (
         <span className="panel-tab-count" aria-hidden="true">{frame.runningProcesses}</span>
       )}
+      {kind === "contract" && frame.contractStatus === "running" && (
+        <span className="spinner panel-agent-spinner" aria-hidden="true" />
+      )}
+      {kind === "contract" && frame.contractStatus === "error" && (
+        <span className="panel-agent-error" aria-hidden="true" />
+      )}
+      {kind === "contract" && frame.contractStatus === "active" && (
+        <span className="panel-contract-dot" aria-hidden="true" />
+      )}
+      {kind === "verify" && frame.verifyStatus === "running" && (
+        <span className="spinner panel-agent-spinner" aria-hidden="true" />
+      )}
+      {kind === "verify" && frame.verifyStatus === "failed" && (
+        <span className="panel-agent-error" aria-hidden="true" />
+      )}
       {kind === "mcp" && frame.mcpError && <span className="panel-agent-error" aria-hidden="true" />}
       {kind === "lsp" && frame.lspError && <span className="panel-agent-error" aria-hidden="true" />}
       {kind === "agents" && frame.agentsStatus && <>
@@ -157,7 +190,19 @@ export function Panel({
       ? Article
       : frame.fileKind === "plan"
         ? ListChecks
-        : FileText;
+        : frame.fileKind === "image"
+          ? ImageIcon
+          : frame.fileKind === "html"
+            ? Globe
+            : frame.fileKind === "pdf"
+              ? FilePdf
+              : frame.fileKind === "table"
+                ? Table
+                : frame.fileKind === "media"
+                  ? FilmStrip
+                  : frame.fileKind === "archive"
+                    ? FileArchive
+                    : FileText;
 
   return (
     <aside
@@ -276,7 +321,7 @@ export function Panel({
                   role="tab"
                   aria-selected={frame.current === "file"}
                   className="panel-tab-file-btn"
-                  title={frame.filePath}
+                  title={displayFilePath ?? undefined}
                   onClick={() => frame.current !== "file" && frame.onSwitch("file")}
                 >
                   <FileTabIcon size={14} aria-hidden="true" />

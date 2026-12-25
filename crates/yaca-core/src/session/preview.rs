@@ -13,6 +13,7 @@ use crate::event::AgentEvent;
 pub(super) struct PreviewInput {
     depth: usize,
     in_string: bool,
+    in_number: bool,
     escaped: bool,
     key: Option<String>,
     reading_key: bool,
@@ -21,18 +22,22 @@ pub(super) struct PreviewInput {
     fields: Map<String, Value>,
 }
 
+const MAX_PREVIEW_CHARS: usize = 512;
+const MAX_PREVIEW_DIGITS: usize = 20;
+
 impl PreviewInput {
     pub(super) fn push(&mut self, chunk: &str) -> Option<Value> {
         let mut changed = false;
         for ch in chunk.chars() {
             if self.in_string {
+                let under_cap = self.raw.len() < MAX_PREVIEW_CHARS;
                 if self.escaped {
-                    if self.capture {
+                    if self.capture && under_cap {
                         self.raw.push(ch);
                     }
                     self.escaped = false;
                 } else if ch == '\\' {
-                    if self.capture {
+                    if self.capture && under_cap {
                         self.raw.push(ch);
                     }
                     self.escaped = true;
@@ -45,10 +50,21 @@ impl PreviewInput {
                     self.in_string = false;
                     self.capture = false;
                     self.raw.clear();
-                } else if self.capture {
+                } else if self.capture && under_cap {
                     self.raw.push(ch);
                 }
                 continue;
+            }
+            if self.in_number {
+                if ch.is_ascii_digit() {
+                    if self.raw.len() < MAX_PREVIEW_DIGITS {
+                        self.raw.push(ch);
+                    }
+                    continue;
+                }
+                changed |= self.publish_number();
+                self.in_number = false;
+                self.raw.clear();
             }
             match ch {
                 '{' | '[' => {
@@ -67,6 +83,15 @@ impl PreviewInput {
                     self.in_string = true;
                     self.capture = self.depth == 1
                         && (self.reading_key || self.key.as_deref().is_some_and(display_field));
+                }
+                '0'..='9'
+                    if self.depth == 1
+                        && !self.reading_key
+                        && self.key.as_deref().is_some_and(numeric_display_field) =>
+                {
+                    self.in_number = true;
+                    self.raw.clear();
+                    self.raw.push(ch);
                 }
                 _ => {}
             }
@@ -94,6 +119,21 @@ impl PreviewInput {
         self.fields.insert(key.clone(), value);
         true
     }
+
+    fn publish_number(&mut self) -> bool {
+        let Some(key) = self.key.as_ref() else {
+            return false;
+        };
+        let Ok(number) = self.raw.parse::<u64>() else {
+            return false;
+        };
+        let value = Value::from(number);
+        if self.fields.get(key) == Some(&value) {
+            return false;
+        }
+        self.fields.insert(key.clone(), value);
+        true
+    }
 }
 
 fn display_field(key: &str) -> bool {
@@ -101,6 +141,7 @@ fn display_field(key: &str) -> bool {
         key,
         "description"
             | "path"
+            | "file_path"
             | "from"
             | "to"
             | "command"
@@ -111,7 +152,12 @@ fn display_field(key: &str) -> bool {
             | "name"
             | "file"
             | "question"
+            | "pages"
     )
+}
+
+fn numeric_display_field(key: &str) -> bool {
+    matches!(key, "offset" | "limit")
 }
 
 impl Caller {
@@ -126,7 +172,7 @@ impl Caller {
             ..
         } = &mut event
         {
-            let registered = self.registry.get(tool, self.intent(), self.profile());
+            let registered = self.registry.get(tool, self.intent());
             if registered.as_ref().is_some_and(|tool| tool.silent()) {
                 return;
             }
@@ -184,6 +230,19 @@ mod tests {
         assert_eq!(
             input.push(r#"","description":"Writing file"}"#).unwrap()["description"],
             "Writing file"
+        );
+    }
+
+    #[test]
+    fn numeric_display_fields_stream_for_read_ranges() {
+        let mut input = PreviewInput::default();
+        assert_eq!(
+            input.push(r#"{"path":"src/feed.css","offset":56"#).unwrap(),
+            serde_json::json!({"path": "src/feed.css"})
+        );
+        assert_eq!(
+            input.push(r#"5,"limit":30}"#).unwrap(),
+            serde_json::json!({"path": "src/feed.css", "offset": 565, "limit": 30})
         );
     }
 }

@@ -3,10 +3,22 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
+use crate::router::config::ModelRef;
 use crate::{CoreError, Settings};
 
 const FILE: &str = "model-defaults.json";
+
+/// Automatic model fallback when the active model fails (429, 5xx, network, etc.).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FallbackConfig {
+    pub enabled: bool,
+    /// Ordered list of backup models to try when the active model fails.
+    pub models: Vec<ModelRef>,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -16,6 +28,7 @@ pub struct ModelDefaults {
     pub model: Option<String>,
     pub compact_model: Option<String>,
     pub subagent_model: Option<String>,
+    pub fallback: FallbackConfig,
 }
 
 impl ModelDefaults {
@@ -145,5 +158,33 @@ mod tests {
                 .compact_model,
             defaults.compact_model
         );
+    }
+
+    #[test]
+    fn fallback_config_defaults_and_round_trips() {
+        let dir = crate::testutil::TempDir::new();
+        std::fs::write(dir.path().join(FILE), r#"{"model":"main"}"#).unwrap();
+        let legacy = ModelDefaults::load(dir.path()).unwrap();
+        assert_eq!(legacy.fallback, FallbackConfig::default());
+
+        let with_fallback = ModelDefaults {
+            model: Some("main".into()),
+            fallback: FallbackConfig {
+                enabled: true,
+                models: vec![
+                    ModelRef {
+                        provider: "openai".into(),
+                        model: "gpt-4o".into(),
+                    },
+                    ModelRef {
+                        provider: "anthropic".into(),
+                        model: "claude-sonnet-4".into(),
+                    },
+                ],
+            },
+            ..ModelDefaults::default()
+        };
+        with_fallback.save(dir.path()).unwrap();
+        assert_eq!(ModelDefaults::load(dir.path()).unwrap(), with_fallback);
     }
 }

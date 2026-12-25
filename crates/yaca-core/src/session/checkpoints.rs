@@ -23,9 +23,6 @@ use super::Shared;
 /// true — there is no point to roll back to. Refusing to run the command
 /// instead would trade a missing safety net for a dead agent.
 pub(super) async fn create(shared: &Arc<Shared>, reason: CheckpointReason) {
-    if shared.state.lock().unwrap().profile == crate::profile::Profile::Chat {
-        return;
-    }
     let Some(checkpoints) = shared.checkpoints.clone() else {
         return;
     };
@@ -69,6 +66,7 @@ pub(super) async fn preview(shared: &Arc<Shared>, id: CheckpointId) {
 }
 
 pub(super) async fn restore(shared: &Arc<Shared>, id: CheckpointId) {
+    let _lane = shared.lane.lock().await;
     let Some(checkpoints) = shared.checkpoints.clone() else {
         return failed(shared, "checkpoints are disabled for this session".into());
     };
@@ -88,6 +86,7 @@ pub(super) async fn restore(shared: &Arc<Shared>, id: CheckpointId) {
     for path in &restored.touched {
         if let Ok(abs) = shared.ws.resolve_new(path) {
             shared.ws.forget(&abs);
+            shared.subagents.forget_path(&abs).await;
         }
         // The rollback replaced these files with an earlier state, so what
         // they held before the session's writes describes a tree that is

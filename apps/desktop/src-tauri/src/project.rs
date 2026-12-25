@@ -15,9 +15,10 @@ use std::path::PathBuf;
 
 use yaca_core::Settings;
 
-/// The same canonical spelling every other path in the shell goes through.
-fn root(path: &str) -> Result<PathBuf, String> {
-    crate::project_path(path)
+/// The same canonical spelling every other path in the shell goes through,
+/// restricted to registered/live projects and service roots.
+fn root(app: &tauri::AppHandle, path: &str) -> Result<PathBuf, String> {
+    crate::allowed_project(app, path)
 }
 
 /// What the project would start a session with, as it is on disk.
@@ -26,8 +27,8 @@ fn root(path: &str) -> Result<PathBuf, String> {
 /// defaults: the settings window must not show an empty rule list to a human
 /// whose rules are merely mistyped (§0).
 #[tauri::command]
-pub fn project_settings(project: String) -> Result<Settings, String> {
-    Settings::load(&root(&project)?).map_err(|e| e.to_string())
+pub fn project_settings(app: tauri::AppHandle, project: String) -> Result<Settings, String> {
+    Settings::load(&root(&app, &project)?).map_err(|e| e.to_string())
 }
 
 /// Writes the file whole.
@@ -41,7 +42,7 @@ pub fn save_project_settings(
     project: String,
     settings: Settings,
 ) -> Result<(), String> {
-    let project_root = root(&project)?;
+    let project_root = root(&app, &project)?;
     settings.save(&project_root).map_err(|e| e.to_string())?;
     // The human explicitly saved these project settings through the UI, so
     // record approval for this fingerprint right away.
@@ -56,22 +57,24 @@ pub fn save_project_settings(
 /// Lists all `.yaca/memory/*.md` notes for the Settings Memory tab.
 #[tauri::command]
 pub fn project_memory_list(
+    app: tauri::AppHandle,
     project: String,
 ) -> Result<Vec<yaca_core::tool::memory::store::MemoryNote>, String> {
-    let ws = yaca_core::Workspace::open(root(&project)?).map_err(|e| e.to_string())?;
+    let ws = yaca_core::Workspace::open(root(&app, &project)?).map_err(|e| e.to_string())?;
     yaca_core::tool::memory::store::list(&ws).map_err(|e| e.to_string())
 }
 
 /// Creates or updates a `.yaca/memory/<name>` note and rebuilds `MEMORY.md`.
 #[tauri::command]
 pub fn project_memory_save(
+    app: tauri::AppHandle,
     project: String,
     name: String,
     title: Option<String>,
     hook: String,
     body: String,
 ) -> Result<(), String> {
-    let ws = yaca_core::Workspace::open(root(&project)?).map_err(|e| e.to_string())?;
+    let ws = yaca_core::Workspace::open(root(&app, &project)?).map_err(|e| e.to_string())?;
     yaca_core::tool::memory::store::write(&ws, &name, title.as_deref(), &hook, &body)
         .map_err(|e| e.to_string())?;
     Ok(())
@@ -79,8 +82,12 @@ pub fn project_memory_save(
 
 /// Deletes a `.yaca/memory/<name>` note and rebuilds `MEMORY.md`.
 #[tauri::command]
-pub fn project_memory_delete(project: String, name: String) -> Result<(), String> {
-    let ws = yaca_core::Workspace::open(root(&project)?).map_err(|e| e.to_string())?;
+pub fn project_memory_delete(
+    app: tauri::AppHandle,
+    project: String,
+    name: String,
+) -> Result<(), String> {
+    let ws = yaca_core::Workspace::open(root(&app, &project)?).map_err(|e| e.to_string())?;
     yaca_core::tool::memory::store::delete(&ws, &name).map_err(|e| e.to_string())
 }
 
@@ -100,34 +107,88 @@ pub fn save_global_models(
     defaults.save(&dir).map_err(|e| e.to_string())?;
     if previous.model != defaults.model || previous.provider != defaults.provider {
         // An older composer pick must not silently defeat a newly chosen default.
-        let mut settings = crate::settings::AppSettings::load(&dir);
-        settings.clear_last_startup();
-        settings.save(&dir).map_err(|e| e.to_string())?;
+        crate::settings::AppSettings::update(&dir, |settings| {
+            settings.clear_last_startup();
+        })
+        .map_err(|e| e.to_string())?;
     }
     crate::providers::announce(&app);
     Ok(())
 }
 
 #[tauri::command]
-pub fn project_instructions_preview(project: String) -> Result<Option<(String, String)>, String> {
-    let ws = yaca_core::Workspace::open(root(&project)?).map_err(|e| e.to_string())?;
+pub fn project_instructions_preview(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<Option<(String, String)>, String> {
+    let ws = yaca_core::Workspace::open(root(&app, &project)?).map_err(|e| e.to_string())?;
     Ok(yaca_core::instructions::load(&ws)
         .and_then(|found| found.root)
         .map(|file| (file.path, file.text)))
 }
 
+fn validate_text_instruction_file(target: &std::path::Path) -> Result<(), String> {
+    if !target.is_file() {
+        return Err("instructions target is not a regular file".into());
+    }
+    let ext = target
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let text_ext = ext.is_empty()
+        || matches!(
+            ext.as_str(),
+            "md" | "markdown" | "txt" | "text" | "rst" | "adoc"
+        );
+    if !text_ext {
+        return Err(format!("refusing to open non-text instructions file (.{ext})"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(target)
+            .map_err(|e| e.to_string())?
+            .permissions()
+            .mode();
+        if (mode & 0o111) != 0 {
+            return Err("refusing to open executable instructions file".into());
+        }
+    }
+    let content = std::fs::read_to_string(target)
+        .map_err(|_| "instructions file is not valid UTF-8 text".to_string())?;
+    if content.contains('\0') {
+        return Err("instructions file contains binary NUL bytes".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn open_project_instructions(app: tauri::AppHandle, project: String) -> Result<(), String> {
-    use tauri_plugin_opener::OpenerExt;
-    let base = root(&project)?;
-    let path = project_instructions(project)?.ok_or("instructions file not found")?;
-    #[cfg(target_os = "windows")]
-    let editor = Some("notepad.exe");
-    #[cfg(not(target_os = "windows"))]
-    let editor = None::<&str>;
-    app.opener()
-        .open_path(base.join(path).to_string_lossy().as_ref(), editor)
-        .map_err(|e| e.to_string())
+    let base = root(&app, &project)?;
+    let path = project_instructions(app.clone(), project)?.ok_or("instructions file not found")?;
+    let target = crate::resolve_project_file(&base, &path)?;
+    validate_text_instruction_file(&target)?;
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("-t")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        #[cfg(target_os = "windows")]
+        let editor = Some("notepad.exe");
+        #[cfg(not(target_os = "windows"))]
+        let editor = None::<&str>;
+        app.opener()
+            .open_path(target.to_string_lossy().as_ref(), editor)
+            .map_err(|e| e.to_string())
+    }
 }
 
 /// Directories the snapshot walk never enters, whatever the project says
@@ -148,8 +209,8 @@ pub fn shadow_excluded_dirs() -> Vec<&'static str> {
 /// and offers to open it, and pumping 64 KB of prompt through the bridge to
 /// show one line would be paying for a thing nobody reads here.
 #[tauri::command]
-pub fn project_instructions(project: String) -> Result<Option<String>, String> {
-    let ws = yaca_core::Workspace::open(root(&project)?).map_err(|e| e.to_string())?;
+pub fn project_instructions(app: tauri::AppHandle, project: String) -> Result<Option<String>, String> {
+    let ws = yaca_core::Workspace::open(root(&app, &project)?).map_err(|e| e.to_string())?;
     // The root file only: nested ones govern their own directories and are
     // not "the" instructions file of the project.
     Ok(yaca_core::instructions::load(&ws)

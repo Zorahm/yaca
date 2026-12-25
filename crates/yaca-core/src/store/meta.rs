@@ -62,6 +62,9 @@ pub struct SessionMeta {
     /// The session this one was duplicated from (§9).
     #[serde(default)]
     pub forked_from: Option<SessionId>,
+    /// Kept at the top of the session list by the user.
+    #[serde(default)]
+    pub pinned: bool,
     /// The additional roots the session was started with, as plain absolute
     /// paths. Roots are fixed for a session's life, so a resume must find the
     /// same set (`session::spawn`). Not shown to the interface.
@@ -87,6 +90,7 @@ impl SessionMeta {
             tokens: TokenCounts::default(),
             files: Vec::new(),
             forked_from: None,
+            pinned: false,
             additional_roots: Vec::new(),
         }
     }
@@ -112,6 +116,8 @@ impl SessionMeta {
     /// Written aside and renamed: a half-written index read by the panel is
     /// worse than an index that is one turn behind.
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
         if !SessionId::is_valid(self.id.as_str()) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -120,11 +126,16 @@ impl SessionMeta {
         }
         std::fs::create_dir_all(dir)?;
         let target = SessionMeta::path(dir, &self.id);
-        let temp = dir.join(format!("{}.meta.json.tmp", self.id));
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!("{}.{}.{}.meta.json.tmp", self.id, std::process::id(), n));
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| std::io::Error::other(format!("cannot assemble meta: {e}")))?;
         std::fs::write(&temp, text)?;
-        std::fs::rename(&temp, &target)
+        if let Err(err) = std::fs::rename(&temp, &target) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(err);
+        }
+        Ok(())
     }
 
     /// Records the first message as the title, unless a human has named it.
@@ -142,6 +153,11 @@ impl SessionMeta {
     pub fn rename(&mut self, title: &str) {
         self.title = title.trim().to_string();
         self.title_custom = !self.title.is_empty();
+    }
+
+    /// Marks or unmarks the session as pinned in the sidebar.
+    pub fn set_pinned(&mut self, pinned: bool) {
+        self.pinned = pinned;
     }
 
     /// Whether the model may still name the session: neither it nor a human

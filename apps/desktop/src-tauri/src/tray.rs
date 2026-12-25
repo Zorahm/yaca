@@ -31,7 +31,12 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             OPEN => crate::notify::raise(app),
             // AppHandle::exit runs Tauri's exit hooks, including window-state
             // persistence. Closing the window here would only hide it again.
-            QUIT => app.exit(0),
+            QUIT => {
+                for (handle, _) in app.state::<crate::state::AppState>().live() {
+                    handle.abort_verify_now();
+                }
+                app.exit(0);
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {

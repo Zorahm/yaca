@@ -30,6 +30,7 @@ pub fn agent_event_name(event: &AgentEvent) -> &'static str {
         AgentEvent::ElicitationRequested { .. } => "elicitationRequested",
         AgentEvent::ElicitationResolved { .. } => "elicitationResolved",
         AgentEvent::TodosUpdated { .. } => "todosUpdated",
+        AgentEvent::ContractUpdated { .. } => "contractUpdated",
         AgentEvent::TitleSet { .. } => "titleSet",
         AgentEvent::TextShown { .. } => "textShown",
         AgentEvent::FileSent { .. } => "fileSent",
@@ -51,6 +52,7 @@ pub fn agent_event_name(event: &AgentEvent) -> &'static str {
         AgentEvent::CheckpointRestored { .. } => "checkpointRestored",
         AgentEvent::ContextCompacted { .. } => "contextCompacted",
         AgentEvent::SummaryEdited { .. } => "summaryEdited",
+        AgentEvent::ContextBudgetReached { .. } => "contextBudgetReached",
         AgentEvent::SubagentUsage { .. } => "subagentUsage",
         AgentEvent::SubagentMessage { .. } => "subagentMessage",
         AgentEvent::SubagentTextDelta { .. } => "subagentTextDelta",
@@ -63,6 +65,11 @@ pub fn agent_event_name(event: &AgentEvent) -> &'static str {
         AgentEvent::RetryScheduled { .. } => "retryScheduled",
         AgentEvent::StateChanged { .. } => "stateChanged",
         AgentEvent::HookReported { .. } => "hookReported",
+        AgentEvent::InferenceProvider { .. } => "inferenceProvider",
+        AgentEvent::VerifyStatusChanged { .. } => "verifyStatusChanged",
+        AgentEvent::VerifyPromptRequested { .. } => "verifyPromptRequested",
+        AgentEvent::VerifyPromptResolved { .. } => "verifyPromptResolved",
+        AgentEvent::VerifyReportReady { .. } => "verifyReportReady",
     }
 }
 
@@ -71,7 +78,6 @@ pub fn command_name(command: &Command) -> &'static str {
         Command::SendMessage { .. } => "sendMessage",
         Command::Cancel => "cancel",
         Command::SetMode { .. } => "setMode",
-        Command::SetProfile { .. } => "setProfile",
         Command::SetModel { .. } => "setModel",
         Command::SetEffort { .. } => "setEffort",
         Command::PreviewCheckpoint { .. } => "previewCheckpoint",
@@ -95,9 +101,15 @@ pub fn command_name(command: &Command) -> &'static str {
         Command::SetLspServerEnabled { .. } => "setLspServerEnabled",
         Command::InstallLspServer { .. } => "installLspServer",
         Command::ApproveProjectSettings => "approveProjectSettings",
+        Command::ApproveSandboxManifest => "approveSandboxManifest",
+        Command::RejectSandboxManifest => "rejectSandboxManifest",
         Command::SetAutoCompact { .. } => "setAutoCompact",
         Command::RevertHunk { .. } => "revertHunk",
         Command::UpdateTodos { .. } => "updateTodos",
+        Command::SetContract { .. } => "setContract",
+        Command::StartVerify { .. } => "startVerify",
+        Command::AbortVerify => "abortVerify",
+        Command::ResolveVerifyPrompt { .. } => "resolveVerifyPrompt",
     }
 }
 

@@ -37,6 +37,9 @@ pub(crate) async fn run(mut stream: SplitStream<Ws>, conn: &Conn) {
 
 /// Handles one text message. `false` when the connection can no longer be answered.
 async fn request(conn: &Conn, text: &str) -> bool {
+    if !conn.shared.ensure_device_active(&conn.device, &conn.token) {
+        return false;
+    }
     match serde_json::from_str::<ClientMessage>(text) {
         Ok(ClientMessage::Request { id, call }) => calls::answer(conn, id, call).await,
         // A handshake message has no id to answer, so there is nothing to tell the

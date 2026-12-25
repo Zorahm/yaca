@@ -9,13 +9,14 @@
 import { CaretDown, CaretRight, Check, Circle, Copy } from "@phosphor-icons/react";
 import { useState } from "react";
 
-import type { FeedBlock } from "../core/feed";
+import type { FeedBlock, RetryAttempt } from "../core/feed";
 import type { CheckpointChange } from "../core/client";
 import { t, type Key } from "../i18n";
 import { reasonText, willDo } from "./checkpoint";
 import type { OpenReference } from "./FileReferences";
 import { timeOf, tokens } from "./format";
 import { Markdown } from "./Markdown";
+import { stripAnsi } from "./ansi";
 import { Attachment } from "./Attachment";
 import { CodeBlock } from "./CodeBlock";
 import { useCopy } from "./useCopy";
@@ -49,7 +50,15 @@ function MessageActs({ text }: { text: string }) {
  * §5.1. The message stands at the right edge of the column as a slip of
  * lighter paper, with copy under it.
  */
-export function HumanMessage({ text, attachments }: { text: string; attachments: string[] }) {
+export function HumanMessage({
+  text,
+  attachments,
+  onOpenFile,
+}: {
+  text: string;
+  attachments: string[];
+  onOpenFile?: (path: string) => void;
+}) {
   return (
     <>
       <div className="label label-you">{t("feed.you")}</div>
@@ -57,7 +66,7 @@ export function HumanMessage({ text, attachments }: { text: string; attachments:
         {attachments.length > 0 && (
           <div className="attachments">
             {attachments.map((path) => (
-              <Attachment key={path} path={path} />
+              <Attachment key={path} path={path} onOpenFile={onOpenFile} />
             ))}
           </div>
         )}
@@ -133,7 +142,7 @@ export function ShownText({
       {block.command === null && MARKDOWN.has(extension) ? (
         <Markdown text={block.text} onOpenFile={onOpen} />
       ) : (
-        <CodeBlock text={block.text} info={extension} />
+        <CodeBlock text={block.command !== null ? stripAnsi(block.text) : block.text} info={extension} />
       )}
     </div>
   );
@@ -285,22 +294,44 @@ export function ErrorBlock({
   code,
   message,
   retryable,
+  attempts = [],
   onRetry,
 }: {
   code: string;
   message: string;
   retryable: boolean;
+  attempts?: RetryAttempt[];
   onRetry: () => void;
 }) {
   const explanation = errorMessage(code);
+  // The last scheduled retry carries the number of the final attempt.
+  const tried = attempts.length > 0 ? attempts[attempts.length - 1].attempt : 0;
   return (
     <div className="error" role="alert">
       <div className="error-title">{t("err.title")}</div>
-      <div className="error-explanation">{explanation ?? (message || t("err.failed_help"))}</div>
+      <div className="error-explanation">
+        {explanation ?? (message || t("err.failed_help"))}
+        {tried > 1 && ` ${t("err.after_attempts", { n: tried })}`}
+      </div>
       <details className="error-detail">
         <summary>{t("err.details")}</summary>
         <div>{code}</div>
         {message && <div>{message}</div>}
+        {attempts.length > 0 && (
+          <div className="error-attempts">
+            {attempts.map((item, index) => (
+              <div key={index}>
+                {t("err.attempt_line", {
+                  attempt: item.attempt,
+                  of: item.of,
+                  reason: item.reason,
+                  seconds: Math.round(item.delayMs / 1000),
+                  time: timeOf(item.at),
+                })}
+              </div>
+            ))}
+          </div>
+        )}
       </details>
       {retryable && (
         <div className="error-actions">
@@ -359,10 +390,12 @@ export function RouteNote({
 }) {
   return (
     <div className="route-note">
-      {t("routing.chip", {
-        route: block.route ?? t("routing.default_route"),
-        model: block.model,
-      })}
+      {block.route === "fallback"
+        ? t("fallback.chip", { model: block.model })
+        : t("routing.chip", {
+            route: block.route ?? t("routing.default_route"),
+            model: block.model,
+          })}
     </div>
   );
 }

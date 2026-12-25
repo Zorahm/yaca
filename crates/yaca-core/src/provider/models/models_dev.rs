@@ -17,23 +17,64 @@ pub const URL: &str = "https://models.dev/api.json?type=all";
 
 /// The entry describing this provider: the one with the same address first,
 /// the one with the same id second.
+#[cfg(test)]
 pub fn provider<'a>(dev: &'a Value, base_url: &str, id: &str) -> Option<&'a Value> {
-    let providers = dev.as_object()?;
-    if let Some(host) = host_of(base_url) {
-        if let Some((_, entry)) = providers
-            .iter()
-            .find(|(_, entry)| entry["api"].as_str().and_then(host_of).as_deref() == Some(&host))
-        {
-            return Some(entry);
-        }
+    if let Some((_, entry)) = provider_by_url(dev, base_url) {
+        return Some(entry);
     }
-    providers.get(&id.to_lowercase())
+    dev.as_object()?.get(&id.to_lowercase())
+}
+
+/// Exact provider-specific branch in `models.dev` matched by URL host only.
+pub fn provider_by_url<'a>(dev: &'a Value, base_url: &str) -> Option<(&'a str, &'a Value)> {
+    let providers = dev.as_object()?;
+    let host = host_of(base_url)?;
+    providers
+        .iter()
+        .find(|(_, entry)| entry["api"].as_str().and_then(host_of).as_deref() == Some(&host))
+        .map(|(k, v)| (k.as_str(), v))
+}
+
+/// Catalog metadata extracted from a single `models.dev` model entry for smart
+/// auto-enable selection and lifecycle filtering.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelsDevSignals {
+    pub provider_key: String,
+    pub family: Option<String>,
+    pub release_date: Option<String>,
+    pub last_updated: Option<String>,
+    pub status: Option<String>,
+    pub canonical_model_id: Option<String>,
+    pub output_modalities: Option<Vec<String>>,
+}
+
+pub fn signals(provider_key: &str, model: &Value) -> ModelsDevSignals {
+    let output_modalities = model["modalities"]["output"].as_array().map(|items| {
+        items
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_ascii_lowercase()))
+            .collect()
+    });
+    ModelsDevSignals {
+        provider_key: provider_key.to_ascii_lowercase(),
+        family: non_empty_str(&model["family"]),
+        release_date: non_empty_str(&model["release_date"]),
+        last_updated: non_empty_str(&model["last_updated"]),
+        status: non_empty_str(&model["status"]).map(|s| s.to_ascii_lowercase()),
+        canonical_model_id: non_empty_str(&model["canonical_model_id"]),
+        output_modalities,
+    }
+}
+
+fn non_empty_str(value: &Value) -> Option<String> {
+    let s = value.as_str()?.trim();
+    (!s.is_empty()).then(|| s.to_string())
 }
 
 /// The host of an address, lower-cased: `https://API.DeepSeek.com/v1` is
 /// `api.deepseek.com`. `None` for a placeholder such as `${BASE_URL}/v1`,
 /// which the database carries too.
-fn host_of(url: &str) -> Option<String> {
+pub fn host_of(url: &str) -> Option<String> {
     let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
     let authority = after_scheme.split(['/', '?', '#']).next()?;
     let host = authority.rsplit('@').next()?.split(':').next()?.trim();
@@ -62,6 +103,7 @@ pub fn facts(model: &Value) -> ModelFacts {
         cache_write: cost["cache_write"].as_f64(),
         input_price: cost["input"].as_f64().filter(|v| *v >= 0.0),
         output_price: cost["output"].as_f64().filter(|v| *v >= 0.0),
+        decision: None,
     }
 }
 

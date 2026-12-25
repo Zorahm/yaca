@@ -302,8 +302,8 @@ fn locate_by_path(
         current = child;
     }
 
-    // Confirm role and name still match before acting so a layout shift cannot
-    // invoke the wrong button.
+    // Confirm role, name, automation_id, and enabled state before acting so a
+    // layout shift cannot invoke a wrong or disabled button.
     let actual_role = unsafe { current.CurrentControlType() }
         .map(role_name)
         .unwrap_or("");
@@ -312,6 +312,24 @@ fn locate_by_path(
         .unwrap_or_default();
     if actual_role != node.role || (!node.name.is_empty() && actual_name != node.name) {
         return Ok(None);
+    }
+    if let Some(expected_id) = &node.automation_id {
+        let actual_id = unsafe { current.CurrentAutomationId() }
+            .ok()
+            .map(|s| truncate(s.to_string().trim(), 80))
+            .filter(|s| !s.is_empty());
+        if actual_id.as_deref() != Some(expected_id.as_str()) {
+            return Ok(None);
+        }
+    }
+    let enabled = unsafe { current.CurrentIsEnabled() }
+        .map(|b| b.as_bool())
+        .unwrap_or(true);
+    if !enabled {
+        return Err(ComputerError::InvalidInput(format!(
+            "control {} ({}) is disabled",
+            node.element_ref, node.name
+        )));
     }
 
     Ok(Some(current))

@@ -24,6 +24,7 @@
 import { isAgent } from "./agents";
 import { inProcessesPanel } from "./backgroundCommands";
 import type { ActionRow, FeedBlock } from "./feed";
+import type { SentFile } from "./bindings/SentFile";
 import type { SubagentBlock } from "./subagentFeed";
 
 /** One line of the work item, in the order it happened. */
@@ -38,11 +39,15 @@ export type WorkItem = { kind: "work"; key: string; steps: WorkStep[] };
 /** Subagents sent one after another: the `Task` rows, in order. */
 export type AgentsItem = { kind: "agents"; key: string; rows: ActionRow[] };
 
+/** Multiple files presented by a single `Send` call, grouped compactly. */
+export type SentGroupItem = { kind: "sentGroup"; key: string; batchId: string; files: SentFile[] };
+
 /** What the feed draws: reasoning and actions exist only inside a work item. */
 export type FeedItem =
   | Exclude<FeedBlock, { kind: "reasoning" | "actions" }>
   | WorkItem
-  | AgentsItem;
+  | AgentsItem
+  | SentGroupItem;
 
 /** What the subagent side chat draws: reasoning and actions fold into work items too. */
 export type SubagentFeedItem =
@@ -208,6 +213,22 @@ function isWork(block: FeedBlock): boolean {
 function pass(out: FeedItem[], block: FeedBlock): void {
   // Unreachable for these two: a run that holds either always folds it.
   if (block.kind === "reasoning" || block.kind === "actions") return;
+  if (block.kind === "sent" && block.file.batchId) {
+    const prev = out[out.length - 1];
+    if (prev?.kind === "sentGroup" && prev.batchId === block.file.batchId) {
+      prev.files.push(block.file);
+      return;
+    }
+    if (prev?.kind === "sent" && prev.file.batchId === block.file.batchId) {
+      out[out.length - 1] = {
+        kind: "sentGroup",
+        key: `sentgrp_${prev.key}`,
+        batchId: block.file.batchId,
+        files: [prev.file, block.file],
+      };
+      return;
+    }
+  }
   out.push(block);
 }
 
@@ -240,6 +261,7 @@ const REPLY_GOES_ON = new Set<FeedItem["kind"]>([
   "plan",
   "shown",
   "sent",
+  "sentGroup",
 ]);
 
 /**

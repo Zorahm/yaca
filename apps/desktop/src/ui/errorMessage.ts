@@ -13,3 +13,11 @@ export function errorMessage(code: string): string | null {
     }
   }
 }
+
+/** The short cause of a retry for the live line: `HTTP 429` or a network note; `null` when unknown. */
+export function retryReason(reason: string): string | null {
+  const http = /^HTTP (\d{3})\b/i.exec(reason.trim());
+  if (http) return `HTTP ${http[1]}`;
+  if (/^network\b/i.test(reason.trim())) return t("err.reason_network");
+  return null;
+}

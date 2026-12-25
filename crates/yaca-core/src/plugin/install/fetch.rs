@@ -27,19 +27,17 @@ pub(super) fn from_entry(
     manifest: &Manifest,
     entry: &Entry,
     staging: &Path,
+    allow_file: bool,
 ) -> Result<Fetched, String> {
     let package = staging.join("package");
     let revision = match &entry.source {
         EntrySource::Relative(rel) => {
             let market = std::fs::canonicalize(market_dir)
                 .map_err(|e| format!("the marketplace cannot be opened: {e}"))?;
-            let base = match &manifest.plugin_root {
-                Some(root) => market.join(trim(root)),
-                None => market.clone(),
-            };
-            let from = contained(&market, &base.join(trim(rel))).ok_or_else(|| {
-                format!("plugin path «{rel}» was not found inside the marketplace")
-            })?;
+            let from = resolve_relative(&market, manifest.plugin_root.as_deref(), rel)
+                .ok_or_else(|| {
+                    format!("plugin path «{rel}» was not found inside the marketplace")
+                })?;
             git::copy_tree(&from, &package)?;
             git::head(&market)
         }
@@ -51,7 +49,7 @@ pub(super) fn from_entry(
         } => {
             let download = staging.join("download");
             let revision = sha.as_deref().or(reference.as_deref());
-            let commit = git::fetch(url, revision, &download)?;
+            let commit = git::fetch_with_opts(url, revision, &download, allow_file)?;
             let root = std::fs::canonicalize(&download).map_err(|e| e.to_string())?;
             let from = match path {
                 Some(p) => contained(&root, &root.join(trim(p)))
@@ -81,11 +79,14 @@ pub(super) fn from_address(raw: &str, staging: &Path) -> Result<Fetched, String>
             revision: git::head(Path::new(raw)),
         });
     }
-    let url = match super::marketplace::MarketplaceSource::parse(raw)? {
-        super::marketplace::MarketplaceSource::Github { repo, .. } => {
-            format!("https://github.com/{repo}.git")
+    let (url, reference) = match super::marketplace::MarketplaceSource::parse(raw)? {
+        super::marketplace::MarketplaceSource::Github { repo, reference } => {
+            (format!("https://github.com/{repo}.git"), reference)
         }
-        super::marketplace::MarketplaceSource::Git { url, .. } => url,
+        super::marketplace::MarketplaceSource::Git { url, reference } => (url, reference),
+        super::marketplace::MarketplaceSource::Url { .. } => {
+            return Err("a JSON marketplace URL cannot be installed directly as a single plugin".into())
+        }
         super::marketplace::MarketplaceSource::Directory { path } => {
             git::copy_tree(&path, &package)?;
             return Ok(Fetched {
@@ -95,12 +96,77 @@ pub(super) fn from_address(raw: &str, staging: &Path) -> Result<Fetched, String>
         }
     };
     let download = staging.join("download");
-    let commit = git::fetch(&url, None, &download)?;
+    let commit = git::fetch(&url, reference.as_deref(), &download)?;
     git::copy_tree(&download, &package)?;
     Ok(Fetched {
         package,
         revision: Some(commit),
     })
+}
+
+/// Fetches a git repository at `url` (optional `reference` and optional
+/// `subpath`) into `staging/package`.
+pub(super) fn from_git(
+    url: &str,
+    reference: Option<&str>,
+    subpath: Option<&str>,
+    staging: &Path,
+) -> Result<Fetched, String> {
+    let package = staging.join("package");
+    let download = staging.join("download");
+    let commit = git::fetch(url, reference, &download)?;
+    let root = std::fs::canonicalize(&download).map_err(|e| e.to_string())?;
+    let from = match subpath {
+        Some(p) if !trim(p).is_empty() => contained(&root, &root.join(trim(p)))
+            .ok_or_else(|| format!("the repository has no directory «{p}»"))?,
+        _ => root,
+    };
+    git::copy_tree(&from, &package)?;
+    Ok(Fetched {
+        package,
+        revision: Some(commit),
+    })
+}
+
+/// Maximum size of a remote `marketplace.json` fetched directly over HTTP.
+const MAX_MARKETPLACE_JSON_BYTES: usize = 2 * 1024 * 1024;
+
+/// Downloads a remote `marketplace.json` URL and writes it into `target` as
+/// `.claude-plugin/marketplace.json`, returning the parsed manifest.
+pub(super) fn fetch_marketplace_url(
+    url: &str,
+    target: &Path,
+) -> Result<Manifest, String> {
+    let text = super::http::get_text(url, MAX_MARKETPLACE_JSON_BYTES)?;
+    let manifest = super::marketplace::parse_manifest(&text)?;
+    let dest = target.join(super::marketplace::MANIFEST);
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&dest, text).map_err(|e| format!("cannot write marketplace.json: {e}"))?;
+    Ok(manifest)
+}
+
+/// Resolves a relative entry path inside `market`.
+///
+/// `metadata.pluginRoot` is intended as a base directory for bare relative
+/// entries (`"my-plugin"`). When an entry explicitly begins with `./` or `/`
+/// and already resolves from the marketplace root (e.g. `pluginRoot: "./plugins"`
+/// alongside `source: "./plugins/foo"` or `source: "./"`), the root-relative
+/// path wins instead of doubling `plugins/plugins/foo`.
+fn resolve_relative(market: &Path, plugin_root: Option<&str>, rel: &str) -> Option<PathBuf> {
+    let clean = trim(rel);
+    if let Some(root) = plugin_root {
+        let prefixed = market.join(trim(root)).join(clean);
+        if rel.starts_with("./") || rel.starts_with('/') {
+            if let Some(direct) = contained(market, &market.join(clean)) {
+                return Some(direct);
+            }
+            return contained(market, &prefixed);
+        }
+        return contained(market, &prefixed).or_else(|| contained(market, &market.join(clean)));
+    }
+    contained(market, &market.join(clean))
 }
 
 fn trim(path: &str) -> &str {
@@ -111,18 +177,44 @@ fn trim(path: &str) -> &str {
 /// Claude Code would read it so: with `strict: false`, or when the package has
 /// no manifest of its own. A package in the Agent Plugins format keeps its own
 /// manifest, since a Claude one beside it would change how it is read.
-fn apply_entry(package: &Path, entry: &Entry) -> Result<(), String> {
+pub(super) fn apply_entry(package: &Path, entry: &Entry) -> Result<(), String> {
     let manifest_path = package.join(claude::MANIFEST_DIR).join(claude::MANIFEST);
     let has_claude = manifest_path.is_file();
     let has_agent = package.join(agent::MANIFEST).is_file();
-    if entry.strict && (has_claude || has_agent) {
+    if has_agent {
+        // Never write a Claude manifest alongside an Agent Plugins manifest;
+        // Claude's loader takes precedence and would hijack the package.
+        return Ok(());
+    }
+    if entry.strict && has_claude {
+        // Fill missing display metadata from the marketplace entry without
+        // overwriting anything the plugin's own manifest defines.
+        let text = std::fs::read_to_string(&manifest_path)
+            .map_err(|e| format!("cannot read manifest: {e}"))?;
+        let mut manifest: Map<String, Value> = serde_json::from_str(&text)
+            .map_err(|e| format!("corrupt plugin manifest {}: {e}", manifest_path.display()))?;
+        let mut changed = false;
+        for key in ["description", "version", "homepage"] {
+            if !manifest.contains_key(key) {
+                if let Some(val) = entry.fields.get(key) {
+                    manifest.insert(key.to_string(), val.clone());
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            let text = serde_json::to_string_pretty(&Value::Object(manifest))
+                .map_err(|e| e.to_string())?;
+            std::fs::write(&manifest_path, text)
+                .map_err(|e| format!("cannot write the manifest: {e}"))?;
+        }
         return Ok(());
     }
     let mut manifest: Map<String, Value> = if has_claude {
-        std::fs::read_to_string(&manifest_path)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+        let text = std::fs::read_to_string(&manifest_path)
+            .map_err(|e| format!("cannot read manifest: {e}"))?;
+        serde_json::from_str(&text)
+            .map_err(|e| format!("corrupt plugin manifest {}: {e}", manifest_path.display()))?
     } else {
         Map::new()
     };
@@ -130,6 +222,9 @@ fn apply_entry(package: &Path, entry: &Entry) -> Result<(), String> {
         if !["source", "strict", "category", "tags"].contains(&key.as_str()) {
             manifest.insert(key.clone(), value.clone());
         }
+    }
+    if !entry.strict {
+        manifest.insert("strict".into(), Value::Bool(false));
     }
     std::fs::create_dir_all(package.join(claude::MANIFEST_DIR)).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(&Value::Object(manifest)).map_err(|e| e.to_string())?;

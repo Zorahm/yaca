@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 yaca-core.workspace = true
 yaca-remote.workspace = true
+yaca-sandbox.workspace = true
 
 anyhow.workspace = true
 async-trait.workspace = true

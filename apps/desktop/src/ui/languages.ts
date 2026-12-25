@@ -24,16 +24,31 @@ export type LanguageId =
   | "python"
   | "css"
   | "html"
+  | "xml"
   | "json"
   | "markdown"
   | "toml"
   | "yaml"
-  | "shell";
+  | "shell"
+  | "powershell"
+  | "sql"
+  | "go"
+  | "c"
+  | "cpp"
+  | "java"
+  | "kotlin"
+  | "csharp"
+  | "ruby"
+  | "dockerfile"
+  | "diff"
+  | "properties"
+  | "swift"
+  | "lua"
+  | "protobuf";
 
 /**
- * Extension → language, lowercase extension without the dot. Kept deliberately
- * modest: the languages this app's diffs actually show are source files,
- *.toml manifests, and documents. Extending is one line in either map.
+ * Extension → language, lowercase extension without the dot. Kept offline and
+ * lazy-loaded per grammar chunk.
  */
 const EXTENSIONS: ReadonlyMap<string, LanguageId> = new Map([
   ["js", "javascript"],
@@ -46,18 +61,63 @@ const EXTENSIONS: ReadonlyMap<string, LanguageId> = new Map([
   ["tsx", "typescript-tsx"],
   ["rs", "rust"],
   ["py", "python"],
+  ["pyi", "python"],
   ["css", "css"],
+  ["scss", "css"],
+  ["less", "css"],
   ["html", "html"],
   ["htm", "html"],
+  ["xhtml", "html"],
+  ["xml", "xml"],
+  ["svg", "xml"],
+  ["xsl", "xml"],
+  ["plist", "xml"],
+  ["csproj", "xml"],
   ["json", "json"],
+  ["jsonc", "json"],
+  ["jsonl", "json"],
+  ["ndjson", "json"],
+  ["geojson", "json"],
+  ["ipynb", "json"],
   ["md", "markdown"],
   ["markdown", "markdown"],
+  ["mdown", "markdown"],
+  ["mkd", "markdown"],
+  ["mdx", "markdown"],
   ["toml", "toml"],
   ["yaml", "yaml"],
   ["yml", "yaml"],
   ["sh", "shell"],
   ["bash", "shell"],
   ["zsh", "shell"],
+  ["ps1", "powershell"],
+  ["psm1", "powershell"],
+  ["psd1", "powershell"],
+  ["sql", "sql"],
+  ["go", "go"],
+  ["c", "c"],
+  ["h", "c"],
+  ["cc", "cpp"],
+  ["cpp", "cpp"],
+  ["cxx", "cpp"],
+  ["hpp", "cpp"],
+  ["hh", "cpp"],
+  ["java", "java"],
+  ["kt", "kotlin"],
+  ["kts", "kotlin"],
+  ["cs", "csharp"],
+  ["rb", "ruby"],
+  ["dockerfile", "dockerfile"],
+  ["diff", "diff"],
+  ["patch", "diff"],
+  ["ini", "properties"],
+  ["conf", "properties"],
+  ["cfg", "properties"],
+  ["properties", "properties"],
+  ["env", "properties"],
+  ["swift", "swift"],
+  ["lua", "lua"],
+  ["proto", "protobuf"],
 ]);
 
 /** Fenced-code info strings → language. Aliases a model actually writes. */
@@ -75,8 +135,15 @@ const FENCES: ReadonlyMap<string, LanguageId> = new Map([
   ["py", "python"],
   ["python", "python"],
   ["css", "css"],
+  ["scss", "css"],
+  ["less", "css"],
   ["html", "html"],
+  ["htm", "html"],
+  ["xml", "xml"],
+  ["svg", "xml"],
   ["json", "json"],
+  ["jsonc", "json"],
+  ["jsonl", "json"],
   ["md", "markdown"],
   ["markdown", "markdown"],
   ["toml", "toml"],
@@ -86,6 +153,35 @@ const FENCES: ReadonlyMap<string, LanguageId> = new Map([
   ["bash", "shell"],
   ["shell", "shell"],
   ["zsh", "shell"],
+  ["ps1", "powershell"],
+  ["pwsh", "powershell"],
+  ["powershell", "powershell"],
+  ["sql", "sql"],
+  ["go", "go"],
+  ["golang", "go"],
+  ["c", "c"],
+  ["cpp", "cpp"],
+  ["c++", "cpp"],
+  ["cxx", "cpp"],
+  ["java", "java"],
+  ["kt", "kotlin"],
+  ["kotlin", "kotlin"],
+  ["cs", "csharp"],
+  ["csharp", "csharp"],
+  ["c#", "csharp"],
+  ["rb", "ruby"],
+  ["ruby", "ruby"],
+  ["dockerfile", "dockerfile"],
+  ["docker", "dockerfile"],
+  ["diff", "diff"],
+  ["patch", "diff"],
+  ["ini", "properties"],
+  ["properties", "properties"],
+  ["env", "properties"],
+  ["swift", "swift"],
+  ["lua", "lua"],
+  ["proto", "protobuf"],
+  ["protobuf", "protobuf"],
 ]);
 
 /** Language for a file path, or `null` when no grammar is worth loading. */
@@ -100,6 +196,11 @@ export function languageOf(path: string): LanguageId | null {
 export function fenceOf(info: string): LanguageId | null {
   return FENCES.get(info.toLowerCase()) ?? null;
 }
+
+const legacy = (load: () => Promise<import("@codemirror/language").StreamParser<unknown>>) => () =>
+  Promise.all([import("@codemirror/language"), load()]).then(
+    ([language, parser]) => language.StreamLanguage.define(parser).parser,
+  );
 
 // Each loader resolves a Parser synchronously from the module it imports —
 // Lezer parsers and `StreamLanguage.define(...).parser` parse without await.
@@ -119,21 +220,31 @@ const LOADERS: Readonly<Record<LanguageId, () => Promise<Parser>>> = {
   markdown: () => import("@lezer/markdown").then((m) => m.parser),
   // Stream-derived languages: the legacy mode is wrapped the same way the
   // editor does it, and the resulting parser produces ordinary Lezer trees.
-  toml: () =>
-    Promise.all([
-      import("@codemirror/language"),
-      import("@codemirror/legacy-modes/mode/toml"),
-    ]).then(([language, mode]) => language.StreamLanguage.define(mode.toml).parser),
-  yaml: () =>
-    Promise.all([
-      import("@codemirror/language"),
-      import("@codemirror/legacy-modes/mode/yaml"),
-    ]).then(([language, mode]) => language.StreamLanguage.define(mode.yaml).parser),
-  shell: () =>
-    Promise.all([
-      import("@codemirror/language"),
-      import("@codemirror/legacy-modes/mode/shell"),
-    ]).then(([language, mode]) => language.StreamLanguage.define(mode.shell).parser),
+  xml: legacy(() => import("@codemirror/legacy-modes/mode/xml").then((m) => m.xml)),
+  toml: legacy(() => import("@codemirror/legacy-modes/mode/toml").then((m) => m.toml)),
+  yaml: legacy(() => import("@codemirror/legacy-modes/mode/yaml").then((m) => m.yaml)),
+  shell: legacy(() => import("@codemirror/legacy-modes/mode/shell").then((m) => m.shell)),
+  powershell: legacy(() =>
+    import("@codemirror/legacy-modes/mode/powershell").then((m) => m.powerShell),
+  ),
+  sql: legacy(() => import("@codemirror/legacy-modes/mode/sql").then((m) => m.standardSQL)),
+  go: legacy(() => import("@codemirror/legacy-modes/mode/go").then((m) => m.go)),
+  c: legacy(() => import("@codemirror/legacy-modes/mode/clike").then((m) => m.c)),
+  cpp: legacy(() => import("@codemirror/legacy-modes/mode/clike").then((m) => m.cpp)),
+  java: legacy(() => import("@codemirror/legacy-modes/mode/clike").then((m) => m.java)),
+  kotlin: legacy(() => import("@codemirror/legacy-modes/mode/clike").then((m) => m.kotlin)),
+  csharp: legacy(() => import("@codemirror/legacy-modes/mode/clike").then((m) => m.csharp)),
+  ruby: legacy(() => import("@codemirror/legacy-modes/mode/ruby").then((m) => m.ruby)),
+  dockerfile: legacy(() =>
+    import("@codemirror/legacy-modes/mode/dockerfile").then((m) => m.dockerFile),
+  ),
+  diff: legacy(() => import("@codemirror/legacy-modes/mode/diff").then((m) => m.diff)),
+  properties: legacy(() =>
+    import("@codemirror/legacy-modes/mode/properties").then((m) => m.properties),
+  ),
+  swift: legacy(() => import("@codemirror/legacy-modes/mode/swift").then((m) => m.swift)),
+  lua: legacy(() => import("@codemirror/legacy-modes/mode/lua").then((m) => m.lua)),
+  protobuf: legacy(() => import("@codemirror/legacy-modes/mode/protobuf").then((m) => m.protobuf)),
 };
 
 const resolved = new Map<LanguageId, Promise<Parser | null>>();

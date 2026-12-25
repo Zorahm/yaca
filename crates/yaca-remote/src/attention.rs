@@ -50,7 +50,7 @@ pub(crate) async fn watch(
                         title: chat.handle.meta().map(|meta| meta.title),
                         reason,
                     };
-                    if !outbox.send(message).await {
+                    if !outbox.send_until(message, &stop).await {
                         break;
                     }
                 }

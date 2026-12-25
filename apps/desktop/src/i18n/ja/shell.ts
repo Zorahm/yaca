@@ -1,6 +1,5 @@
 /**
- * Japanese strings: the frame of the window — sidebar, top bar, title bar,
- * menus, home screen.
+ * Japanese strings: window chrome, sidebar, top bar, title bar, menus, and home screen.
  */
 
 import type { shell as source } from "../ru/shell";
@@ -9,19 +8,22 @@ export const shell = {
   "side.new": "新しいチャット",
   "side.projects": "プロジェクト",
   "side.new_here": "このプロジェクトで新しいチャット",
+  "side.new_no_project": "プロジェクトなしで新しいチャット",
   "side.toggle": "サイドバー",
-  "side.update_do": "アップデート",
+  "side.update_do": "更新",
   "side.update_more": "詳細",
-  "side.forget": "プロジェクトを一覧から削除",
+  "side.pin_project": "プロジェクトをピン留め",
+  "side.unpin_project": "ピン留めを解除",
+  "side.forget": "プロジェクトを削除",
   "side.forget_busy": "先にこのプロジェクトのチャットを閉じてください",
   "side.no_projects": "プロジェクトはまだありません",
   "side.working": "作業中",
-  "side.waiting": "回答待ち",
+  "side.waiting": "入力待ち",
   "side.close_chat": "チャットを閉じる",
 
-  "top.menu": "アプリケーションメニュー",
+  "top.menu": "アプリメニュー",
   "top.sessions": "セッション",
-  "top.search": "このセッションを検索",
+  "top.search": "セッション内を検索",
   "top.back": "戻る",
   "top.forward": "進む",
   "top.processes": "プロセス",
@@ -31,30 +33,30 @@ export const shell = {
   "panel.toggle": "右パネル",
   "panel.resize": "パネルの幅",
   "panel.tab_agents": "エージェント",
+  "panel.tab_contract": "コントラクト",
+  "panel.tab_verify": "検証",
   "side.resize": "サイドバーの幅",
   "top.session_menu": "セッションメニュー",
   "top.untitled": "新しいセッション",
   "top.rename_hint": "ダブルクリックで名前を変更",
 
   "home.greeting": "何から始めますか？",
-  "home.greeting_named": "{name}さん、何から始めますか？",
+  "home.greeting_named": "{name} さん、何から始めますか？",
   "home.pick_project": "プロジェクトを選択",
   "home.pick_title": "プロジェクト",
   "home.not_chosen": "未選択",
   "home.lead":
-    "プロジェクトを選ぶか、新しく作成するか、プロジェクトなしで始めましょう。モード、モデル、思考の深さは最初のメッセージの前に変更できます。",
-   "home.lead_chat":
-     "必要なことを書けば、エージェントが会話を始めます。モード、モデル、推論の強度は、最初のメッセージの前に変更できます。",
-  "home.no_provider": "プロバイダーがありません。",
-  "home.no_provider_hint": "メッセージを送るには、モデルのキーを追加してください。",
+    "プロジェクトを開くか新しく作成するか、プロジェクトなしで始められます。最初のメッセージを送る前に、モード、モデル、推論レベルを変更できます。",
+  "home.no_provider": "プロバイダーが未設定です",
+  "home.no_provider_hint": "チャットを始めるには、モデルプロバイダーと API キーを追加してください。",
 
   "title.minimize": "最小化",
   "title.maximize": "最大化",
   "title.restore": "元に戻す",
-  "title.close": "システムトレイに格納",
+  "title.close": "トレイに最小化",
   "tray.open": "Yaca を開く",
   "menu.help": "ヘルプ",
-  "menu.check_updates": "アップデートを確認",
+  "menu.check_updates": "更新を確認",
   "menu.about": "Yaca について",
 
   "common.open_project": "プロジェクトを開く",

@@ -97,6 +97,8 @@ pub(crate) fn specs(servers: &[AppServerSpec]) -> Vec<ServerSpec> {
                 target: app.target.clone(),
                 server: app.server.clone(),
             }),
+            launch_error: None,
+            requires_project_trust: false,
         })
         .collect()
 }

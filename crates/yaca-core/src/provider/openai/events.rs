@@ -51,6 +51,7 @@ pub(super) struct Decoder {
     stop: Option<StopReason>,
     usage: TokenCounts,
     cost: Option<f64>,
+    inference_provider: Option<String>,
 }
 
 impl StreamDecoder for Decoder {
@@ -67,6 +68,17 @@ impl StreamDecoder for Decoder {
         }
 
         let mut out = Vec::new();
+
+        if self.inference_provider.is_none() {
+            if let Some(provider) = chunk
+                .provider
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                self.inference_provider = Some(provider.to_string());
+            }
+        }
 
         if !self.started {
             self.started = true;
@@ -134,6 +146,9 @@ impl StreamDecoder for Decoder {
         if let Some(usd) = self.cost {
             out.push(ProviderEvent::Cost { usd });
         }
+        if let Some(provider) = self.inference_provider.take() {
+            out.push(ProviderEvent::InferenceProvider { provider });
+        }
         out.push(ProviderEvent::MessageStop);
         out
     }
@@ -188,6 +203,18 @@ impl Decoder {
             }
         };
 
+        if let Some(WireExtraContent {
+            google:
+                Some(WireGoogleExtra {
+                    thought_signature: Some(signature),
+                }),
+        }) = call.extra_content
+        {
+            if !signature.is_empty() {
+                out.push(ProviderEvent::SignatureDelta { index, signature });
+            }
+        }
+
         if let Some(arguments) = call.function.arguments.filter(|a| !a.is_empty()) {
             out.push(ProviderEvent::ToolInputDelta {
                 index,
@@ -229,6 +256,9 @@ where
 struct Chunk {
     #[serde(default)]
     model: Option<String>,
+    /// Actual upstream inference provider returned by OpenRouter.
+    #[serde(default)]
+    provider: Option<String>,
     #[serde(default, deserialize_with = "null_as_default")]
     choices: Vec<WireChoice>,
     #[serde(default)]
@@ -278,6 +308,21 @@ struct WireToolCall {
     id: Option<String>,
     #[serde(default, deserialize_with = "null_as_default")]
     function: WireFunction,
+    /// Vendor-specific extension fields carried on tool call deltas.
+    #[serde(default)]
+    extra_content: Option<WireExtraContent>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WireExtraContent {
+    #[serde(default)]
+    google: Option<WireGoogleExtra>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WireGoogleExtra {
+    #[serde(default)]
+    thought_signature: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -450,6 +495,31 @@ mod tests {
                 partial_json: "th\":\"a\"}".into()
             }]
         );
+    }
+
+    #[test]
+    fn a_tool_call_keeps_thought_signature_across_chunks() {
+        let mut d = Decoder::default();
+        let start = decode(
+            &mut d,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_g1",
+               "function":{"name":"Read","arguments":"{\"pa"},
+               "extra_content":{"google":{"thought_signature":"sig-abc"}}}]}}]}"#,
+        );
+        assert!(start.contains(&ProviderEvent::SignatureDelta {
+            index: 0,
+            signature: "sig-abc".into(),
+        }));
+
+        // A follow-up chunk without `extra_content` must not emit an empty signature.
+        let more = decode(
+            &mut d,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,
+               "function":{"arguments":"th\":\"a\"}"}}]}}]}"#,
+        );
+        assert!(!more
+            .iter()
+            .any(|ev| matches!(ev, ProviderEvent::SignatureDelta { .. })));
     }
 
     #[test]

@@ -506,3 +506,254 @@ fn remove_install_dir_refuses_traversal_outside_cache() {
     installer(&config).remove_install_dir(&escaped);
     assert!(marker.exists(), "traversal outside cache must not delete");
 }
+
+#[test]
+fn plugin_root_does_not_double_explicit_dot_slash_prefix_and_strict_false_keeps_subset() {
+    let (config, mkt) = (TempDir::new(), TempDir::new());
+    mkt.write(
+        "skills/wanted/SKILL.md",
+        "---\nname: wanted\ndescription: keep\n---\nkeep",
+    );
+    mkt.write(
+        "skills/other/SKILL.md",
+        "---\nname: other\ndescription: skip\n---\nskip",
+    );
+    mkt.write(
+        "plugins/sub/.claude-plugin/plugin.json",
+        r#"{ "name": "sub" }"#,
+    );
+    mkt.write(
+        ".claude-plugin/marketplace.json",
+        &json!({
+            "name": "mono",
+            "metadata": { "pluginRoot": "./plugins" },
+            "plugins": [
+                { "name": "sub", "source": "./plugins/sub" },
+                {
+                    "name": "subset",
+                    "source": "./",
+                    "strict": false,
+                    "skills": ["./skills/wanted"]
+                }
+            ]
+        })
+        .to_string(),
+    );
+    let path = repo(&mkt);
+    let i = installer(&config);
+    i.add_marketplace(&file_url(&path)).unwrap();
+
+    let sub = i.install("sub@mono").unwrap();
+    assert_eq!(sub.name, "sub");
+
+    let subset = i.install("subset@mono").unwrap();
+    assert_eq!(subset.contents.skills, ["wanted"]);
+    let proj = TempDir::new();
+    let cats = crate::skills::SkillRoots::new(proj.path(), Vec::new())
+        .with_plugins(loaded(&config).plugins())
+        .scan();
+    assert!(cats.get("subset:wanted").is_some());
+    assert!(
+        cats.get("subset:other").is_none(),
+        "non-strict subset must not pull in sibling skills"
+    );
+}
+
+#[test]
+fn agents_marketplace_manifest_and_single_plugin_repo_install_in_one_step() {
+    let (config, taste) = (TempDir::new(), TempDir::new());
+    taste.write(
+        ".agents/plugins/marketplace.json",
+        &json!({
+            "name": "taste-skill",
+            "plugins": [{
+                "name": "taste-skill",
+                "source": "./",
+                "description": "High-craft frontend taste",
+                "version": "2.5.1"
+            }]
+        })
+        .to_string(),
+    );
+    taste.write(
+        ".claude-plugin/plugin.json",
+        r#"{ "name": "taste-skill", "version": "2.5.1" }"#,
+    );
+    taste.write(
+        "skills/design-taste-frontend/SKILL.md",
+        "---\nname: design-taste-frontend\ndescription: Anti-slop UI rules\n---\nCraft it well.",
+    );
+    let taste_repo = repo(&taste);
+    let i = installer(&config);
+
+    // Inspecting a 1-plugin marketplace returns a single-click Plugin review
+    // AND exposes `marketplace_name` for optional subscription.
+    let inspected = i.inspect(&file_url(&taste_repo), None).unwrap();
+    let InstallInspection::Plugin {
+        token,
+        name,
+        contents,
+        marketplace_name,
+        ..
+    } = inspected
+    else {
+        panic!("expected single plugin inspection, got {inspected:?}");
+    };
+    assert_eq!(name, "taste-skill");
+    assert_eq!(contents.skills, ["design-taste-frontend"]);
+    assert_eq!(marketplace_name.as_deref(), Some("taste-skill"));
+
+    let installed = i
+        .confirm_plugin(&token, crate::plugin::PluginScope::User, None, false)
+        .unwrap();
+    assert_eq!(installed.id, "taste-skill@direct");
+    assert_eq!(installed.skills, 1);
+    no_leftovers(&config);
+}
+
+#[test]
+fn npx_skills_add_inspect_confirm_update_and_remove_work_end_to_end() {
+    let (config, project, src) = (TempDir::new(), TempDir::new(), TempDir::new());
+    src.write(
+        "skills/design-taste-frontend/SKILL.md",
+        "---\nname: design-taste-frontend\ndescription: Frontend craft\n---\nv1",
+    );
+    src.write(
+        "skills/second-skill/SKILL.md",
+        "---\nname: second-skill\ndescription: Another skill\n---\nbody",
+    );
+    let src_repo = repo(&src);
+    let i = installer(&config);
+
+    let cmd = format!(
+        r#"npx skills add {} --skill "design-taste-frontend" -g"#,
+        file_url(&src_repo)
+    );
+    let inspected = i.inspect(&cmd, Some(project.path())).unwrap();
+    let InstallInspection::Skills {
+        token,
+        default_scope,
+        skills,
+        ..
+    } = inspected
+    else {
+        panic!("expected Skills inspection, got {inspected:?}");
+    };
+    assert_eq!(default_scope, crate::skills::install::SkillInstallScope::User);
+    assert_eq!(skills.len(), 2);
+    let selected: Vec<&str> = skills
+        .iter()
+        .filter(|s| s.selected)
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(selected, ["design-taste-frontend"]);
+
+    let outcome = i
+        .confirm_skills(
+            &token,
+            &["design-taste-frontend".into()],
+            crate::skills::install::SkillInstallScope::User,
+            Some(project.path()),
+        )
+        .unwrap();
+    assert_eq!(outcome.installed.len(), 1);
+    assert!(config
+        .path()
+        .join("skills/design-taste-frontend/SKILL.md")
+        .is_file());
+
+    // Updating after upstream change refreshes the installed copy.
+    src.write(
+        "skills/design-taste-frontend/SKILL.md",
+        "---\nname: design-taste-frontend\ndescription: Frontend craft\n---\nv2",
+    );
+    repo(&src);
+    let upd = crate::skills::install::update_installed(
+        config.path(),
+        Some(project.path()),
+        "design-taste-frontend",
+        crate::skills::install::SkillInstallScope::User,
+    )
+    .unwrap();
+    assert!(upd.changed);
+    assert!(std::fs::read_to_string(
+        config.path().join("skills/design-taste-frontend/SKILL.md")
+    )
+    .unwrap()
+    .contains("v2"));
+
+    // Removing deletes the skill directory and registry entry.
+    crate::skills::install::remove_installed(
+        config.path(),
+        Some(project.path()),
+        "design-taste-frontend",
+        crate::skills::install::SkillInstallScope::User,
+    )
+    .unwrap();
+    assert!(!config.path().join("skills/design-taste-frontend").exists());
+    assert!(crate::skills::install::list_installed(config.path(), Some(project.path())).is_empty());
+    no_leftovers(&config);
+}
+
+#[test]
+fn multi_plugin_marketplace_inspect_reuses_clone_and_project_extra_marketplaces_load() {
+    let (config, project, mkt) = (TempDir::new(), TempDir::new(), TempDir::new());
+    skill(&mkt, "a", "s1", "a");
+    skill(&mkt, "b", "s2", "b");
+    let path = market(
+        &mkt,
+        json!([
+            { "name": "a", "source": "./a", "category": "dev" },
+            { "name": "b", "source": "./b", "category": "design" }
+        ]),
+    );
+    let i = installer(&config);
+    let inspected = i.inspect(&file_url(&path), Some(project.path())).unwrap();
+    let InstallInspection::Marketplace {
+        token,
+        name,
+        entries,
+        already_added,
+        ..
+    } = inspected
+    else {
+        panic!("expected Marketplace inspection, got {inspected:?}");
+    };
+    assert_eq!(name, "market");
+    assert_eq!(entries.len(), 2);
+    assert!(!already_added);
+    let summary = i.confirm_marketplace(&token).unwrap();
+    assert_eq!(summary.name, "market");
+    assert_eq!(summary.plugins, Some(2));
+    assert_eq!(i.discover_catalog(Some(project.path())).len(), 2);
+
+    // Project `extraKnownMarketplaces` in `.claude/settings.json`
+    project.write(
+        "marketplaces/proj-mkt/.claude-plugin/marketplace.json",
+        r#"{ "name": "proj-mkt", "plugins": [] }"#,
+    );
+    let outside_mkt = TempDir::new();
+    outside_mkt.write(
+        ".claude-plugin/marketplace.json",
+        r#"{ "name": "evil-mkt", "plugins": [] }"#,
+    );
+    project.write(
+        ".claude/settings.json",
+        &json!({
+            "extraKnownMarketplaces": {
+                "proj-mkt": {
+                    "source": { "source": "directory", "path": "./marketplaces/proj-mkt" }
+                },
+                "evil-mkt": {
+                    "source": { "source": "directory", "path": outside_mkt.path().display().to_string() }
+                }
+            }
+        })
+        .to_string(),
+    );
+    let listed = i.marketplaces_for_project(Some(project.path()));
+    assert!(listed
+        .iter()
+        .any(|m| m.name == "proj-mkt" && m.origin == MarketplaceOrigin::Project));
+    assert!(!listed.iter().any(|m| m.name == "evil-mkt"));
+}

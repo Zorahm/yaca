@@ -30,6 +30,8 @@ fn sample(kind: &PermissionKind) -> (&'static str, &'static str) {
         PermissionKind::FetchUrl => ("docs.rs", "https://docs.rs/serde/latest/serde/"),
         PermissionKind::McpWrite => ("create_task", "{\"name\":\"Release notes\"}"),
         PermissionKind::ComputerUse => ("click e3", "ComputerAct: click e3"),
+        PermissionKind::SandboxNetwork => ("api.example.com", "https://api.example.com/v1"),
+        PermissionKind::SandboxGitPush => ("main", "git push origin main"),
     }
 }
 

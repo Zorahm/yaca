@@ -455,69 +455,75 @@ impl MenuLayout {
         config: &OverlayConfig,
         labels: &OverlayLabels,
         scale: f32,
+        background_driver: bool,
     ) -> Self {
         let s = scale.max(0.5);
         let pad = MENU_SHADOW_DIP * s;
         let bw = MENU_BODY_W_DIP * s;
 
         let items: Vec<MenuRowKind> = match page {
-            MenuPage::Main => vec![
-                MenuRowKind::Header {
+            MenuPage::Main => {
+                let mut rows = vec![MenuRowKind::Header {
                     title: labels.menu_title.clone(),
                     back: false,
-                },
-                MenuRowKind::Item {
-                    action: MenuAction::ToggleGlow,
-                    label: labels.menu_glow.clone(),
-                    note: None,
-                    checked: Some(config.glow),
-                    chevron: false,
-                },
-                MenuRowKind::Item {
-                    action: MenuAction::CycleBrightness,
-                    label: labels.menu_brightness.clone(),
-                    note: Some(labels.brightness_label(config.brightness).to_string()),
-                    checked: None,
-                    chevron: false,
-                },
-                MenuRowKind::Item {
-                    action: MenuAction::CycleStyle,
-                    label: labels.menu_style.clone(),
-                    note: Some(labels.style_label(config.style).to_string()),
-                    checked: None,
-                    chevron: false,
-                },
-                MenuRowKind::Item {
-                    action: MenuAction::ToggleRipple,
-                    label: labels.menu_ripple.clone(),
-                    note: None,
-                    checked: Some(config.click_ripple),
-                    chevron: false,
-                },
-                MenuRowKind::Item {
+                }];
+                if !background_driver {
+                    rows.push(MenuRowKind::Item {
+                        action: MenuAction::ToggleGlow,
+                        label: labels.menu_glow.clone(),
+                        note: None,
+                        checked: Some(config.glow),
+                        chevron: false,
+                    });
+                    rows.push(MenuRowKind::Item {
+                        action: MenuAction::CycleBrightness,
+                        label: labels.menu_brightness.clone(),
+                        note: Some(labels.brightness_label(config.brightness).to_string()),
+                        checked: None,
+                        chevron: false,
+                    });
+                    rows.push(MenuRowKind::Item {
+                        action: MenuAction::CycleStyle,
+                        label: labels.menu_style.clone(),
+                        note: Some(labels.style_label(config.style).to_string()),
+                        checked: None,
+                        chevron: false,
+                    });
+                    rows.push(MenuRowKind::Item {
+                        action: MenuAction::ToggleRipple,
+                        label: labels.menu_ripple.clone(),
+                        note: None,
+                        checked: Some(config.click_ripple),
+                        chevron: false,
+                    });
+                }
+                rows.push(MenuRowKind::Item {
                     action: MenuAction::OpenMoveBar,
                     label: labels.menu_move_bar.clone(),
                     note: Some(labels.dock_label(config.dock).to_string()),
                     checked: None,
                     chevron: true,
-                },
-                MenuRowKind::Item {
-                    action: MenuAction::ToggleRecordings,
-                    label: labels.menu_recordings.clone(),
-                    note: None,
-                    checked: Some(config.show_in_recordings),
-                    chevron: false,
-                },
-                MenuRowKind::Rule,
-                MenuRowKind::Item {
+                });
+                if !background_driver {
+                    rows.push(MenuRowKind::Item {
+                        action: MenuAction::ToggleRecordings,
+                        label: labels.menu_recordings.clone(),
+                        note: None,
+                        checked: Some(config.show_in_recordings),
+                        chevron: false,
+                    });
+                }
+                rows.push(MenuRowKind::Rule);
+                rows.push(MenuRowKind::Item {
                     action: MenuAction::OpenAllSettings,
                     label: labels.menu_all_settings.clone(),
                     note: None,
                     checked: None,
                     chevron: true,
-                },
-                MenuRowKind::Footer(labels.menu_footer.clone()),
-            ],
+                });
+                rows.push(MenuRowKind::Footer(labels.menu_footer.clone()));
+                rows
+            }
             MenuPage::MoveBar => {
                 let mut rows = vec![MenuRowKind::Header {
                     title: labels.menu_move_bar.clone(),
@@ -978,4 +984,45 @@ fn pt2(x: f32, y: f32) -> Vector2 {
 
 fn in_rect(x: f32, y: f32, r: D2D_RECT_F) -> bool {
     x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prefs::Preferences;
+
+    #[test]
+    fn background_driver_menu_omits_native_glow_ripple_and_recording_controls() {
+        let config = OverlayConfig::from(&Preferences::default());
+        let labels = OverlayLabels::default();
+
+        let native = MenuLayout::build(MenuPage::Main, &config, &labels, 1.0, false);
+        let native_actions: Vec<MenuAction> = native
+            .rows
+            .iter()
+            .filter_map(|row| match &row.kind {
+                MenuRowKind::Item { action, .. } => Some(*action),
+                _ => None,
+            })
+            .collect();
+        assert!(native_actions.contains(&MenuAction::ToggleGlow));
+        assert!(native_actions.contains(&MenuAction::CycleBrightness));
+        assert!(native_actions.contains(&MenuAction::CycleStyle));
+        assert!(native_actions.contains(&MenuAction::ToggleRipple));
+        assert!(native_actions.contains(&MenuAction::ToggleRecordings));
+
+        let bg = MenuLayout::build(MenuPage::Main, &config, &labels, 1.0, true);
+        let bg_actions: Vec<MenuAction> = bg
+            .rows
+            .iter()
+            .filter_map(|row| match &row.kind {
+                MenuRowKind::Item { action, .. } => Some(*action),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            bg_actions,
+            vec![MenuAction::OpenMoveBar, MenuAction::OpenAllSettings]
+        );
+    }
 }

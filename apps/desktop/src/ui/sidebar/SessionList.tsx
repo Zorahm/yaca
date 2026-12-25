@@ -24,12 +24,11 @@
  * says what it does.
  */
 
-import { DotsThree } from "@phosphor-icons/react";
+import { DotsThree, PushPin } from "@phosphor-icons/react";
 import { ContextMenu, DropdownMenu } from "radix-ui";
 import { useEffect, useState } from "react";
 
 import {
-  chooseSavePath,
   sessions,
   type SearchHit,
   type SessionId,
@@ -51,8 +50,12 @@ export function SessionList({
   activeId,
   query,
   reload,
+  flat = false,
+  hideEmpty = false,
+  groupPinned = false,
   onOpen,
   onClose,
+  onRenameChat,
 }: {
   project: string;
   /** Chats of this project open in the window right now. */
@@ -61,8 +64,15 @@ export function SessionList({
   /** Search from the sidebar: one field over every project (§9). */
   query: string;
   reload: string;
+  /** Align directly under a section label rather than indenting under a project caret. */
+  flat?: boolean;
+  /** Suppress the empty-list placeholder when the section header stands on its own. */
+  hideEmpty?: boolean;
+  /** Render a Pinned heading above pinned chats when any exist (used in Chat mode). */
+  groupPinned?: boolean;
   onOpen: (id: SessionId) => void;
   onClose: (id: SessionId) => void;
+  onRenameChat?: (id: SessionId, title: string) => void;
 }) {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -102,59 +112,98 @@ export function SessionList({
   if (rows.length === 0) {
     // Under a query an empty group says «nothing here» by being empty; saying
     // it once per project would be five lines of the same word.
-    return query ? null : <div className="side-empty">{t("sess.empty")}</div>;
+    return query || hideEmpty ? null : <div className="side-empty">{t("sess.empty")}</div>;
+  }
+
+  const renderRow = ({ session, excerpt }: Row) => {
+    const chat = open.find((one) => one.id === session.id);
+    return (
+      <SessionRow
+        key={session.id}
+        row={{ session, excerpt }}
+        flat={flat}
+        live={
+          chat && {
+            busy: chat.feed.state?.busy === true,
+            waiting:
+              chat.feed.request !== null ||
+              chat.feed.question !== null ||
+              chat.feed.blocks.some((b) => b.kind === "elicitation" && b.status === "open"),
+            active: chat.id === activeId,
+          }
+        }
+        renaming={renaming === session.id}
+        onOpen={() => onOpen(session.id)}
+        onRenameEnd={() => setRenaming(null)}
+        onRename={(title) => {
+          setRenaming(null);
+          void act(async () => {
+            await sessions.rename(project, session.id, title);
+            if (chat) onRenameChat?.(session.id, title);
+          });
+        }}
+        onMenuClose={() => setConfirming(null)}
+        commands={{
+          onClose: chat ? () => onClose(session.id) : null,
+          pinned: session.pinned,
+          onTogglePin: () => void act(() => sessions.setPinned(project, session.id, !session.pinned)),
+          onRename: () => setRenaming(session.id),
+          onDuplicate: () => void act(() => sessions.duplicate(project, session.id)),
+          onExport: () =>
+            sessions.exportTo(
+              project,
+              session.id,
+              fileName(session.title),
+              t("sess.export"),
+            ),
+          onError: (e) => setError(String(e)),
+          confirming: confirming === session.id,
+          onDeleteStart: () => setConfirming(session.id),
+          onDelete: () => {
+            setConfirming(null);
+            // Off the screen too: the shell stops a live session before
+            // deleting it, and a feed left open would show a chat that no
+            // longer exists.
+            if (chat) onClose(session.id);
+            void act(() => sessions.remove(project, session.id));
+          },
+        }}
+      />
+    );
+  };
+
+  if (groupPinned && !query.trim()) {
+    const pinnedRows = rows.filter((r) => r.session.pinned);
+    const recentRows = rows.filter((r) => !r.session.pinned);
+    if (pinnedRows.length > 0) {
+      return (
+        <>
+          <div className="side-label">{t("sess.pinned")}</div>
+          {pinnedRows.map(renderRow)}
+          {recentRows.length > 0 && (
+            <>
+              <div className="side-label side-label-sub">{t("sess.recent")}</div>
+              {recentRows.map(renderRow)}
+            </>
+          )}
+        </>
+      );
+    }
   }
 
   return (
     <>
-      {rows.map(({ session, excerpt }) => {
-        const chat = open.find((one) => one.id === session.id);
+      {rows.map((row, index) => {
+        const showSep =
+          !query.trim() &&
+          index > 0 &&
+          !row.session.pinned &&
+          rows[index - 1].session.pinned;
         return (
-          <SessionRow
-            key={session.id}
-            row={{ session, excerpt }}
-            live={
-              chat && {
-                busy: chat.feed.state?.busy === true,
-                waiting: chat.feed.request !== null,
-                active: chat.id === activeId,
-              }
-            }
-            renaming={renaming === session.id}
-            onOpen={() => onOpen(session.id)}
-            onRenameEnd={() => setRenaming(null)}
-            onRename={(title) => {
-              setRenaming(null);
-              void act(() => sessions.rename(project, session.id, title));
-            }}
-            onMenuClose={() => setConfirming(null)}
-            commands={{
-              onClose: chat ? () => onClose(session.id) : null,
-              onRename: () => setRenaming(session.id),
-              onDuplicate: () => void act(() => sessions.duplicate(project, session.id)),
-              onExport: async () => {
-                const path = await chooseSavePath(
-                  fileName(session.title),
-                  t("sess.export"),
-                  "md",
-                );
-                if (path === null) return false;
-                await sessions.exportTo(project, session.id, path);
-                return true;
-              },
-              onError: (e) => setError(String(e)),
-              confirming: confirming === session.id,
-              onDeleteStart: () => setConfirming(session.id),
-              onDelete: () => {
-                setConfirming(null);
-                // Off the screen too: the shell stops a live session before
-                // deleting it, and a feed left open would show a chat that no
-                // longer exists.
-                if (chat) onClose(session.id);
-                void act(() => sessions.remove(project, session.id));
-              },
-            }}
-          />
+          <div key={row.session.id}>
+            {showSep && <div className="side-pin-sep" role="separator" />}
+            {renderRow(row)}
+          </div>
         );
       })}
     </>
@@ -163,6 +212,7 @@ export function SessionList({
 
 function SessionRow({
   row,
+  flat,
   live,
   renaming,
   onOpen,
@@ -172,6 +222,7 @@ function SessionRow({
   commands,
 }: {
   row: Row;
+  flat: boolean;
   /** `undefined` — the session is recorded but not open in the window. */
   live: Live | undefined;
   renaming: boolean;
@@ -195,7 +246,7 @@ function SessionRow({
   return (
     <ContextMenu.Root onOpenChange={onOpenChange}>
       <ContextMenu.Trigger asChild>
-        <div className={rowClass(live)}>
+        <div className={rowClass(live, flat)}>
           {renaming ? (
             <input
               className="sess-rename"
@@ -235,6 +286,18 @@ ${whenOf(session.updatedAt)} · $${money(session.costUsd)}`}
                 <span className="sess-title">{title}</span>
                 {excerpt && <span className="sess-excerpt">{excerpt}</span>}
               </span>
+            </button>
+          )}
+
+          {session.pinned && (
+            <button
+              type="button"
+              className="sess-pin"
+              aria-label={t("sess.unpin")}
+              title={t("sess.unpin")}
+              onClick={commands.onTogglePin}
+            >
+              <PushPin size={12} weight="fill" />
             </button>
           )}
 
@@ -278,8 +341,11 @@ ${whenOf(session.updatedAt)} · $${money(session.costUsd)}`}
   );
 }
 
-function rowClass(live: Live | undefined): string {
-  return live?.active ? "sess sess-current" : "sess";
+function rowClass(live: Live | undefined, flat: boolean): string {
+  const classes = ["sess"];
+  if (flat) classes.push("sess-flat");
+  if (live?.active) classes.push("sess-current");
+  return classes.join(" ");
 }
 
 function markOf(live: Live | undefined): { className: string; label: Key } | null {

@@ -48,6 +48,7 @@ function usage(
     breakdown: { ...NOTHING, ...breakdown },
     costUsd: 0,
     spend: { ...NO_SPEND, ...spend },
+    subscriptionCovered: false,
   };
 }
 

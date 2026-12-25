@@ -13,12 +13,14 @@
   gap: 6px;
   height: var(--h-top);
   padding: 0 10px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
   color: var(--muted);
   font-size: var(--text-ui);
 }
 
 .home-top.win-pad {
-  padding-right: 144px;
+  padding-right: 154px;
 }
 
 /* One centred column: greeting, folder, notice, composer, hints. */
@@ -114,7 +116,7 @@
   }
 
   .home-top.win-pad {
-    padding-right: 144px;
+    padding-right: 154px;
   }
 
   .home-body {

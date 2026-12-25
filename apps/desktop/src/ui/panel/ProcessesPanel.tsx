@@ -6,6 +6,7 @@ import type { ProcessId, ProcessState, ProcessSummary } from "../../core/client"
 import { processDecisionReviewed, processTitles } from "../../core/backgroundCommands";
 import type { Feed } from "../../core/feed";
 import { t, tp } from "../../i18n";
+import { stripAnsi } from "../ansi";
 import { durationOf } from "../format";
 import { useCopy } from "../useCopy";
 import { Panel } from "./Panel";
@@ -146,12 +147,12 @@ function ProcessCard({
               <span className="proc-dropped">{tp("proc.dropped", output.dropped)}</span>
             )}
             <div className="composer-gap" />
-            <button className="btn btn-row" disabled={!output?.text} onClick={() => copy(output?.text ?? "")}>
+            <button className="btn btn-row" disabled={!output?.text} onClick={() => copy(stripAnsi(output?.text ?? ""))}>
               {t(copied ? "feed.copied" : "feed.copy")}
             </button>
           </div>
           <pre className="proc-output-text" ref={outputRef} onScroll={onOutputScroll}>
-            {output === null ? t("proc.loading") : output.text || t("row.no_output")}
+            {output === null ? t("proc.loading") : stripAnsi(output.text) || t("row.no_output")}
           </pre>
         </div>
       )}

@@ -1,15 +1,16 @@
 //! The server a host runs: the listening socket, the accept loop, and the few
 //! operations the host's window or CLI needs: pairing, the device list, revoke, stop.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 
-use crate::addresses::lan_addresses;
+use crate::addresses::advertised_addresses;
 use crate::connection;
 use crate::devices::{DeviceSummary, Devices};
 use crate::error::Error;
@@ -28,6 +29,12 @@ const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 /// or handshake. Completed sessions release their permit before entering the
 /// message loop so long-lived clients do not exhaust handshake slots.
 const MAX_CONCURRENT_HANDSHAKES: usize = 64;
+/// Cap concurrent handshakes per source IP so a single peer cannot exhaust
+/// all 64 handshake slots for legitimate phones on the LAN.
+const MAX_CONCURRENT_HANDSHAKES_PER_IP: usize = 8;
+/// How often live connections poll `devices.json` for revocations issued in
+/// another process (e.g. Desktop vs `yaca serve`).
+const REVOCATION_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Where and how the server listens.
 #[derive(Debug, Clone)]
@@ -62,8 +69,10 @@ impl RemoteServer {
             Pairing::new(),
             tls,
             identity.fingerprint().to_string(),
+            options.bind,
         ));
         tokio::spawn(accept_loop(listener, Arc::clone(&shared)));
+        tokio::spawn(revocation_watch_loop(Arc::clone(&shared)));
         Ok(Self { shared, local_addr })
     }
 
@@ -85,7 +94,7 @@ impl RemoteServer {
             &code,
             &self.shared.fingerprint,
             self.local_addr.port(),
-            &lan_addresses(),
+            &advertised_addresses(self.shared.bind),
             &self.shared.host.name(),
         );
         PairingOffer::new(uri, expires)
@@ -117,21 +126,89 @@ impl Drop for RemoteServer {
     }
 }
 
+fn normalize_peer_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        v4 => v4,
+    }
+}
+
+#[derive(Default)]
+struct PerIpHandshakes {
+    counts: Mutex<HashMap<IpAddr, usize>>,
+}
+
+struct PerIpPermit {
+    table: Arc<PerIpHandshakes>,
+    ip: IpAddr,
+}
+
+impl Drop for PerIpPermit {
+    fn drop(&mut self) {
+        let mut counts = self.table.counts.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = counts.get_mut(&self.ip) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                counts.remove(&self.ip);
+            }
+        }
+    }
+}
+
+impl PerIpHandshakes {
+    fn try_acquire(self: &Arc<Self>, ip: IpAddr) -> Option<PerIpPermit> {
+        let ip = normalize_peer_ip(ip);
+        let mut counts = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        let current = counts.get(&ip).copied().unwrap_or(0);
+        if current >= MAX_CONCURRENT_HANDSHAKES_PER_IP {
+            return None;
+        }
+        counts.insert(ip, current + 1);
+        Some(PerIpPermit {
+            table: Arc::clone(self),
+            ip,
+        })
+    }
+}
+
+async fn revocation_watch_loop(shared: Arc<Shared>) {
+    loop {
+        tokio::select! {
+            () = shared.cancel.cancelled() => break,
+            () = tokio::time::sleep(REVOCATION_POLL_INTERVAL) => {
+                if shared.has_live_connections() {
+                    let s = Arc::clone(&shared);
+                    let _ = tokio::task::spawn_blocking(move || s.poll_cross_process_revocations()).await;
+                }
+            }
+        }
+    }
+}
+
 async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
     let handshakes = Arc::new(Semaphore::new(MAX_CONCURRENT_HANDSHAKES));
+    let per_ip = Arc::new(PerIpHandshakes::default());
     loop {
         tokio::select! {
             () = shared.cancel.cancelled() => break,
             accepted = listener.accept() => match accepted {
                 Ok((socket, peer)) => {
-                    let Ok(permit) = Arc::clone(&handshakes).try_acquire_owned() else {
-                        tracing::debug!(%peer, "concurrent handshake limit reached, dropping connection");
+                    let Some(ip_permit) = per_ip.try_acquire(peer.ip()) else {
+                        tracing::debug!(%peer, "per-IP concurrent handshake limit reached, dropping connection");
                         drop(socket);
                         continue;
                     };
+                    let Ok(permit) = Arc::clone(&handshakes).try_acquire_owned() else {
+                        tracing::debug!(%peer, "concurrent handshake limit reached, dropping connection");
+                        drop(ip_permit);
+                        drop(socket);
+                        continue;
+                    };
+                    let shared_clone = Arc::clone(&shared);
                     tokio::spawn(handshake::scope_permit(
                         permit,
-                        connection::serve(socket, peer, Arc::clone(&shared)),
+                        ip_permit,
+                        connection::serve(socket, peer, shared_clone),
                     ));
                 }
                 Err(e) => {
@@ -346,24 +423,24 @@ mod tests {
             other => panic!("expected Paired, got {other:?}"),
         }
 
-        // Fill all MAX_CONCURRENT_HANDSHAKES slots with idle TCP sockets; all
-        // 64 must be accepted (proving the live session released its slot).
-        let mut idle = Vec::with_capacity(MAX_CONCURRENT_HANDSHAKES);
-        for _ in 0..MAX_CONCURRENT_HANDSHAKES {
+        // Fill all per-IP handshake slots from loopback; all
+        // MAX_CONCURRENT_HANDSHAKES_PER_IP must be accepted (proving the live session released its slot).
+        let mut idle = Vec::with_capacity(MAX_CONCURRENT_HANDSHAKES_PER_IP);
+        for _ in 0..MAX_CONCURRENT_HANDSHAKES_PER_IP {
             idle.push(TcpStream::connect(server.local_addr()).await.unwrap());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
 
-        // The 64th idle socket is waiting on TLS ClientHello, not closed.
+        // The 8th idle socket is waiting on TLS ClientHello, not closed.
         let mut buf = [0u8; 1];
         assert!(
-            timeout(Duration::from_millis(50), idle[MAX_CONCURRENT_HANDSHAKES - 1].read(&mut buf))
+            timeout(Duration::from_millis(50), idle[MAX_CONCURRENT_HANDSHAKES_PER_IP - 1].read(&mut buf))
                 .await
                 .is_err(),
-            "64th handshake slot should still be held open"
+            "last per-IP handshake slot should still be held open"
         );
 
-        // One more connection beyond MAX_CONCURRENT_HANDSHAKES is dropped cleanly.
+        // One more connection beyond MAX_CONCURRENT_HANDSHAKES_PER_IP is dropped cleanly.
         let mut overflow = TcpStream::connect(server.local_addr()).await.unwrap();
         let read_res = timeout(Duration::from_secs(1), overflow.read(&mut buf))
             .await

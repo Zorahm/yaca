@@ -119,7 +119,9 @@ fn wire_block(block: &ContentBlock) -> serde_json::Value {
         ContentBlock::RedactedThinking { data } => {
             json!({ "type": "redacted_thinking", "data": data })
         }
-        ContentBlock::ToolUse { id, name, input } => {
+        ContentBlock::ToolUse {
+            id, name, input, ..
+        } => {
             json!({ "type": "tool_use", "id": id, "name": name, "input": input })
         }
         ContentBlock::ToolResult {

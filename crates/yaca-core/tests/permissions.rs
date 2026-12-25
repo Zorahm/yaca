@@ -282,6 +282,30 @@ async fn bypass_skips_the_question_entirely() {
 }
 
 #[tokio::test]
+async fn session_config_bypass_starts_with_bypass_enabled() {
+    let dir = TempProject::new();
+    dir.write("junk.rs", "dead\n");
+
+    let provider = Arc::new(MockProvider::new(vec![
+        Turn::Events(delete("t1", "junk.rs")),
+        Turn::Events(script_text("Gone.")),
+    ]));
+    let mut cfg = yaca_core::SessionConfig::new(dir.path());
+    cfg.mode = Mode::Manual;
+    cfg.bypass = true;
+    let handle = yaca_core::spawn(cfg, provider).unwrap();
+    assert!(handle.state().bypass);
+    let mut rx = handle.subscribe();
+
+    ask(&handle, "delete it").await;
+    let events = until(&mut rx, is_turn_over).await;
+
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, AgentEvent::PermissionRequested { .. })));
+}
+
+#[tokio::test]
 async fn cancelling_the_turn_closes_the_open_question() {
     let dir = TempProject::new();
     dir.write("junk.rs", "dead\n");
@@ -1214,6 +1238,8 @@ fn auto_with_typed_decision(
                 base_url: url,
                 headers: Default::default(),
                 models: Vec::new(),
+                openrouter_routing: None,
+                priority_paygo: false,
             },
             None,
         ))),

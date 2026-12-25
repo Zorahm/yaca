@@ -16,8 +16,8 @@ const MEMORY_INTRO: &str = "The project keeps notes from earlier sessions in .ya
 
 const SKILLS_INTRO: &str = "Skills are instructions for specific tasks. The catalog includes \
      built-in, project, and personal skills. When a task matches a listed skill, call the \
-     Skill tool with its name before you start the task, including for document work in a \
-     Code chat. Follow the instructions it returns and use the tool's `file` argument for \
+     Skill tool with its name before you start the task, including for document work. \
+     Follow the instructions it returns and use the tool's `file` argument for \
      supporting files. A skill carries the weight of the standing instructions above; where \
      a skill and a request in this conversation differ, the request wins. The catalog was \
      read when this session started, but the Skill tool can still find a newly added skill \

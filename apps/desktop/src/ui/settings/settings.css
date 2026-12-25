@@ -492,7 +492,7 @@
 
 .prov-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 12px;
   align-items: start;
 }
@@ -746,7 +746,7 @@
 
 .prov-table-head {
   display: grid;
-  grid-template-columns: 34px minmax(180px, 1.4fr) 110px 140px 160px 34px;
+  grid-template-columns: 34px minmax(190px, 1.1fr) minmax(170px, 0.9fr) 130px minmax(210px, 1fr) 34px;
   padding: 7px 10px;
   background: var(--sunk);
   border-bottom: 1px solid var(--line);
@@ -754,6 +754,11 @@
   font-weight: 600;
   color: var(--muted);
   align-items: center;
+}
+
+.prov-table-subscription .prov-table-head,
+.prov-table-subscription .prov-row-collapsed {
+  grid-template-columns: 34px minmax(190px, 1.2fr) minmax(170px, 0.9fr) minmax(210px, 1fr) 34px;
 }
 
 .prov-table-empty {
@@ -801,7 +806,7 @@
 
 .prov-row-collapsed {
   display: grid;
-  grid-template-columns: 34px minmax(180px, 1.4fr) 110px 140px 160px 34px;
+  grid-template-columns: 34px minmax(190px, 1.1fr) minmax(170px, 0.9fr) 130px minmax(210px, 1fr) 34px;
   padding: 8px 10px;
   align-items: center;
   transition: background 0.1s;
@@ -1005,6 +1010,7 @@
 }
 
 .prov-subline {
+  white-space: nowrap;
   font-size: 11px;
   color: var(--muted);
   font-family: var(--sans);
@@ -1017,12 +1023,20 @@
 }
 
 .chip-cap {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   font-size: 11px;
   font-family: var(--mono);
   padding: 1px 5px;
   border-radius: var(--radius-s);
   background: var(--thumb);
   color: var(--ink);
+}
+
+.chip-cap-decision {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
 }
 
 .prov-edit-btn {
@@ -1059,6 +1073,7 @@
 }
 
 .prov-expanded-label {
+  line-height: 28px;
   font-size: 12.5px;
   font-weight: 500;
   color: var(--ink);
@@ -1429,7 +1444,25 @@
   overflow-wrap: anywhere;
 }
 
-/* --- router ------------------------------------------------------ */
+/* --- decision (System One) & router ------------------------------ */
+
+.decision-probe-control {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.decision-probe-error {
+  color: var(--err);
+  overflow-wrap: anywhere;
+}
+
+.decision-num-control {
+  width: 132px;
+  max-width: 100%;
+}
 
 .routing-editor {
   display: block;
@@ -1492,9 +1525,44 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 6px;
   }
-  .prov-reasoning-fields {
+  .prov-reasoning-fields,
+  .prov-decision-fields {
     grid-column: 1 / -1;
   }
+}
+
+/* --- model fallback list ----------------------------------------------------- */
+
+.fallback-item {
+  min-height: 44px;
+  gap: 12px;
+  padding-top: 9px;
+  padding-bottom: 9px;
+}
+
+.fallback-rank {
+  flex: none;
+  width: 20px;
+  font: 500 12px var(--mono);
+  color: var(--muted);
+  text-align: right;
+}
+
+.fallback-name {
+  font: 400 12.5px var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.fallback-missing {
+  color: var(--muted);
+}
+
+.fallback-actions {
+  gap: 4px;
+}
+
+.fallback-icon-btn {
+  padding: 0 6px;
 }
 
 /* --- narrow window ----------------------------------------------------------- */
@@ -1563,3 +1631,18 @@
   }
 }
 
+
+.set-zoom {
+  align-items: stretch;
+}
+
+.set-zoom-value {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 56px;
+  padding: 0 8px;
+  font-size: var(--text-ui);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}

@@ -227,6 +227,11 @@ pub struct OverlayStateSnapshot {
     pub target_bounds: Option<Rect>,
     pub aim_point: Option<Point>,
     pub pending_approval: Option<PendingApproval>,
+    /// True when the active session uses the background `cua-driver` MCP server
+    /// rather than Yaca's native OS driver. Keeps `config` intact while telling
+    /// the overlay runtime to skip foreground glow, WinEvent tracking, and
+    /// native-only quick-settings menu items.
+    pub background_driver: bool,
     pub config: OverlayConfig,
     pub labels: OverlayLabels,
 }
@@ -266,21 +271,33 @@ struct SessionOverlay {
     /// Keep the glow/bar up across a multi-step Computer Use turn even in the
     /// brief gap while the model thinks about the next click, until the turn ends.
     engaged_this_turn: bool,
+    /// True when the active session is controlled via the background `cua-driver`
+    /// MCP server rather than Yaca's native OS driver. Suppresses the foreground
+    /// window edge glow because `cua-driver` targets background windows without
+    /// reporting HWNDs to Yaca.
+    background_driver: bool,
+    escaped: Option<Arc<AtomicBool>>,
+    overlay_capture_active: bool,
+    host_capture_active: bool,
 }
 
 struct Inner {
     config: OverlayConfig,
     labels: OverlayLabels,
     sessions: HashMap<SessionId, SessionOverlay>,
+    pending_observers: Vec<(Arc<OnceLock<SessionId>>, Arc<AtomicBool>)>,
     preview: bool,
     preview_window: Option<WindowId>,
     stopped_notice: Option<String>,
+    stop_gen: u64,
+    overlay_capture_depth: usize,
+    host_capture_depth: usize,
 }
 
 /// Shell-owned manager for the Computer Use native desktop overlay.
 pub struct OverlayManager {
     inner: Mutex<Inner>,
-    escaped: Arc<AtomicBool>,
+    kb_hook_active: Arc<AtomicBool>,
     runtime: OnceLock<platform::PlatformRuntime>,
     app: OnceLock<AppHandle>,
 }
@@ -292,11 +309,15 @@ impl OverlayManager {
                 config: OverlayConfig::from(&Preferences::default()),
                 labels: OverlayLabels::default(),
                 sessions: HashMap::new(),
+                pending_observers: Vec::new(),
                 preview: false,
                 preview_window: None,
                 stopped_notice: None,
+                stop_gen: 0,
+                overlay_capture_depth: 0,
+                host_capture_depth: 0,
             }),
-            escaped: Arc::new(AtomicBool::new(false)),
+            kb_hook_active: Arc::new(AtomicBool::new(false)),
             runtime: OnceLock::new(),
             app: OnceLock::new(),
         }
@@ -323,19 +344,30 @@ impl OverlayManager {
                 app_stop.state::<OverlayManager>().trigger_stop(&app_stop, via_esc);
             }),
             on_dismiss: Arc::new(move || {
-                app_dismiss.state::<OverlayManager>().dismiss_stopped();
+                app_dismiss
+                    .state::<OverlayManager>()
+                    .dismiss_stopped(None);
             }),
             on_focus_yaca: Arc::new(move || {
-                crate::notify::raise(&app_focus);
+                let app_handle = app_focus.clone();
+                tauri::async_runtime::spawn(async move {
+                    crate::notify::raise(&app_handle);
+                });
             }),
             on_open_settings: Arc::new(move || {
-                crate::notify::raise(&app_settings);
-                let _ = app_settings.emit(OPEN_SETTINGS_CHANNEL, "tools");
+                let app_handle = app_settings.clone();
+                tauri::async_runtime::spawn(async move {
+                    crate::notify::raise(&app_handle);
+                    let _ = app_handle.emit(OPEN_SETTINGS_CHANNEL, "tools");
+                });
             }),
             on_update_config: Arc::new(move |mutate| {
-                let mut prefs = app_prefs.state::<AppState>().prefs();
-                mutate(&mut prefs);
-                let _ = crate::prefs::apply_preferences(&app_prefs, prefs);
+                let app_handle = app_prefs.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let mut prefs = app_handle.state::<AppState>().prefs();
+                    mutate(&mut prefs);
+                    let _ = crate::prefs::apply_preferences(&app_handle, prefs);
+                });
             }),
             on_answer_permission: Arc::new(move |session_id, request_id, answer| {
                 let app_handle = app_answer.clone();
@@ -352,7 +384,17 @@ impl OverlayManager {
             }),
         };
 
-        let _ = self.runtime.set(platform::PlatformRuntime::start(callbacks));
+        let _ = self.runtime.set(platform::PlatformRuntime::start(
+            callbacks,
+            self.kb_hook_active.clone(),
+        ));
+    }
+
+    pub fn shutdown(&self) {
+        if let Some(rt) = self.runtime.get() {
+            rt.shutdown();
+        }
+        self.kb_hook_active.store(false, Ordering::Release);
     }
 
     pub fn apply_prefs(&self, prefs: &Preferences) {
@@ -381,7 +423,6 @@ impl OverlayManager {
             inner.preview_window = if active { main_hwnd } else { None };
             if active {
                 inner.stopped_notice = None;
-                self.escaped.store(false, Ordering::Release);
             }
             build_snapshot(&inner)
         };
@@ -400,20 +441,25 @@ impl OverlayManager {
         app: AppHandle,
     ) -> (Arc<OnceLock<SessionId>>, ComputerObserverHandle) {
         let slot = Arc::new(OnceLock::new());
+        let escaped = Arc::new(AtomicBool::new(false));
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            resolve_pending_observers(&mut inner);
+            inner.pending_observers.push((slot.clone(), escaped.clone()));
+        }
         let handle = ComputerObserverHandle::new(Arc::new(SessionComputerObserver {
             app,
             session_id: slot.clone(),
-            escaped: self.escaped.clone(),
+            escaped,
         }));
         (slot, handle)
     }
 
     /// Cancels all Computer Use work (or preview mode) and shows the Stopped state.
     pub fn trigger_stop(&self, app: &AppHandle, via_esc: bool) {
-        self.escaped.store(true, Ordering::Release);
-
-        let (active_sessions, was_preview, snap) = {
+        let (active_sessions, was_preview, snap, stop_gen) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            resolve_pending_observers(&mut inner);
             let was_preview = inner.preview;
             inner.preview = false;
             inner.preview_window = None;
@@ -421,6 +467,9 @@ impl OverlayManager {
             let mut to_cancel = Vec::new();
             for (sid, s) in &mut inner.sessions {
                 if s.engaged_this_turn || !s.active_calls.is_empty() || !s.pending_permissions.is_empty() {
+                    if let Some(esc) = &s.escaped {
+                        esc.store(true, Ordering::Release);
+                    }
                     to_cancel.push(sid.clone());
                     s.engaged_this_turn = false;
                     s.active_calls.clear();
@@ -434,14 +483,16 @@ impl OverlayManager {
                 inner.labels.stopped_user.clone()
             };
             inner.stopped_notice = Some(reason);
+            inner.stop_gen = inner.stop_gen.wrapping_add(1);
+            let gen = inner.stop_gen;
             let snap = build_snapshot(&inner);
-            (to_cancel, was_preview, snap)
+            (to_cancel, was_preview, snap, gen)
         };
 
         self.push_snapshot(snap);
 
-        // Cancel every active Computer Use session cleanly through the core's Command channel.
-        if !active_sessions.is_empty() {
+        // Cancel every active Computer Use session and notify frontend asynchronously.
+        if !active_sessions.is_empty() || was_preview {
             let app_cancel = app.clone();
             tauri::async_runtime::spawn(async move {
                 for sid in active_sessions {
@@ -449,30 +500,26 @@ impl OverlayManager {
                         let _ = handle.send(Command::Cancel).await;
                     }
                 }
+                if was_preview {
+                    let _ = app_cancel.emit("yaca://computer-overlay-preview", false);
+                }
             });
         }
 
-        // Notify the frontend if preview mode was stopped via Esc / Stop button.
-        if was_preview {
-            let _ = app.emit("yaca://computer-overlay-preview", false);
-        }
-
-        // Auto-dismiss the Stopped pill after 4 seconds if no new work started.
-        let app_clear = app.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
-            app_clear.state::<OverlayManager>().dismiss_stopped();
-        });
+        // Auto-dismiss the Stopped pill after 4 seconds if no newer stop superseded it.
+        spawn_stop_dismiss_timer(app, stop_gen);
     }
 
-    pub fn dismiss_stopped(&self) {
+    pub fn dismiss_stopped(&self, expected_gen: Option<u64>) {
         let snap = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if expected_gen.is_some_and(|g| g != inner.stop_gen) {
+                return;
+            }
             if inner.stopped_notice.is_none() {
                 return;
             }
             inner.stopped_notice = None;
-            self.escaped.store(false, Ordering::Release);
             build_snapshot(&inner)
         };
         self.push_snapshot(snap);
@@ -481,30 +528,54 @@ impl OverlayManager {
     fn on_core_event(&self, session_id: &SessionId, event: ComputerEvent) {
         match event {
             ComputerEvent::BeforeCapture { hide_host } => {
+                let wait_host_frame = {
+                    let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    resolve_pending_observers(&mut inner);
+                    let (inc_overlay, inc_host) = {
+                        let sess = inner.sessions.entry(session_id.clone()).or_default();
+                        let inc_overlay = !std::mem::replace(&mut sess.overlay_capture_active, true);
+                        let inc_host =
+                            hide_host && !std::mem::replace(&mut sess.host_capture_active, true);
+                        (inc_overlay, inc_host)
+                    };
+                    if inc_overlay {
+                        inner.overlay_capture_depth += 1;
+                    }
+                    if inc_host {
+                        inner.host_capture_depth += 1;
+                        inner.host_capture_depth == 1
+                    } else {
+                        false
+                    }
+                };
                 if let Some(rt) = self.runtime.get() {
                     rt.capture_excluded_sync(true);
                 }
                 if hide_host {
                     if let Some(app) = self.app.get() {
                         set_host_capture_excluded(app, true);
-                        // Wait one DWM composition frame (~16 ms) so BitBlt sees
-                        // the clean desktop behind Yaca without any visual flicker.
-                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        if wait_host_frame {
+                            // Wait one DWM composition frame (~16 ms) so BitBlt sees
+                            // the clean desktop behind Yaca without any visual flicker.
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
                     }
                 }
             }
             ComputerEvent::AfterCapture => {
-                if let Some(app) = self.app.get() {
-                    set_host_capture_excluded(app, false);
+                let (release_overlay, release_host) = {
+                    let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    release_session_captures(&mut inner, session_id)
+                };
+                if release_host {
+                    if let Some(app) = self.app.get() {
+                        set_host_capture_excluded(app, false);
+                    }
                 }
-                let show = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .config
-                    .show_in_recordings;
-                if let Some(rt) = self.runtime.get() {
-                    rt.capture_excluded_sync(!show);
+                if release_overlay {
+                    if let Some(rt) = self.runtime.get() {
+                        rt.capture_excluded_sync(false);
+                    }
                 }
             }
             ComputerEvent::BeforeInput { point, click } => {
@@ -531,9 +602,11 @@ impl OverlayManager {
             } => {
                 let snap = {
                     let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    resolve_pending_observers(&mut inner);
                     inner.stopped_notice = None;
                     let entry = inner.sessions.entry(session_id.clone()).or_default();
                     entry.engaged_this_turn = true;
+                    entry.background_driver = false;
                     if !label.is_empty() {
                         entry.detail = label;
                     }
@@ -559,134 +632,52 @@ impl OverlayManager {
     }
 
     fn on_agent_event(&self, session_id: &SessionId, event: &AgentEvent) {
-        let maybe_snap = {
+        let outcome = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            match event {
-                AgentEvent::PermissionRequested { request }
-                    if request.kind == PermissionKind::ComputerUse =>
-                {
-                    inner.stopped_notice = None;
-                    self.escaped.store(false, Ordering::Release);
-                    let entry = inner.sessions.entry(session_id.clone()).or_default();
-                    entry.engaged_this_turn = true;
-                    let session_scope = request
-                        .scopes
-                        .iter()
-                        .find(|s| matches!(s, ScopeKey::Tool { .. }))
-                        .or_else(|| request.scopes.first())
-                        .cloned();
-                    let tool = request
-                        .scopes
-                        .iter()
-                        .find_map(|s| match s {
-                            ScopeKey::Tool { name } => Some(name.clone()),
-                            _ => None,
-                        })
-                        .unwrap_or_else(|| "ComputerUse".into());
-                    entry.pending_permissions.push(PendingApproval {
-                        session_id: session_id.clone(),
-                        request_id: request.id.0.clone(),
-                        tool,
-                        target: request.target.clone(),
-                        detail: request.detail.clone(),
-                        note: request.note.clone(),
-                        session_scope,
-                        position: request.position,
-                        total: request.total,
-                    });
-                    Some(build_snapshot(&inner))
-                }
-                AgentEvent::PermissionResolved { request_id, .. } => {
-                    if let Some(entry) = inner.sessions.get_mut(session_id) {
-                        let before = entry.pending_permissions.len();
-                        entry
-                            .pending_permissions
-                            .retain(|p| p.request_id != request_id.0);
-                        if entry.pending_permissions.len() != before {
-                            Some(build_snapshot(&inner))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                }
-                AgentEvent::ToolCallStarted {
-                    call_id,
-                    tool,
-                    target,
-                    ..
-                } if is_computer_tool(tool) => {
-                    inner.stopped_notice = None;
-                    self.escaped.store(false, Ordering::Release);
-                    let entry = inner.sessions.entry(session_id.clone()).or_default();
-                    entry.engaged_this_turn = true;
-                    entry.active_calls.insert(call_id.0.clone());
-                    if let Some(t) = target.as_deref().filter(|s| !s.is_empty()) {
-                        entry.detail = t.to_string();
-                    }
-                    Some(build_snapshot(&inner))
-                }
-                AgentEvent::ToolCallFinished { call_id, .. }
-                | AgentEvent::ToolCallFailed { call_id, .. } => {
-                    if let Some(entry) = inner.sessions.get_mut(session_id) {
-                        if entry.active_calls.remove(&call_id.0) {
-                            Some(build_snapshot(&inner))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                }
-                AgentEvent::ToolCallDenied {
-                    call_id, stopped, ..
-                } => {
-                    if let Some(entry) = inner.sessions.get_mut(session_id) {
-                        let had = entry.active_calls.remove(&call_id.0) || entry.engaged_this_turn;
-                        if had {
-                            if *stopped {
-                                entry.engaged_this_turn = false;
-                                entry.active_calls.clear();
-                                entry.pending_permissions.clear();
-                                if inner.stopped_notice.is_none() {
-                                    inner.stopped_notice = Some(inner.labels.stopped_user.clone());
-                                }
-                            }
-                            Some(build_snapshot(&inner))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                }
-                AgentEvent::TurnFinished { .. } | AgentEvent::TurnCancelled { .. } => {
-                    if inner.sessions.remove(session_id).is_some() {
-                        self.escaped.store(false, Ordering::Release);
-                        Some(build_snapshot(&inner))
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            }
+            reduce_agent_event(&mut inner, session_id, event)
         };
 
-        if let Some(snap) = maybe_snap {
+        if outcome.release_host {
+            if let Some(app) = self.app.get() {
+                set_host_capture_excluded(app, false);
+            }
+        }
+        if outcome.release_overlay {
+            if let Some(rt) = self.runtime.get() {
+                rt.capture_excluded_sync(false);
+            }
+        }
+        if let Some(snap) = outcome.snap {
             self.push_snapshot(snap);
+        }
+        if let Some(stop_gen) = outcome.stop_timer_gen {
+            if let Some(app) = self.app.get() {
+                spawn_stop_dismiss_timer(app, stop_gen);
+            }
         }
     }
 
     fn clear_session(&self, session_id: &SessionId) {
-        let snap = {
+        let (snap, release_overlay, release_host) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if inner.sessions.remove(session_id).is_none() {
-                return;
-            }
-            build_snapshot(&inner)
+            let (ro, rh) = release_session_captures(&mut inner, session_id);
+            let removed = inner.sessions.remove(session_id).is_some();
+            let snap = removed.then(|| build_snapshot(&inner));
+            (snap, ro, rh)
         };
-        self.push_snapshot(snap);
+        if release_host {
+            if let Some(app) = self.app.get() {
+                set_host_capture_excluded(app, false);
+            }
+        }
+        if release_overlay {
+            if let Some(rt) = self.runtime.get() {
+                rt.capture_excluded_sync(false);
+            }
+        }
+        if let Some(snap) = snap {
+            self.push_snapshot(snap);
+        }
     }
 
     fn push_snapshot(&self, snap: OverlayStateSnapshot) {
@@ -696,8 +687,213 @@ impl OverlayManager {
     }
 }
 
+struct ReduceOutcome {
+    snap: Option<OverlayStateSnapshot>,
+    stop_timer_gen: Option<u64>,
+    release_overlay: bool,
+    release_host: bool,
+}
+
+impl ReduceOutcome {
+    fn none() -> Self {
+        ReduceOutcome {
+            snap: None,
+            stop_timer_gen: None,
+            release_overlay: false,
+            release_host: false,
+        }
+    }
+
+    fn with_snap(snap: OverlayStateSnapshot) -> Self {
+        ReduceOutcome {
+            snap: Some(snap),
+            ..Self::none()
+        }
+    }
+}
+
+fn spawn_stop_dismiss_timer(app: &AppHandle, stop_gen: u64) {
+    let app_clear = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        app_clear
+            .state::<OverlayManager>()
+            .dismiss_stopped(Some(stop_gen));
+    });
+}
+
+fn resolve_pending_observers(inner: &mut Inner) {
+    let mut still_pending = Vec::with_capacity(inner.pending_observers.len());
+    for (slot, esc) in inner.pending_observers.drain(..) {
+        if let Some(sid) = slot.get() {
+            inner.sessions.entry(sid.clone()).or_default().escaped = Some(esc);
+        } else if Arc::strong_count(&slot) > 1 {
+            still_pending.push((slot, esc));
+        }
+    }
+    inner.pending_observers = still_pending;
+}
+
+fn release_session_captures(inner: &mut Inner, session_id: &SessionId) -> (bool, bool) {
+    let Some(sess) = inner.sessions.get_mut(session_id) else {
+        return (false, false);
+    };
+    let mut release_overlay = false;
+    if std::mem::take(&mut sess.overlay_capture_active) {
+        inner.overlay_capture_depth = inner.overlay_capture_depth.saturating_sub(1);
+        release_overlay = inner.overlay_capture_depth == 0;
+    }
+    let mut release_host = false;
+    if std::mem::take(&mut sess.host_capture_active) {
+        inner.host_capture_depth = inner.host_capture_depth.saturating_sub(1);
+        release_host = inner.host_capture_depth == 0;
+    }
+    (release_overlay, release_host)
+}
+
+fn reduce_agent_event(
+    inner: &mut Inner,
+    session_id: &SessionId,
+    event: &AgentEvent,
+) -> ReduceOutcome {
+    resolve_pending_observers(inner);
+    match event {
+        AgentEvent::PermissionRequested { request }
+            if request.kind == PermissionKind::ComputerUse =>
+        {
+            inner.stopped_notice = None;
+            let entry = inner.sessions.entry(session_id.clone()).or_default();
+            if let Some(esc) = &entry.escaped {
+                esc.store(false, Ordering::Release);
+            }
+            entry.engaged_this_turn = true;
+            // Native `ComputerObserve`/`ComputerAct`/`ComputerWindow` never set
+            // `request.server`, whereas any MCP-backed Computer Use server does.
+            entry.background_driver = request.server.is_some();
+            let session_scope = request
+                .scopes
+                .iter()
+                .find(|s| matches!(s, ScopeKey::Tool { .. }))
+                .or_else(|| request.scopes.first())
+                .cloned();
+            let tool = request
+                .scopes
+                .iter()
+                .find_map(|s| match s {
+                    ScopeKey::Tool { name } => Some(name.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| "ComputerUse".into());
+            entry.pending_permissions.push(PendingApproval {
+                session_id: session_id.clone(),
+                request_id: request.id.0.clone(),
+                tool,
+                target: request.target.clone(),
+                detail: request.detail.clone(),
+                note: request.note.clone(),
+                session_scope,
+                position: request.position,
+                total: request.total,
+            });
+            ReduceOutcome::with_snap(build_snapshot(inner))
+        }
+        AgentEvent::PermissionResolved { request_id, .. } => {
+            if let Some(entry) = inner.sessions.get_mut(session_id) {
+                let before = entry.pending_permissions.len();
+                entry
+                    .pending_permissions
+                    .retain(|p| p.request_id != request_id.0);
+                if entry.pending_permissions.len() != before {
+                    ReduceOutcome::with_snap(build_snapshot(inner))
+                } else {
+                    ReduceOutcome::none()
+                }
+            } else {
+                ReduceOutcome::none()
+            }
+        }
+        AgentEvent::ToolCallStarted {
+            call_id,
+            tool,
+            target,
+            ..
+        } if is_computer_tool(tool) => {
+            inner.stopped_notice = None;
+            let entry = inner.sessions.entry(session_id.clone()).or_default();
+            if let Some(esc) = &entry.escaped {
+                esc.store(false, Ordering::Release);
+            }
+            entry.engaged_this_turn = true;
+            entry.background_driver = yaca_core::computer::cua::is_cua_driver_tool_name(tool);
+            entry.active_calls.insert(call_id.0.clone());
+            if let Some(t) = target.as_deref().filter(|s| !s.is_empty()) {
+                entry.detail = t.to_string();
+            }
+            ReduceOutcome::with_snap(build_snapshot(inner))
+        }
+        AgentEvent::ToolCallFinished { call_id, .. }
+        | AgentEvent::ToolCallFailed { call_id, .. }
+        | AgentEvent::ToolCallRejected { call_id, .. } => {
+            if let Some(entry) = inner.sessions.get_mut(session_id) {
+                if entry.active_calls.remove(&call_id.0) {
+                    ReduceOutcome::with_snap(build_snapshot(inner))
+                } else {
+                    ReduceOutcome::none()
+                }
+            } else {
+                ReduceOutcome::none()
+            }
+        }
+        AgentEvent::ToolCallDenied {
+            call_id, stopped, ..
+        } => {
+            if let Some(entry) = inner.sessions.get_mut(session_id) {
+                let had = entry.active_calls.remove(&call_id.0) || entry.engaged_this_turn;
+                if had {
+                    let mut stop_timer_gen = None;
+                    if *stopped {
+                        if let Some(esc) = &entry.escaped {
+                            esc.store(true, Ordering::Release);
+                        }
+                        entry.engaged_this_turn = false;
+                        entry.active_calls.clear();
+                        entry.pending_permissions.clear();
+                        if inner.stopped_notice.is_none() {
+                            inner.stopped_notice = Some(inner.labels.stopped_user.clone());
+                        }
+                        inner.stop_gen = inner.stop_gen.wrapping_add(1);
+                        stop_timer_gen = Some(inner.stop_gen);
+                    }
+                    let mut out = ReduceOutcome::with_snap(build_snapshot(inner));
+                    out.stop_timer_gen = stop_timer_gen;
+                    out
+                } else {
+                    ReduceOutcome::none()
+                }
+            } else {
+                ReduceOutcome::none()
+            }
+        }
+        AgentEvent::TurnFinished { .. } | AgentEvent::TurnCancelled { .. } => {
+            let (release_overlay, release_host) = release_session_captures(inner, session_id);
+            let snap = inner
+                .sessions
+                .remove(session_id)
+                .map(|_| build_snapshot(inner));
+            ReduceOutcome {
+                snap,
+                stop_timer_gen: None,
+                release_overlay,
+                release_host,
+            }
+        }
+        _ => ReduceOutcome::none(),
+    }
+}
+
 fn is_computer_tool(name: &str) -> bool {
     matches!(name, "ComputerObserve" | "ComputerAct" | "ComputerWindow")
+        || yaca_core::computer::cua::is_cua_driver_tool_name(name)
 }
 
 fn build_snapshot(inner: &Inner) -> OverlayStateSnapshot {
@@ -725,6 +921,7 @@ fn build_snapshot(inner: &Inner) -> OverlayStateSnapshot {
             target_bounds: sess.window_bounds,
             aim_point: sess.aim_point,
             pending_approval: pending,
+            background_driver: sess.background_driver,
             config: inner.config.clone(),
             labels: inner.labels.clone(),
         };
@@ -747,6 +944,7 @@ fn build_snapshot(inner: &Inner) -> OverlayStateSnapshot {
             target_bounds: sess.window_bounds,
             aim_point: sess.aim_point,
             pending_approval: None,
+            background_driver: sess.background_driver,
             config: inner.config.clone(),
             labels: inner.labels.clone(),
         };
@@ -760,6 +958,7 @@ fn build_snapshot(inner: &Inner) -> OverlayStateSnapshot {
             target_bounds: None,
             aim_point: None,
             pending_approval: None,
+            background_driver: false,
             config: inner.config.clone(),
             labels: inner.labels.clone(),
         };
@@ -773,6 +972,7 @@ fn build_snapshot(inner: &Inner) -> OverlayStateSnapshot {
             target_bounds: None,
             aim_point: None,
             pending_approval: None,
+            background_driver: false,
             config: inner.config.clone(),
             labels: inner.labels.clone(),
         };
@@ -785,6 +985,7 @@ fn build_snapshot(inner: &Inner) -> OverlayStateSnapshot {
         target_bounds: None,
         aim_point: None,
         pending_approval: None,
+        background_driver: false,
         config: inner.config.clone(),
         labels: inner.labels.clone(),
     }
@@ -815,6 +1016,11 @@ impl ComputerObserver for SessionComputerObserver {
 
     fn handles_physical_escape(&self) -> bool {
         platform::SUPPORTED
+            && self
+                .app
+                .state::<OverlayManager>()
+                .kb_hook_active
+                .load(Ordering::Acquire)
     }
 }
 
@@ -897,4 +1103,120 @@ pub fn computer_overlay_preview(
 #[tauri::command]
 pub fn computer_overlay_preview_active(state: tauri::State<'_, OverlayManager>) -> bool {
     state.preview_active()
+}
+
+/// Probes whether the `cua-driver` binary is installed and reports its path,
+/// version, and platform install command.
+#[tauri::command]
+pub async fn cua_driver_status(
+    binary_path: Option<String>,
+) -> Result<yaca_core::CuaDriverStatus, String> {
+    Ok(yaca_core::computer::cua::probe(binary_path.as_deref()).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yaca_core::id::{CallId, TurnId};
+    use yaca_core::permission::PermissionRequest;
+
+    #[test]
+    fn recognizes_native_and_cua_driver_computer_tools() {
+        assert!(is_computer_tool("ComputerObserve"));
+        assert!(is_computer_tool("ComputerAct"));
+        assert!(is_computer_tool("ComputerWindow"));
+        assert!(is_computer_tool("mcp__cua-driver__click"));
+        assert!(is_computer_tool("mcp__cua_driver__screenshot"));
+        assert!(is_computer_tool("mcp__CUA_DRIVER__click"));
+        assert!(!is_computer_tool("mcp__browser__click"));
+        assert!(!is_computer_tool("Bash"));
+    }
+
+    #[test]
+    fn agent_events_mark_background_driver_without_mutating_glow_pref() {
+        let mut inner = Inner {
+            config: OverlayConfig::from(&Preferences::default()),
+            labels: OverlayLabels::default(),
+            sessions: HashMap::new(),
+            pending_observers: Vec::new(),
+            preview: false,
+            preview_window: None,
+            stopped_notice: None,
+            stop_gen: 0,
+            overlay_capture_depth: 0,
+            host_capture_depth: 0,
+        };
+        let sid = SessionId::from("s1".to_string());
+
+        let snap = reduce_agent_event(
+            &mut inner,
+            &sid,
+            &AgentEvent::PermissionRequested {
+                request: PermissionRequest {
+                    id: RequestId("r1".into()),
+                    call_id: CallId("c1".into()),
+                    kind: PermissionKind::ComputerUse,
+                    target: "click".into(),
+                    detail: "cua-driver: click".into(),
+                    note: None,
+                    size_bytes: None,
+                    files: None,
+                    invariant: None,
+                    unsaved: None,
+                    server: Some("cua-driver".into()),
+                    scopes: vec![ScopeKey::Tool {
+                        name: "mcp__cua-driver__click".into(),
+                    }],
+                    position: 1,
+                    total: 1,
+                },
+            },
+        )
+        .snap
+        .unwrap();
+        assert_eq!(snap.phase, OverlayPhase::WaitingApproval);
+        assert!(snap.background_driver);
+        assert!(
+            snap.config.glow,
+            "snapshot must preserve saved glow preference instead of mutating it"
+        );
+        assert!(snap.config.bar);
+
+        // Resolving permission and running a native tool resets `background_driver = false`.
+        let _ = reduce_agent_event(
+            &mut inner,
+            &sid,
+            &AgentEvent::PermissionResolved {
+                request_id: RequestId("r1".into()),
+            },
+        );
+        let snap = reduce_agent_event(
+            &mut inner,
+            &sid,
+            &AgentEvent::ToolCallStarted {
+                turn_id: TurnId("t1".into()),
+                call_id: CallId("c2".into()),
+                tool: "ComputerAct".into(),
+                target: Some("click".into()),
+                description: None,
+                input: serde_json::json!({}),
+                parent: None,
+            },
+        )
+        .snap
+        .unwrap();
+        assert_eq!(snap.phase, OverlayPhase::Working);
+        assert!(!snap.background_driver);
+
+        // Rejected calls clear `active_calls` cleanly.
+        let _ = reduce_agent_event(
+            &mut inner,
+            &sid,
+            &AgentEvent::ToolCallRejected {
+                call_id: CallId("c2".into()),
+                reason: "rejected".into(),
+            },
+        );
+        assert!(inner.sessions.get(&sid).unwrap().active_calls.is_empty());
+    }
 }

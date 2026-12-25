@@ -411,28 +411,9 @@ pub(super) fn capture_snapshot(
 
     // Never treat the host application window (Yaca) as the implicit target when
     // taking a snapshot right after the user clicked "Allow".
-    let target_window = explicit_window.clone().or_else(|| {
-        let fg_external = foreground
-            .as_ref()
-            .filter(|w| !state.is_host_window(w.id) && !w.minimized)
-            .cloned();
-        fg_external
-            .or_else(|| {
-                state
-                    .active_window()
-                    .and_then(|id| backend.window_by_id(id).ok().flatten())
-                    .filter(|w| !w.minimized && !state.is_host_window(w.id))
-            })
-            .or_else(|| {
-                // First snapshot while Yaca is foreground: pick the topmost
-                // visible external window sitting right behind Yaca.
-                backend
-                    .list_windows()
-                    .ok()?
-                    .into_iter()
-                    .find(|w| !w.minimized && !state.is_host_window(w.id) && !w.title.is_empty())
-            })
-    });
+    let target_window = explicit_window
+        .clone()
+        .or_else(|| resolve_implicit_target_window(backend.as_ref(), state, foreground.as_ref()));
 
     let activity_label = match &target_window {
         Some(win) if !win.title.is_empty() => format!("Reading \"{}\"", win.title),
@@ -813,30 +794,73 @@ fn stash_cu_screenshot(home: &Path, png: &[u8]) -> Option<String> {
     }
 }
 
+pub(super) fn resolve_implicit_target_window(
+    backend: &dyn ComputerBackend,
+    state: &ComputerState,
+    foreground: Option<&WindowInfo>,
+) -> Option<WindowInfo> {
+    let fg_external = foreground
+        .filter(|w| !state.is_host_window(w.id) && !w.minimized)
+        .cloned();
+    fg_external
+        .or_else(|| {
+            state
+                .active_window()
+                .and_then(|id| backend.window_by_id(id).ok().flatten())
+                .filter(|w| !w.minimized && !state.is_host_window(w.id))
+        })
+        .or_else(|| {
+            // Pick the topmost visible external window sitting behind Yaca.
+            backend
+                .list_windows()
+                .ok()?
+                .into_iter()
+                .find(|w| !w.minimized && !state.is_host_window(w.id) && !w.title.is_empty())
+        })
+}
+
+const MAX_REGION_DIMENSION: u64 = 16_384;
+
 pub(super) fn parse_region(value: &Value) -> Result<Option<Rect>, ComputerError> {
     let Some(obj) = value.as_object() else {
         return Ok(None);
     };
-    let x = obj
+    let x_raw = obj
         .get("x")
         .and_then(Value::as_i64)
-        .ok_or_else(|| ComputerError::InvalidInput("region.x is required".into()))? as i32;
-    let y = obj
+        .ok_or_else(|| ComputerError::InvalidInput("region.x is required".into()))?;
+    let x = i32::try_from(x_raw)
+        .map_err(|_| ComputerError::InvalidInput("region.x is out of range".into()))?;
+    let y_raw = obj
         .get("y")
         .and_then(Value::as_i64)
-        .ok_or_else(|| ComputerError::InvalidInput("region.y is required".into()))? as i32;
-    let width = obj
+        .ok_or_else(|| ComputerError::InvalidInput("region.y is required".into()))?;
+    let y = i32::try_from(y_raw)
+        .map_err(|_| ComputerError::InvalidInput("region.y is out of range".into()))?;
+    let width_raw = obj
         .get("width")
         .and_then(Value::as_u64)
         .filter(|&w| w > 0)
-        .ok_or_else(|| ComputerError::InvalidInput("region.width must be positive".into()))?
-        as u32;
-    let height = obj
+        .ok_or_else(|| ComputerError::InvalidInput("region.width must be positive".into()))?;
+    if width_raw > MAX_REGION_DIMENSION {
+        return Err(ComputerError::InvalidInput(format!(
+            "region.width exceeds maximum {MAX_REGION_DIMENSION}"
+        )));
+    }
+    let width = u32::try_from(width_raw)
+        .map_err(|_| ComputerError::InvalidInput("region.width is out of range".into()))?;
+    let height_raw = obj
         .get("height")
         .and_then(Value::as_u64)
         .filter(|&h| h > 0)
-        .ok_or_else(|| ComputerError::InvalidInput("region.height must be positive".into()))?
-        as u32;
+        .ok_or_else(|| ComputerError::InvalidInput("region.height must be positive".into()))?;
+    if height_raw > MAX_REGION_DIMENSION {
+        return Err(ComputerError::InvalidInput(format!(
+            "region.height exceeds maximum {MAX_REGION_DIMENSION}"
+        )));
+    }
+    let height = u32::try_from(height_raw)
+        .map_err(|_| ComputerError::InvalidInput("region.height is out of range".into()))?;
     Ok(Some(Rect {
         x,
         y,

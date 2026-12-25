@@ -13,11 +13,11 @@
  */
 
 import type { ModelInfo } from "../core/client";
-import { DECISION_PROVIDER_ID } from "../core/provider";
+import { isDecisionModel } from "../core/provider";
 
-/** Decision models classify requests for the router rather than carry a chat. */
+/** Decision models classify and score requests rather than carry a chat. */
 export function chatModels(models: ReadonlyArray<ModelInfo>): ModelInfo[] {
-  return models.filter((model) => model.providerId !== DECISION_PROVIDER_ID);
+  return models.filter((model) => !isDecisionModel(model));
 }
 
 /** Keep server ids intact while making filesystem paths readable in selectors. */

@@ -183,6 +183,10 @@
   border-top: 1px solid var(--line);
 }
 
+.set-disclosure:first-child {
+  border-top: 0;
+}
+
 .set-disclosure-trigger {
   display: flex;
   align-items: center;
@@ -195,6 +199,14 @@
   color: var(--muted);
   text-align: left;
   transition: background 120ms ease, color 120ms ease;
+}
+
+.set-disclosure-trail {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  margin-left: auto;
 }
 
 .set-disclosure-trigger:hover {
@@ -215,6 +227,14 @@
   padding: 14px 16px 16px;
   border-top: 1px solid var(--line);
   background: var(--sunk);
+}
+
+.set-disclosure-body > .set-section {
+  margin-top: 16px;
+}
+
+.set-disclosure-body > .set-section:first-child {
+  margin-top: 0;
 }
 
 .set-disclosure-hint {
@@ -270,7 +290,7 @@
   border-color: var(--line);
   color: var(--ink);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgb(27 32 36 / 0.06);
+  box-shadow: var(--shadow-chip);
 }
 
 .set-tabs {
@@ -793,6 +813,50 @@
 .set-key-form .prov-input {
   flex: 1;
   min-width: 180px;
+}
+
+.set-cua-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.set-cua-meta {
+  font: 400 12px/1.45 var(--mono);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.set-cua-meta-err {
+  color: var(--err);
+}
+
+.set-cua-install {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.set-cmd-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--sunk);
+}
+
+.set-cmd-box code {
+  min-width: 0;
+  flex: 1;
+  font: 400 12px/1.45 var(--mono);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .set-rule-form {

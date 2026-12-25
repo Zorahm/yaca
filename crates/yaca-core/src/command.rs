@@ -30,11 +30,8 @@
 //! MCP adds two, both beyond §15's list: [`Command::ReconnectMcpServer`] and
 //! [`Command::ApproveMcpServer`]. Their answer is `McpUpdated`.
 //!
-//! [`Command::SetProfile`] is beyond §15's list as well: §7.1 knows one axis the
-//! human switches, and this is a second one — what the chat is for, code or
-//! documents. It is not a [`Mode`]: trust and the kind of work are different
-//! questions, and folding the profile into the mode menu would offer
-//! combinations nobody asked for.
+//! `yaca-sandbox` adds two TOFU manifest commands:
+//! [`Command::ApproveSandboxManifest`] and [`Command::RejectSandboxManifest`].
 //!
 //! What is deliberately *not* here is the session panel of §9: listing,
 //! renaming, duplicating, exporting and deleting sessions. This channel talks
@@ -49,7 +46,6 @@ use crate::id::{CheckpointId, QueuedId, RequestId};
 use crate::intent::{Effort, Mode};
 use crate::permission::PermissionAnswer;
 use crate::process::ProcessId;
-use crate::profile::Profile;
 use crate::question::QuestionReply;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -71,11 +67,6 @@ pub enum Command {
     /// Mode switch in the bottom row of the composer (§7.1, §8).
     #[serde(rename_all = "camelCase")]
     SetMode { mode: Mode },
-
-    /// The kind of work the chat is for (§7.1): code, or documents. Not a trust
-    /// level, so it is a command of its own rather than a fifth [`Mode`].
-    #[serde(rename_all = "camelCase")]
-    SetProfile { profile: Profile },
 
     #[serde(rename_all = "camelCase")]
     SetModel { model: String },
@@ -196,6 +187,14 @@ pub enum Command {
     /// for this project and persist the approval by fingerprint.
     ApproveProjectSettings,
 
+    /// Approve the current `.yaca/sandbox.toml` manifest via TOFU SHA-256 and
+    /// persist its rules into host-side `grants.toml`.
+    ApproveSandboxManifest,
+
+    /// Reject/dismiss the pending `.yaca/sandbox.toml` manifest prompt without
+    /// applying any untrusted rules.
+    RejectSandboxManifest,
+
     /// Toggle automatic context compaction when the context window nears full.
     /// Manual `Command::Compact` remains available either way.
     #[serde(rename_all = "camelCase")]
@@ -211,5 +210,30 @@ pub enum Command {
     #[serde(rename_all = "camelCase")]
     UpdateTodos {
         items: Vec<crate::event::TodoItem>,
+    },
+
+    /// Set, update, or clear (`None`) the active task contract governing write
+    /// scope, forbidden paths (`never`), and `done_when` verification checks.
+    #[serde(rename_all = "camelCase")]
+    SetContract {
+        contract: Option<crate::contract::TaskContract>,
+    },
+
+    /// Launch a Yaca Verify runtime verification session inside this chat.
+    #[serde(rename_all = "camelCase")]
+    StartVerify {
+        prompt: Option<String>,
+        #[serde(default)]
+        strict: bool,
+    },
+
+    /// Immediately abort the active Yaca Verify session and tear down resources.
+    AbortVerify,
+
+    /// Answer a pre-flight Yaca Verify confirmation (remote DB URI or browser download).
+    #[serde(rename_all = "camelCase")]
+    ResolveVerifyPrompt {
+        request_id: RequestId,
+        reply: crate::runtime_verify::VerifyPromptReply,
     },
 }

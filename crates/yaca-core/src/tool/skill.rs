@@ -167,7 +167,6 @@ impl Tool for Skill {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::profile::Profile;
     use crate::testutil::TempDir;
     use crate::tool::tests_support::ctx_for;
     use crate::tool::ToolRegistry;
@@ -322,9 +321,7 @@ mod tests {
     #[test]
     fn the_tool_is_offered_in_plan_and_agent_alike() {
         let registry = ToolRegistry::standard();
-        assert!(registry.get("Skill", Intent::Plan, Profile::Code).is_some());
-        assert!(registry
-            .get("Skill", Intent::Agent, Profile::Code)
-            .is_some());
+        assert!(registry.get("Skill", Intent::Plan).is_some());
+        assert!(registry.get("Skill", Intent::Agent).is_some());
     }
 }

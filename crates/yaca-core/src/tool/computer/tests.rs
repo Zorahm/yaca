@@ -68,12 +68,13 @@ async fn observe_monitors_windows_and_snapshot_records_coordinate_map_and_stashe
     );
     assert!(dir.path().join(rel).is_file());
 
-    // The model must be able to read the saved screenshot later with ReadImage.
-    let read_img = crate::tool::read_image::ReadImage
+    // The model must be able to read the saved screenshot later with Read.
+    let read_img = crate::tool::read_file::ReadFile
         .run(&ctx, json!({ "path": rel }))
         .await
         .unwrap();
     assert_eq!(read_img.pictures.len(), 1);
+    assert_eq!(read_img.meta.pictures, vec![rel.to_string()]);
 }
 
 #[tokio::test]
@@ -422,7 +423,6 @@ async fn computer_use_approved_by_decision_and_session_llm_runs_without_human_pr
 
     let mut cfg = SessionConfig::new(dir.path());
     cfg.mode = Mode::Manual;
-    cfg.defer_tools = false;
     cfg.checkpoints = false;
     cfg.computer_use = true;
     cfg.computer_driver = Some(ComputerDriver::new(backend));
@@ -472,7 +472,6 @@ async fn computer_use_approved_by_decision_and_session_llm_runs_without_human_pr
     ]));
     let mut cfg2 = SessionConfig::new(dir2.path());
     cfg2.mode = Mode::Manual;
-    cfg2.defer_tools = false;
     cfg2.checkpoints = false;
     cfg2.computer_use = true;
     cfg2.computer_driver = Some(ComputerDriver::new(backend2));
@@ -524,7 +523,6 @@ async fn computer_use_flagged_unsafe_asks_human_and_runs_after_approval() {
 
     let mut cfg = SessionConfig::new(dir.path());
     cfg.mode = Mode::Auto;
-    cfg.defer_tools = false;
     cfg.checkpoints = false;
     cfg.computer_use = true;
     cfg.computer_driver = Some(ComputerDriver::new(backend));

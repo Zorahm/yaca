@@ -144,9 +144,10 @@ async fn an_image_may_be_attached_from_outside_the_project() {
     let message = &sent(&provider, 0)[0];
     // A screenshot lives on the desktop, and pointing at it is the permission.
     assert_eq!(images(std::slice::from_ref(message)), 1);
-    // That is for images only: the project boundary (§8) holds for the rest.
+    // External non-image files pass only their path; their contents are not read into context.
     let said = texts(message)[0];
-    assert!(said.contains("secrets.env (not found)"), "{said}");
+    assert!(said.contains("secrets.env\n"), "{said}");
+    assert!(!said.contains("(not found)"), "{said}");
     assert!(!said.contains("KEY=1"));
 }
 
@@ -175,7 +176,7 @@ async fn an_image_the_agent_reads_follows_the_results_of_the_batch() {
 
     let provider = Arc::new(MockProvider::new(vec![
         Turn::Events(calls(&[
-            ("i1", "ReadImage", json!({ "path": "shot.png" })),
+            ("i1", "Read", json!({ "path": "shot.png" })),
             ("r1", "Read", json!({ "path": "a.rs" })),
         ])),
         Turn::Events(script_text("looked")),
@@ -207,6 +208,17 @@ async fn an_image_the_agent_reads_follows_the_results_of_the_batch() {
         })
         .collect();
     assert_eq!(shown, "shot.png: 64×48");
+    let finished_pictures: Vec<String> = seen
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ToolCallFinished { call_id, meta } if call_id.0 == "i1" => {
+                Some(meta.pictures.clone())
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(finished_pictures, vec!["shot.png".to_string()]);
 }
 
 #[tokio::test]
@@ -217,7 +229,7 @@ async fn a_model_said_to_be_blind_gets_a_note_instead_of_the_image() {
     let provider = Arc::new(MockProvider::new(vec![
         Turn::Events(script_tool_call(
             "i1",
-            "ReadImage",
+            "Read",
             json!({ "path": "shot.png" }),
         )),
         Turn::Events(script_text("I do not see it")),

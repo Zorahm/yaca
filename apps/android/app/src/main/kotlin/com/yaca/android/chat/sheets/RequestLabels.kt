@@ -10,6 +10,7 @@ import com.yaca.core.model.ScopeKeyCommandPrefix
 import com.yaca.core.model.ScopeKeyDirectory
 import com.yaca.core.model.ScopeKeyDomain
 import com.yaca.core.model.ScopeKeyMcpServer
+import com.yaca.core.model.ScopeKeySandboxGitBranch
 import com.yaca.core.model.ScopeKeyTool
 
 /** What is being asked for, in words. */
@@ -25,6 +26,8 @@ fun kindLabel(kind: PermissionKind): String = stringResource(
         PermissionKind.FETCH_URL -> R.string.kind_fetch_url
         PermissionKind.MCP_WRITE -> R.string.kind_mcp_write
         PermissionKind.COMPUTER_USE -> R.string.kind_computer_use
+        PermissionKind.SANDBOX_NETWORK -> R.string.kind_sandbox_network
+        PermissionKind.SANDBOX_GIT_PUSH -> R.string.kind_sandbox_git_push
     },
 )
 
@@ -49,4 +52,5 @@ fun scopeLabel(scope: ScopeKey): String = when (scope) {
     is ScopeKeyCommandPrefix -> stringResource(R.string.scope_command_prefix, scope.prefix)
     is ScopeKeyDomain -> stringResource(R.string.scope_domain, scope.host)
     is ScopeKeyMcpServer -> stringResource(R.string.scope_mcp_server, scope.server)
+    is ScopeKeySandboxGitBranch -> stringResource(R.string.scope_sandbox_git_branch, scope.branch)
 }

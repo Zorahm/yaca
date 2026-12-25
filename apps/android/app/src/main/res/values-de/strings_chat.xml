@@ -131,6 +131,7 @@
     <string name="scope_command_prefix">Befehle, die mit %1$s beginnen</string>
     <string name="scope_domain">Alles von %1$s</string>
     <string name="scope_mcp_server">Alle Aufrufe an %1$s</string>
+    <string name="scope_sandbox_git_branch">Push in Branch %1$s</string>
     <string name="kind_run_command">Befehl ausführen</string>
     <string name="kind_delete_file">Datei löschen</string>
     <string name="kind_delete_directory">Ordner löschen</string>
@@ -140,6 +141,8 @@
     <string name="kind_mcp_write">Daten auf einem Tool-Server ändern</string>
     <string name="kind_read_file">Geschützte Datei lesen</string>
     <string name="kind_computer_use">Mit dem Desktop interagieren</string>
+    <string name="kind_sandbox_network">Netzwerkzugriff aus der Sandbox</string>
+    <string name="kind_sandbox_git_push">Branch aus der Sandbox pushen</string>
     <string name="invariant_git_commit">Commit in Git. Wird immer gefragt und nie gemerkt.</string>
     <string name="invariant_git_push">Push auf ein Remote. Wird immer gefragt und nie gemerkt.</string>
     <string name="invariant_git_unresolved">Git hat ungelöste Konflikte. Wird immer gefragt.</string>

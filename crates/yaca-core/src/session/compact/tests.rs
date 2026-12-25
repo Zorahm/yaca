@@ -15,6 +15,7 @@ fn call(id: &str) -> Message {
         id: id.into(),
         name: "Read".into(),
         input: serde_json::json!({ "path": "a.rs" }),
+        thought_signature: None,
     }])
 }
 

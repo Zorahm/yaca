@@ -36,4 +36,9 @@ costUsd: number,
  * Session tokens and cost broken down by main model, subagents, Decision
  * model, and other auxiliary passes.
  */
-spend: SpendBreakdown, };
+spend: SpendBreakdown, 
+/**
+ * `true` when requests in this session were covered by a ChatGPT subscription
+ * (tokens are still counted, while dollar cost stays `$0.0`).
+ */
+subscriptionCovered: boolean, };

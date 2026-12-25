@@ -35,10 +35,14 @@ import type { ElicitationReply } from "./bindings/ElicitationReply";
 import type { ElicitationRequest } from "./bindings/ElicitationRequest";
 import type { ProcessSummary } from "./bindings/ProcessSummary";
 import type { SessionState } from "./bindings/SessionState";
+import type { ContractState } from "./bindings/ContractState";
+import type { TaskContract } from "./bindings/TaskContract";
 import type { TodoItem } from "./bindings/TodoItem";
 import type { TokenCounts } from "./bindings/TokenCounts";
 import type { ToolMeta } from "./bindings/ToolMeta";
 import type { UsageSnapshot } from "./bindings/UsageSnapshot";
+import type { VerifyPromptRequest } from "./bindings/VerifyPromptRequest";
+import type { VerifyReport } from "./bindings/VerifyReport";
 import {
   applySubagentCallEnded,
   applySubagentCallFinished,
@@ -142,7 +146,8 @@ export type FeedBlock =
   | { kind: "checkpointCreating"; key: string; id: string }
   | { kind: "restored"; key: string; at: number; files: number }
   | { kind: "compacted"; key: string; summary: string; freed: number }
-  | { kind: "plan"; key: string; plan: string }
+  | { kind: "contextBudget"; key: string; usedTokens: number; limitTokens: number }
+  | { kind: "plan"; key: string; plan: string; contract?: TaskContract | null }
   /**
    * A file's text the agent put in front of the human (`SendText`). The text
    * is the one the event carried: the file may have changed since.
@@ -160,18 +165,37 @@ export type FeedBlock =
       total: number;
       text: string;
     }
-  | { kind: "error"; key: string; code: string; message: string; retryable: boolean }
-  | { kind: "retry"; key: string; attempt: number; of: number; delayMs: number }
+  | {
+      kind: "error";
+      key: string;
+      code: string;
+      message: string;
+      retryable: boolean;
+      /** Every retry the core scheduled before giving up, for the technical details. */
+      attempts: RetryAttempt[];
+    }
   | { kind: "route"; key: string; route: string | null; provider: string; model: string }
   | { kind: "stopped"; key: string }
   /** What a plugin hook said where no call row stands (`hookReported`). */
   | { kind: "hook"; key: string; plugin: string; event: string; text: string; blocked: boolean }
+  | { kind: "verifyReport"; key: string; report: VerifyReport }
   /**
    * How long a turn took and when it ended, under what it said. Made of
    * `TurnStarted.at` and the end event's `at`: the core's clock, not the
    * window's, so a reopened session shows the same figures it did live.
    */
-  | { kind: "turnTime"; key: string; startedAt: number; endedAt: number };
+  | {
+      kind: "turnTime";
+      key: string;
+      startedAt: number;
+      endedAt: number;
+      retries: number;
+      /** Actual inference provider reported by OpenRouter for this turn, if any. */
+      inferenceProvider?: string;
+    };
+
+/** One `retryScheduled` of the core; `at` is the window clock when it arrived. */
+export type RetryAttempt = { attempt: number; of: number; delayMs: number; reason: string; at: number };
 
 export type Feed = {
   blocks: FeedBlock[];
@@ -243,9 +267,32 @@ export type Feed = {
    * The turn that is running, from the core's `turnStarted`. The live timer
    * counts from it; `null` between turns.
    */
-  turn: { startedAt: number; blockStart: number } | null;
+  turn: {
+    startedAt: number;
+    blockStart: number;
+    /** The wait or resend in progress: one live line, never a block. `null` once anything arrives. */
+    retry: RetryAttempt | null;
+    /** The current run of retries, kept for the error card's technical details. */
+    retries: RetryAttempt[];
+    /** How many retries the whole turn needed, for the line under the answer. */
+    retryTotal: number;
+    /** Actual inference provider reported by OpenRouter during this turn, if any. */
+    inferenceProvider: string | null;
+  } | null;
   /** Persistent subagent conversations for the read-only side chat. */
   subagents: SubagentState;
+  /** Active task contract (`goal`, `scope`, `never`, `done_when` checks), if any. */
+  contract: ContractState | null;
+  /** Yaca Verify live session state and latest completed report. */
+  verify: {
+    active: boolean;
+    sessionId: string | null;
+    round: number;
+    maxRounds: number;
+    strict: boolean;
+    prompt: VerifyPromptRequest | null;
+    lastReport: VerifyReport | null;
+  };
 };
 
 export const emptyFeed: Feed = {
@@ -267,6 +314,16 @@ export const emptyFeed: Feed = {
   found: null,
   turn: null,
   subagents: emptySubagentState,
+  contract: null,
+  verify: {
+    active: false,
+    sessionId: null,
+    round: 0,
+    maxRounds: 3,
+    strict: false,
+    prompt: null,
+    lastReport: null,
+  },
 };
 
 /** A batch of events — one snapshot of the feed. */
@@ -284,7 +341,20 @@ function key(prefix: string): string {
   return `${prefix}_${sequence}`;
 }
 
+/** Events that prove the request went through (or ended), so the retry line goes away. */
+const ENDS_RETRY_WAIT = new Set<AgentEvent["type"]>([
+  "textDelta",
+  "thinkingDelta",
+  "toolCallPreparing",
+  "toolCallStarted",
+  "error",
+  "turnCancelled",
+]);
+
 function apply(feed: Feed, event: AgentEvent): void {
+  if (feed.turn?.retry && ENDS_RETRY_WAIT.has(event.type)) {
+    feed.turn = { ...feed.turn, retry: null };
+  }
   switch (event.type) {
     case "userMessage":
       feed.blocks.push({
@@ -502,6 +572,45 @@ function apply(feed: Feed, event: AgentEvent): void {
       return;
     }
 
+    case "contractUpdated":
+      feed.contract = event.contract;
+      return;
+
+    case "verifyStatusChanged":
+      feed.verify = {
+        ...feed.verify,
+        active: event.active,
+        sessionId: event.sessionId,
+        round: event.round,
+        maxRounds: event.maxRounds,
+        strict: event.strict,
+      };
+      return;
+
+    case "verifyPromptRequested":
+      feed.verify = { ...feed.verify, prompt: event.request };
+      return;
+
+    case "verifyPromptResolved":
+      if (feed.verify.prompt?.id === event.requestId) {
+        feed.verify = { ...feed.verify, prompt: null };
+      }
+      return;
+
+    case "verifyReportReady":
+      feed.verify = {
+        ...feed.verify,
+        active: false,
+        prompt: null,
+        lastReport: event.report,
+      };
+      feed.blocks.push({
+        kind: "verifyReport",
+        key: key("verify"),
+        report: event.report,
+      });
+      return;
+
     case "permissionRequested":
       if (
         feed.blocks.some(
@@ -566,7 +675,12 @@ function apply(feed: Feed, event: AgentEvent): void {
       return;
 
     case "planProposed":
-      feed.blocks.push({ kind: "plan", key: key("plan"), plan: event.plan });
+      feed.blocks.push({
+        kind: "plan",
+        key: key("plan"),
+        plan: event.plan,
+        contract: event.contract ?? null,
+      });
       return;
 
     case "fileSent":
@@ -635,6 +749,15 @@ function apply(feed: Feed, event: AgentEvent): void {
       });
       return;
 
+    case "contextBudgetReached":
+      feed.blocks.push({
+        kind: "contextBudget",
+        key: key("budget"),
+        usedTokens: event.usedTokens,
+        limitTokens: event.limitTokens,
+      });
+      return;
+
     case "summaryEdited": {
       // The summary is edited, not written again: the divider stays the same.
       const at = lastIndex(feed, (b) => b.kind === "compacted");
@@ -654,18 +777,31 @@ function apply(feed: Feed, event: AgentEvent): void {
         code: event.code,
         message: event.message,
         retryable: event.retryable,
+        attempts: feed.turn?.retries ?? [],
       });
+      if (feed.turn) feed.turn = { ...feed.turn, retries: [] };
       return;
 
-    case "retryScheduled":
-      feed.blocks.push({
-        kind: "retry",
-        key: key("retry"),
+    case "retryScheduled": {
+      if (!feed.turn) return;
+      const attempt: RetryAttempt = {
         attempt: event.attempt,
         of: event.of,
         delayMs: event.delayMs,
-      });
+        reason: event.reason,
+        at: Date.now(),
+      };
+      // A new request starts counting from the beginning again.
+      const last = feed.turn.retries[feed.turn.retries.length - 1];
+      const run = last && attempt.attempt > last.attempt ? feed.turn.retries : [];
+      feed.turn = {
+        ...feed.turn,
+        retry: attempt,
+        retries: [...run, attempt],
+        retryTotal: feed.turn.retryTotal + 1,
+      };
       return;
+    }
 
     // Which model answers this turn: a line of its own before the text, so the
     // reader knows who wrote it. The core sends it once per user message, not
@@ -756,7 +892,20 @@ function apply(feed: Feed, event: AgentEvent): void {
     // event; the turn's time is drawn separately, by a live timer and a line under
     // the answer (`endTurn`).
     case "turnStarted":
-      feed.turn = { startedAt: event.at, blockStart: feed.blocks.length };
+      feed.turn = {
+        startedAt: event.at,
+        blockStart: feed.blocks.length,
+        retry: null,
+        retries: [],
+        retryTotal: 0,
+        inferenceProvider: null,
+      };
+      return;
+
+    case "inferenceProvider":
+      if (feed.turn) {
+        feed.turn = { ...feed.turn, inferenceProvider: event.provider };
+      }
       return;
 
     case "turnFinished":
@@ -766,7 +915,7 @@ function apply(feed: Feed, event: AgentEvent): void {
       feed.subagents = cancelSubagentState(feed.subagents, true);
       if (feed.turn) {
         const code = missingOutcome(feed.blocks.slice(feed.turn.blockStart), event.stopReason === "failed");
-        if (code) feed.blocks.push({ kind: "error", key: key("err"), code, message: "", retryable: true });
+        if (code) feed.blocks.push({ kind: "error", key: key("err"), code, message: "", retryable: true, attempts: feed.turn.retries });
       }
       endTurn(feed, event.at);
       return;
@@ -780,6 +929,8 @@ function apply(feed: Feed, event: AgentEvent): void {
  */
 function endTurn(feed: Feed, endedAt: number): void {
   const started = feed.turn?.startedAt ?? 0;
+  const retries = feed.turn?.retryTotal ?? 0;
+  const inferenceProvider = feed.turn?.inferenceProvider ?? undefined;
   feed.turn = null;
   if (started <= 0 || endedAt < started) return;
   feed.blocks.push({
@@ -787,6 +938,8 @@ function endTurn(feed: Feed, endedAt: number): void {
     key: key("time"),
     startedAt: started,
     endedAt,
+    retries,
+    ...(inferenceProvider ? { inferenceProvider } : {}),
   });
 }
 

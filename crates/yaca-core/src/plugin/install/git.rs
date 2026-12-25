@@ -48,14 +48,49 @@ fn run(dir: &Path, args: &[&str]) -> std::io::Result<Output> {
 /// `revision` of `url` checked out in `dir` (created, must not exist), with
 /// one commit of history. `None` means the default branch. Returns the
 /// commit's sha.
-pub(super) fn fetch(url: &str, revision: Option<&str>, dir: &Path) -> Result<String, String> {
+pub(crate) fn fetch(url: &str, revision: Option<&str>, dir: &Path) -> Result<String, String> {
+    fetch_with_opts(url, revision, dir, true)
+}
+
+/// Checks out `revision` of `url` into `dir`. Remote manifests (e.g. a remote
+/// `marketplace.json`) pass `allow_file = false` so entries cannot use `file://`
+/// or local filesystem paths.
+pub(crate) fn fetch_with_opts(
+    url: &str,
+    revision: Option<&str>,
+    dir: &Path,
+    allow_file: bool,
+) -> Result<String, String> {
     let url_trimmed = url.trim();
-    if url_trimmed.is_empty() || url_trimmed.starts_with('-') {
+    if url_trimmed.is_empty()
+        || url_trimmed.starts_with('-')
+        || url_trimmed.starts_with("\\\\")
+        || url_trimmed.starts_with("//")
+    {
         return Err("invalid git repository URL".into());
     }
     let url_lower = url_trimmed.to_ascii_lowercase();
     if url_lower.starts_with("ext::") || url_lower.starts_with("fd::") {
         return Err("unsupported git remote-helper protocol".into());
+    }
+    if let Some(after_file) = url_lower.strip_prefix("file://") {
+        if !allow_file {
+            return Err("file:// git sources are not allowed from a remote marketplace".into());
+        }
+        if !after_file.starts_with('/') {
+            let auth = after_file.split('/').next().unwrap_or_default();
+            if !auth.eq_ignore_ascii_case("localhost") {
+                return Err("remote file:// UNC git URLs are not supported".into());
+            }
+        }
+    } else if !allow_file
+        && !(url_lower.starts_with("https://")
+            || url_lower.starts_with("http://")
+            || url_lower.starts_with("ssh://")
+            || url_lower.starts_with("git://")
+            || url_trimmed.starts_with("git@"))
+    {
+        return Err("local path git sources are not allowed from a remote marketplace".into());
     }
     let what = revision.unwrap_or("HEAD").trim();
     if what.is_empty() || what.starts_with('-') {
@@ -68,36 +103,29 @@ pub(super) fn fetch(url: &str, revision: Option<&str>, dir: &Path) -> Result<Str
     // exactly that commit, and the shallow depth keeps it one commit.
     // Restrict remote protocols to standard transports and separate positional args
     // with `--` so URLs/revisions cannot inject git options or ext:: helpers.
-    git(
-        dir,
-        &[
-            "-c",
-            "protocol.allow=never",
-            "-c",
-            "protocol.https.allow=always",
-            "-c",
-            "protocol.http.allow=always",
-            "-c",
-            "protocol.ssh.allow=always",
-            "-c",
-            "protocol.git.allow=always",
-            "-c",
-            "protocol.file.allow=always",
-            "fetch",
-            "--quiet",
-            "--depth",
-            "1",
-            "--",
-            url_trimmed,
-            what,
-        ],
-    )?;
+    let mut args = vec![
+        "-c",
+        "protocol.allow=never",
+        "-c",
+        "protocol.https.allow=always",
+        "-c",
+        "protocol.http.allow=always",
+        "-c",
+        "protocol.ssh.allow=always",
+        "-c",
+        "protocol.git.allow=always",
+    ];
+    if allow_file {
+        args.extend(["-c", "protocol.file.allow=always"]);
+    }
+    args.extend(["fetch", "--quiet", "--depth", "1", "--", url_trimmed, what]);
+    git(dir, &args)?;
     git(dir, &["checkout", "--quiet", "--detach", "FETCH_HEAD"])?;
     git(dir, &["rev-parse", "HEAD"])
 }
 
 /// The commit `dir` is at, if it is a repository.
-pub(super) fn head(dir: &Path) -> Option<String> {
+pub(crate) fn head(dir: &Path) -> Option<String> {
     git(dir, &["rev-parse", "HEAD"]).ok()
 }
 
@@ -105,7 +133,41 @@ pub(super) fn head(dir: &Path) -> Option<String> {
 /// Symbolic links are left out: what one points at may be outside the
 /// package, and a link inside the copy would point at the download that is
 /// about to be deleted.
-pub(super) fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    let canon_from =
+        std::fs::canonicalize(from).map_err(|e| format!("cannot read {}: {e}", from.display()))?;
+    let resolved_to = resolve_dest_for_containment(to)?;
+    if resolved_to.starts_with(&canon_from) {
+        return Err(format!(
+            "cannot copy {} into its own descendant {}",
+            from.display(),
+            to.display()
+        ));
+    }
+    copy_tree_inner(from, to)
+}
+
+fn resolve_dest_for_containment(to: &Path) -> Result<std::path::PathBuf, String> {
+    let mut cur = to;
+    let mut tail = Vec::new();
+    while !cur.exists() {
+        let name = cur
+            .file_name()
+            .ok_or_else(|| format!("invalid destination path {}", to.display()))?;
+        tail.push(name.to_os_string());
+        cur = cur
+            .parent()
+            .ok_or_else(|| format!("invalid destination path {}", to.display()))?;
+    }
+    let mut resolved =
+        std::fs::canonicalize(cur).map_err(|e| format!("cannot resolve {}: {e}", cur.display()))?;
+    for part in tail.into_iter().rev() {
+        resolved.push(part);
+    }
+    Ok(resolved)
+}
+
+fn copy_tree_inner(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
     let read =
         std::fs::read_dir(from).map_err(|e| format!("cannot read {}: {e}", from.display()))?;
@@ -118,7 +180,7 @@ pub(super) fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
         };
         let target = to.join(entry.file_name());
         if kind.is_dir() {
-            copy_tree(&entry.path(), &target)?;
+            copy_tree_inner(&entry.path(), &target)?;
         } else if kind.is_file() {
             std::fs::copy(entry.path(), &target)
                 .map_err(|e| format!("cannot copy {}: {e}", entry.path().display()))?;
@@ -129,7 +191,7 @@ pub(super) fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
 
 /// Removes a directory the installer made, read-only files and all: git marks
 /// its objects read-only on Windows, and `remove_dir_all` stops at the first.
-pub(super) fn remove_tree(dir: &Path) {
+pub(crate) fn remove_tree(dir: &Path) {
     if !dir.exists() {
         return;
     }

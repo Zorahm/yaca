@@ -75,9 +75,13 @@ pub async fn run_task(task: &Task, plan: &Plan, opts: &RunOptions<'_>) -> RunRec
     let stopped = drive(task, plan, tree.path(), &mut observed, &mut result).await;
     result.wall_ms = started.elapsed().as_millis() as u64;
 
-    // The check runs after the session has ended and before the tree goes:
-    // it judges what the agent left on disk, not what it said it did.
-    result.checks = check::run_check(tree.path(), &task.expect, task.check.as_ref()).await;
+    if !matches!(stopped, Stopped::NeverStarted) {
+        // The check runs after the session has ended and before the tree goes:
+        // it judges what the agent left on disk, not what it said it did.
+        result.checks = check::run_check(tree.path(), &task.expect, task.check.as_ref()).await;
+    } else if result.failure.is_none() {
+        result.failure = Some("the session stopped before starting".into());
+    }
 
     result.stop_reason = match stopped {
         Stopped::NeverStarted => "setupFailed".into(),
@@ -123,6 +127,8 @@ async fn drive(
     config.models = plan.models.clone();
     config.mode = session_mode(task.mode);
     config.journal = None;
+    config.headless = true;
+    config.checkpoints = false;
 
     let handle = match yaca_core::spawn(config, plan.provider.clone()) {
         Ok(handle) => handle,
@@ -213,10 +219,14 @@ async fn pump(
             }
             // Lagging loses events, which makes the counts a lower bound. Say
             // so in the result rather than letting the numbers look exact.
+            // If `TurnFinished`/`TurnCancelled` was dropped in the lag, exit cleanly.
             Err(RecvError::Lagged(n)) => {
                 observed
                     .errors
                     .push(format!("the event stream lagged; {n} events were lost"));
+                if !handle.state().busy {
+                    return Ok(());
+                }
             }
             Err(RecvError::Closed) => {
                 return Err("the event stream closed before the turn ended".into());
@@ -257,6 +267,15 @@ async fn answer(
                 .await
                 .map_err(|_| sent("a question"))?;
         }
+        AgentEvent::ElicitationRequested { request } => {
+            handle
+                .send(Command::AnswerElicitation {
+                    request_id: request.id.clone(),
+                    reply: yaca_core::mcp::ElicitationReply::Decline,
+                })
+                .await
+                .map_err(|_| sent("an elicitation"))?;
+        }
         _ => {}
     }
     Ok(())
@@ -269,11 +288,9 @@ fn mode_name(mode: TaskMode) -> &'static str {
     }
 }
 
-/// `agent` opens in the window's default mode, which is what a person gets.
-/// Bypass, not the mode, is what makes the run unattended.
 fn session_mode(mode: TaskMode) -> Mode {
     match mode {
-        TaskMode::Agent => Mode::Manual,
+        TaskMode::Agent => Mode::Auto,
         TaskMode::Plan => Mode::Plan,
     }
 }

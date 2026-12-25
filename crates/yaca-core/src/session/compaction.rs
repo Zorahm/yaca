@@ -32,6 +32,17 @@ const SUMMARY_MAX_TOKENS: u32 = 8_000;
 /// too late.
 const CHARS_PER_TOKEN: usize = 3;
 
+/// Fraction of input room at which the tool loop starts trimming older bulky
+/// tool results and, if still above threshold, switches to a final tool-less
+/// synthesis step so web-research turns never hit a context-overflow error.
+pub(super) const TOOL_BUDGET_RATIO: f32 = 0.82;
+
+/// Minimum character length for an older `ToolResult` to be eligible for trimming.
+const TRIM_THRESHOLD_CHARS: usize = 600;
+/// Prefix characters kept when trimming an older bulky `ToolResult` so page
+/// URLs, titles, and key headers remain visible to the model.
+const TRIM_KEEP_HEAD_CHARS: usize = 280;
+
 impl Worker {
     /// §6.1.1 says the context will be compacted on its own. This is where.
     ///
@@ -65,18 +76,136 @@ impl Worker {
         (room > 0).then_some((room as f32 * compact::AUTO_RATIO) as u32)
     }
 
+    /// Threshold (~82% of input room) for proactive tool-result trimming and
+    /// graceful tool-less synthesis during deep search/tool loops.
+    pub(super) fn tool_budget_limit(&self) -> Option<u32> {
+        let room = self.context_max().saturating_sub(self.answer_room());
+        (room > 0).then_some((room as f32 * TOOL_BUDGET_RATIO) as u32)
+    }
+
     /// How many tokens the history takes in the next request.
     ///
     /// What the provider measured with its last answer, plus an estimate for
     /// what came after it: the results of the calls in that answer, a message
-    /// from the human. Mid-turn that is exactly what fills the window — a large
-    /// file read, a long build log — and waiting for the provider to measure it
-    /// means sending the request that does not fit.
-    fn context_needed(&self) -> u32 {
+    /// from the human. When a provider has not yet reported input usage (`0`),
+    /// estimates from the entire history so local/zero-usage endpoints still
+    /// trigger context protection before overflowing.
+    pub(super) fn context_needed(&self) -> u32 {
         let measured = self.usage.snapshot(0).context_used;
-        let since = self.history.get(self.measured..).unwrap_or_default();
-        let estimated = compact::weight(since) / CHARS_PER_TOKEN;
+        let unmeasured = if measured == 0 {
+            self.history.as_slice()
+        } else {
+            self.history.get(self.measured..).unwrap_or_default()
+        };
+        let estimated = compact::weight(unmeasured) / CHARS_PER_TOKEN;
         measured.saturating_add(u32::try_from(estimated).unwrap_or(u32::MAX))
+    }
+
+    /// Whether `history` contains at least one `ToolResult` block.
+    pub(super) fn has_tool_results(&self) -> bool {
+        self.history.iter().any(|m| {
+            m.content
+                .iter()
+                .any(|b| matches!(b, crate::message::ContentBlock::ToolResult { .. }))
+        })
+    }
+
+    /// Compactly trims older bulky `ToolResult` blocks (preserving their head
+    /// with URLs/titles) to reclaim context before hitting the window ceiling.
+    ///
+    /// `keep_last_messages` protects the most recent message(s) (typically the
+    /// tool batch that just returned) while evicting older fetched pages first.
+    pub(super) fn trim_older_tool_results(
+        &mut self,
+        turn: &TurnId,
+        keep_last_messages: usize,
+        threshold_chars: usize,
+    ) -> usize {
+        let end = self.history.len().saturating_sub(keep_last_messages);
+        let mut freed_chars = 0usize;
+        let mut freed_in_measured = 0usize;
+
+        for (idx, msg) in self.history[..end].iter_mut().enumerate() {
+            for block in &mut msg.content {
+                if let crate::message::ContentBlock::ToolResult { content, .. } = block {
+                    let orig_chars = content.chars().count();
+                    if orig_chars <= threshold_chars {
+                        continue;
+                    }
+                    let head: String = content.chars().take(TRIM_KEEP_HEAD_CHARS).collect();
+                    let replacement = format!(
+                        "{}\n… [trimmed earlier tool result to preserve context, {orig_chars} chars total]",
+                        head.trim_end()
+                    );
+                    let new_chars = replacement.chars().count();
+                    if new_chars < orig_chars {
+                        let delta = orig_chars - new_chars;
+                        freed_chars += delta;
+                        if idx < self.measured {
+                            freed_in_measured += delta;
+                        }
+                        *content = replacement;
+                    }
+                }
+            }
+        }
+
+        if freed_chars > 0 {
+            // Earlier history changed, so prefix-bound thinking signatures must
+            // be dropped and the rewritten history persisted for resume.
+            crate::message::strip_thinking(&mut self.history);
+            self.persist_history(Some(turn));
+        }
+        if freed_in_measured > 0 {
+            let freed_tokens = u32::try_from(freed_in_measured / CHARS_PER_TOKEN).unwrap_or(u32::MAX);
+            self.usage.shrank_by(freed_tokens);
+        }
+
+        freed_chars
+    }
+
+    /// Enforces the ~82% tool-loop context budget before another tool-calling step.
+    ///
+    /// Tries lightweight eviction of older bulky `ToolResult` messages first, then
+    /// full compaction if enabled and feasible. Returns `Some((used, limit))` only
+    /// when context remains at or above the budget threshold, signalling the turn
+    /// to emit [`AgentEvent::ContextBudgetReached`] and run a final synthesis step
+    /// without tools.
+    pub(super) async fn enforce_tool_context_budget(
+        &mut self,
+        turn: &TurnId,
+        cancel: &CancellationToken,
+    ) -> Option<(u32, u32)> {
+        let limit = self.tool_budget_limit()?;
+        if self.context_needed() < limit {
+            return None;
+        }
+
+        // First reclaim space by trimming older bulky tool results while keeping
+        // the latest batch intact.
+        self.trim_older_tool_results(turn, 1, TRIM_THRESHOLD_CHARS);
+        if self.context_needed() < limit {
+            return None;
+        }
+
+        // Next, if auto-compaction is enabled and history is long enough, compact.
+        let auto_compact = self.shared.state.lock().unwrap().auto_compact;
+        if auto_compact && compact::plan(&self.history).is_some() {
+            self.compact(cancel, Some(turn)).await;
+            if self.context_needed() < limit {
+                return None;
+            }
+        }
+
+        let used = self.context_needed();
+        (used >= limit).then_some((used, limit))
+    }
+
+    /// Aggressive fallback trim across all tool results (including the latest
+    /// message) when the provider rejects a mid-turn request as too long and
+    /// normal compaction cannot run.
+    pub(super) fn emergency_trim_all_tool_results(&mut self, turn: &TurnId) -> usize {
+        self.trim_older_tool_results(turn, 0, 400)
     }
 
     /// "Compact" (§5.11). Says whether the history was replaced.
@@ -139,6 +268,7 @@ impl Worker {
 
         let kept = self.kept_skills(&plan.skills);
         let todos = self.shared.todos.snapshot();
+        let contract = self.shared.contract.snapshot().map(|s| s.contract);
         let todos_chars = if todos.is_empty() {
             0
         } else {
@@ -146,15 +276,36 @@ impl Worker {
                 + 1
                 + super::todos::format_summary(&todos).chars().count()
         };
-        let kept_chars: usize = kept.iter().map(|t| t.chars().count()).sum::<usize>() + todos_chars;
+        let contract_chars = contract.as_ref().map_or(0, |c| {
+            compact::KEPT_CONTRACT_HEADER.chars().count()
+                + 1
+                + crate::contract::format_summary(c).chars().count()
+        });
+        let kept_chars: usize = kept.iter().map(|t| t.chars().count()).sum::<usize>()
+            + todos_chars
+            + contract_chars;
         let freed = compact::freed(before, &plan, summary.chars().count() + kept_chars);
 
-        self.history = compact::rebuilt_with_todos(&summary, &kept, &todos, plan.tail);
-        self.shared.todos.clear_pending_note();
+        self.history = compact::rebuilt_with_state(
+            &summary,
+            &kept,
+            &todos,
+            contract.as_ref(),
+            plan.tail,
+        );
+        if !todos.is_empty() {
+            self.shared.todos.clear_pending_note();
+        }
+        if contract.is_some() {
+            self.shared.contract.clear_pending_note();
+        }
         self.compacted = true;
-        // The provider's figure less what was freed now stands for the whole
-        // history; the next answer measures it properly.
-        self.measured = self.history.len();
+        // On a resumed session before the first provider response (`before == 0`),
+        // leave `self.measured` as-is so auto-compaction keeps estimating from
+        // the unmeasured history.
+        if before > 0 {
+            self.measured = self.history.len();
+        }
         self.persist_history(turn);
 
         self.usage.shrank_by(freed);
@@ -177,9 +328,13 @@ impl Worker {
         }
         let kept = compact::kept_skills(&self.history);
         let todos = self.shared.todos.snapshot();
+        let contract = self.shared.contract.snapshot().map(|s| s.contract);
         let tail = self.history.split_off(1);
-        self.history = compact::rebuilt_with_todos(&text, &kept, &todos, tail);
-        self.measured = self.history.len();
+        self.history =
+            compact::rebuilt_with_state(&text, &kept, &todos, contract.as_ref(), tail);
+        if self.measured > 0 {
+            self.measured = self.history.len();
+        }
         self.persist_history(None);
         self.emit(AgentEvent::SummaryEdited { summary: text });
     }
@@ -260,7 +415,8 @@ impl Worker {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => {
-                    return Err(ProviderError::Network("compaction cancelled".into()))
+                    self.shared.budget.record(counts, pricing, cost);
+                    return Err(ProviderError::Network("compaction cancelled".into()));
                 }
                 item = stream.next() => match item {
                     None => break,
@@ -291,11 +447,15 @@ impl Worker {
                             pricing,
                             cost,
                         );
+                        self.shared.budget.record(usage, pricing, cost);
                     }
                     // The rest of the blocks: a summary has no feed to show
                     // them in, and the routed model is not shown either.
                     Some(Ok(_)) => {}
-                    Some(Err(err)) => return Err(err),
+                    Some(Err(err)) => {
+                        self.shared.budget.record(counts, pricing, cost);
+                        return Err(err);
+                    }
                 },
             }
         }
@@ -307,6 +467,7 @@ impl Worker {
             pricing,
             cost,
         );
+        self.shared.budget.record(counts, pricing, cost);
         Ok(summary)
     }
 }

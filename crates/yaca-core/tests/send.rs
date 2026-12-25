@@ -6,7 +6,7 @@ use serde_json::json;
 use std::sync::Arc;
 use yaca_core::event::AgentEvent;
 use yaca_core::provider::mock::{script_text, MockProvider, Turn};
-use yaca_core::{Mode, Profile, SessionConfig, Workspace};
+use yaca_core::{Mode, Workspace};
 
 #[tokio::test]
 async fn send_delivers_a_file_without_returning_its_contents_to_the_model() {
@@ -59,65 +59,73 @@ async fn send_delivers_a_file_without_returning_its_contents_to_the_model() {
 }
 
 #[tokio::test]
-async fn document_chat_deliveries_open_from_live_state_after_resume() {
+async fn send_supports_grouped_files_and_validates_all_paths_before_emitting() {
     let dir = TempProject::new();
+    dir.write("reports/a.txt", "alpha");
+    dir.write("reports/b.csv", "k,v\n1,2\n");
+    std::fs::create_dir_all(dir.path().join("empty_dir")).unwrap();
+
     let provider = Arc::new(MockProvider::new(vec![
-        Turn::Events(calls(&[("s1", "Send", json!({ "path": "result.csv" }))])),
+        Turn::Events(calls(&[
+            (
+                "batch-ok",
+                "Send",
+                json!({
+                    "files": [
+                        { "path": "reports/a.txt", "title": "Alpha", "description": "Notes" },
+                        { "path": "reports/b.csv", "title": "Metrics" }
+                    ]
+                }),
+            ),
+            (
+                "batch-bad",
+                "Send",
+                json!({
+                    "files": [
+                        { "path": "reports/a.txt" },
+                        { "path": "reports/missing.txt" }
+                    ]
+                }),
+            ),
+            (
+                "dir-bad",
+                "Send",
+                json!({ "files": [{ "path": "empty_dir" }] }),
+            ),
+        ])),
         Turn::Events(script_text("done")),
     ]));
-    let mut config = SessionConfig::new(dir.path());
-    config.mode = Mode::Manual;
-    config.profile = Profile::Chat;
-    config.journal = Some(dir.chats());
-    let handle = yaca_core::spawn(config, provider).unwrap();
-    let id = handle.id().clone();
-    let private = dir.store().chat_workspace(&id);
-    std::fs::write(private.join("result.csv"), "name,value\nchat,42\n").unwrap();
-    let mut rx = handle.subscribe();
-    ask(&handle, "deliver the file").await;
-    let events = until(&mut rx, is_turn_over).await;
-    let file = events
-        .iter()
-        .find_map(|event| match event {
-            AgentEvent::FileSent { file } => Some(file.clone()),
-            _ => None,
-        })
-        .expect("Send emitted a delivery");
-    let state = handle.state();
-    let root = state.delivery_root.unwrap();
-    assert_ne!(root, state.project_root);
-    let reader = Workspace::open(&root).unwrap();
-    assert_eq!(reader.root(), std::fs::canonicalize(&private).unwrap());
-    assert_eq!(
-        yaca_core::sent::preview(&reader, file.id.as_str()).unwrap(),
-        "name,value\nchat,42\n"
-    );
-    drop(rx);
-    drop(handle);
-    std::fs::remove_file(private.join("result.csv")).unwrap();
 
-    // Reopening an existing chat must find its saved delivery without the source.
-    let mut config = SessionConfig::new(dir.path());
-    config.journal = Some(dir.chats());
-    config.resume_session(id);
-    let handle = yaca_core::spawn(config, Arc::new(MockProvider::new(vec![]))).unwrap();
-    let attached = handle.attach();
-    let replay = handle.replay(&attached.replay);
-    assert!(replay.iter().any(|event| matches!(event,
-        AgentEvent::FileSent { file: saved } if saved == &file
-    )));
-    let state = replay
+    let handle = session(&dir, provider.clone(), Mode::Manual);
+    let mut rx = handle.subscribe();
+    ask(&handle, "deliver batch").await;
+    let seen = until(&mut rx, is_turn_over).await;
+
+    let files: Vec<_> = seen
         .iter()
-        .rev()
-        .find_map(|event| match event {
-            AgentEvent::StateChanged { state } => Some(state),
+        .filter_map(|e| match e {
+            AgentEvent::FileSent { file } => Some(file),
             _ => None,
         })
-        .expect("replay supplies live state");
-    assert_eq!(state.delivery_root.as_deref(), Some(root.as_str()));
-    let reader = Workspace::open(state.delivery_root.as_ref().unwrap()).unwrap();
-    assert_eq!(
-        yaca_core::sent::preview(&reader, file.id.as_str()).unwrap(),
-        "name,value\nchat,42\n"
-    );
+        .collect();
+    // Only the first valid batch emits events; invalid calls emit nothing.
+    assert_eq!(files.len(), 2);
+    assert!(files[0].batch_id.is_some());
+    assert_eq!(files[0].batch_id, files[1].batch_id);
+    assert_eq!(files[0].display_path.as_deref(), Some("reports/a.txt"));
+    assert_eq!(files[0].caption.as_deref(), Some("Notes"));
+    assert_eq!(files[1].display_path.as_deref(), Some("reports/b.csv"));
+
+    let (ok_res, ok_err) = tool_result_of(&provider, "batch-ok");
+    assert!(!ok_err, "{ok_res}");
+    assert!(ok_res.contains("2 files"), "{ok_res}");
+    assert!(!ok_res.contains("alpha"), "{ok_res}");
+
+    let (bad_res, bad_err) = tool_result_of(&provider, "batch-bad");
+    assert!(bad_err, "{bad_res}");
+    assert!(bad_res.contains("not found"), "{bad_res}");
+
+    let (dir_res, dir_err) = tool_result_of(&provider, "dir-bad");
+    assert!(dir_err, "{dir_res}");
+    assert!(dir_res.contains("directory"), "{dir_res}");
 }

@@ -252,6 +252,8 @@ async fn the_usage_says_what_the_window_is_filled_with() {
             + b.tools
             + b.mcp_tools
             + b.mcp_notes
+            + b.subagents
+            + b.decision
             + b.messages,
         usage.context_used,
         "{b:?}"

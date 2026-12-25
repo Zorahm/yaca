@@ -21,6 +21,18 @@ pub fn lan_addresses() -> Vec<IpAddr> {
     }
 }
 
+/// Addresses advertised in pairing URIs and `yaca serve` output: every LAN
+/// interface when `bind` is unspecified (`0.0.0.0` / `::`), otherwise just `bind`.
+pub fn advertised_addresses(bind: IpAddr) -> Vec<IpAddr> {
+    if bind.is_unspecified() {
+        lan_addresses()
+    } else if usable(bind) || bind.is_loopback() {
+        vec![bind]
+    } else {
+        Vec::new()
+    }
+}
+
 /// The filter behind [`lan_addresses`], without the interface lookup so it can
 /// be tested with fixed input. Order is kept within each family, and duplicates
 /// are dropped at their first occurrence.

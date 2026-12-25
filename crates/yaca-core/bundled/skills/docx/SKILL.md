@@ -207,7 +207,7 @@ pandoc notes.md --reference-doc=template.docx -o notes.docx
 
 Use `Read` to check structure and text. For layout-sensitive work, render a
 temporary PDF with `soffice --headless --convert-to pdf report.docx --outdir .`,
-then rasterize it with Poppler or PyMuPDF and inspect pages with `ReadImage`.
+then rasterize it with Poppler or PyMuPDF and inspect pages with `Read`.
 Look for split tables, clipped text, unexpected page breaks, and missing
 glyphs. If rendering tools are unavailable, say what you could verify.
 

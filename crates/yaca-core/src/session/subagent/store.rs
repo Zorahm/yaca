@@ -11,9 +11,8 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::id::SubagentId;
-use crate::intent::Intent;
 use crate::message::{ContentBlock, Message, Role};
-use crate::profile::Profile;
+use crate::session::binding::Fingerprint;
 use crate::store::history::SavedSubagent;
 use crate::usage::ModelInfo;
 use crate::workspace::Workspace;
@@ -31,12 +30,14 @@ pub(in crate::session) struct SubagentSession {
     pub(in crate::session) model_spec: Option<String>,
     /// Forked workspace keeping this subagent's own read-before-edit registry.
     pub(in crate::session) ws: Arc<Workspace>,
-    /// Deferred tool names activated by this subagent via `ToolSearch`.
+    /// Unused legacy field kept for backwards compatibility with saved sessions.
     pub(in crate::session) loaded_tools: Arc<Mutex<Vec<String>>>,
     /// Full provider conversation history across all messages from the lead agent.
     pub(in crate::session) history: Vec<Message>,
     /// Prefix binding of reasoning blocks currently in `history`.
-    pub(in crate::session) bound_to: Option<(Intent, Profile, usize)>,
+    pub(in crate::session) bound_to: Option<Fingerprint>,
+    /// Last task contract version communicated to this subagent.
+    pub(in crate::session) contract_version: Option<u64>,
 }
 
 impl SubagentSession {
@@ -56,6 +57,7 @@ impl SubagentSession {
             loaded_tools: Arc::new(Mutex::new(Vec::new())),
             history: Vec::new(),
             bound_to: None,
+            contract_version: None,
         }
     }
 
@@ -149,5 +151,19 @@ impl SubagentStore {
 
     pub(in crate::session) fn ids(&self) -> Vec<SubagentId> {
         self.inner.lock().unwrap().order.clone()
+    }
+
+    pub(in crate::session) async fn forget_path(&self, abs: &std::path::Path) {
+        let handles: Vec<SubagentHandle> = self
+            .inner
+            .lock()
+            .unwrap()
+            .by_id
+            .values()
+            .cloned()
+            .collect();
+        for handle in handles {
+            handle.lock().await.ws.forget(abs);
+        }
     }
 }

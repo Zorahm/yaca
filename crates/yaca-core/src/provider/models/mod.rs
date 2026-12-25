@@ -30,11 +30,12 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use super::cloud;
 use super::http;
 use super::registry::{Protocol, ProviderPoll, ProviderSpec, Providers};
 use crate::error::{CoreError, ProviderError};
 use crate::secrets;
-use crate::usage::{ContextSource, ModelFacts, ModelInfo};
+use crate::usage::{ContextSource, FieldSource, ModelFacts, ModelFieldSources, ModelInfo};
 
 mod anthropic;
 mod catalog;
@@ -42,8 +43,9 @@ mod deepseek;
 mod local;
 mod models_dev;
 mod openai;
-mod price;
+pub(crate) mod price;
 mod reasoning;
+mod select;
 
 use anthropic::anthropic;
 use openai::openai;
@@ -57,7 +59,13 @@ pub async fn discover(
     spec: &ProviderSpec,
     key: Option<&str>,
 ) -> Result<Vec<ModelInfo>, ProviderError> {
+    if !cloud::supports_model_listing(spec) {
+        let mut models = cloud::seed_models(spec);
+        keep_hand_edits(&spec.models, &mut models);
+        return Ok(models);
+    }
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|e| ProviderError::Network(e.to_string()))?;
@@ -66,7 +74,24 @@ pub async fn discover(
     } else {
         match spec.protocol {
             Protocol::Anthropic => anthropic(&client, spec, key).await?,
-            Protocol::OpenAi => openai(&client, spec, key).await?,
+            Protocol::OpenAi | Protocol::Decision => match openai(&client, spec, key).await {
+                Ok(mut listed) if cloud::is_yandex(spec) => {
+                    if listed.is_empty() {
+                        let mut seed = cloud::seed_models(spec);
+                        keep_hand_edits(&spec.models, &mut seed);
+                        return Ok(seed);
+                    }
+                    normalize_yandex_models(spec, &mut listed);
+                    listed
+                }
+                Err(ProviderError::Network(_)) if cloud::is_yandex(spec) => {
+                    let mut seed = cloud::seed_models(spec);
+                    keep_hand_edits(&spec.models, &mut seed);
+                    return Ok(seed);
+                }
+                Ok(listed) => listed,
+                Err(err) => return Err(err),
+            },
         }
     };
     // Ollama and LM Studio say nothing about context on the OpenAI shape, and
@@ -81,16 +106,32 @@ pub async fn discover(
             if let Some(facts) = &mut model.fetched {
                 facts.context_max = Some(model.context_max);
             }
+            model
+                .field_sources
+                .get_or_insert_with(ModelFieldSources::default)
+                .context = Some(FieldSource::ProviderApi);
         }
     }
     // What the provider left unsaid, from a public catalog: a gateway of one's
     // own answers ids and nothing else, and the panel has fields for the rest.
-    catalog::enrich(&client, spec, &mut models).await;
-    let large_list = models.len() > 30;
-    for (index, m) in models.iter_mut().enumerate() {
+    let catalog = catalog::enrich(&client, spec, &mut models).await;
+    for m in &mut models {
         m.provider_id = spec.id.clone();
-        if large_list {
-            m.enabled = index < 8;
+    }
+    // Smart auto-enable runs on initial discovery (no saved models yet).
+    // On subsequent refreshes, preserve the user's enabled/disabled choices
+    // and keep newly appeared models off so manual curation is never clobbered.
+    if spec.models.is_empty() {
+        select::apply_smart_selection(&mut models, &catalog, spec.protocol);
+    } else {
+        for m in &mut models {
+            if spec.protocol.is_decision() || select::is_decision_candidate(m) {
+                m.decision = true;
+                if let Some(facts) = &mut m.fetched {
+                    facts.decision = Some(true);
+                }
+            }
+            m.enabled = false;
         }
     }
     keep_hand_edits(&spec.models, &mut models);
@@ -120,12 +161,14 @@ pub fn keep_hand_edits(saved: &[ModelInfo], models: &mut Vec<ModelInfo>) {
             model.overrides = hand_edits(previous);
             model.enabled = previous.enabled;
             model.by_hand = previous.by_hand;
+            model.openrouter_routing = previous.openrouter_routing.clone();
             if previous.by_hand {
                 model.display_name = previous.display_name.clone();
                 model.supported_parameters = previous.supported_parameters.clone();
                 model.input_modalities = previous.input_modalities.clone();
                 model.supports_images = previous.supports_images;
                 model.supports_thinking = previous.supports_thinking;
+                model.decision = previous.decision;
             }
         }
         model.apply_overrides();
@@ -165,44 +208,116 @@ pub async fn refresh(dir: &Path, id: &str) -> Result<Providers, CoreError> {
     let missing = || CoreError::Config(format!("provider «{id}» is not in the list"));
 
     let spec = Providers::load(dir)?.get(id).cloned().ok_or_else(missing)?;
-    let answer = discover(&spec, stored_key(&spec).as_deref()).await;
-
-    // Read again rather than kept from above: the question took a round trip,
-    // and whatever was saved meanwhile must not be written over with a copy
-    // from before it.
-    let mut providers = Providers::load(dir)?;
-    let current = providers
-        .list
-        .iter_mut()
-        .find(|p| p.id == id)
-        .ok_or_else(missing)?;
-    // An in-flight response for an old endpoint cannot describe a newly edited one.
-    if current.base_url != spec.base_url
-        || current.protocol != spec.protocol
-        || current.headers != spec.headers
-    {
-        return Err(CoreError::Config(
-            "provider changed during model lookup; retry".into(),
-        ));
-    }
-    let poll = ProviderPoll {
-        checked_at: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64,
-        error: answer.as_ref().err().map(ToString::to_string),
-    };
-    let result = match answer {
-        Ok(mut models) => {
-            keep_hand_edits(&current.models, &mut models);
-            current.models = models;
-            Ok(())
+    let answer = if spec.is_chatgpt_subscription() {
+        match crate::provider::chatgpt_oauth::active_bearer(dir).await {
+            Ok(token) => discover(&spec, Some(&token)).await,
+            Err(e) => Err(ProviderError::Config(e.to_string())),
         }
-        Err(error) => Err(CoreError::from(error)),
+    } else {
+        discover(&spec, stored_key(&spec).as_deref()).await
     };
-    providers.polls.insert(id.to_string(), poll);
-    providers.save(dir)?;
+
+    // Serialize load-modify-save through `Providers::update` so concurrent saves
+    // or other refreshes are never overwritten by a stale copy from before the
+    // network round trip.
+    let (providers, result) = Providers::update(dir, |providers| {
+        let current = providers
+            .list
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(missing)?;
+        // An in-flight response for an old endpoint cannot describe a newly edited one.
+        if current.base_url != spec.base_url
+            || current.protocol != spec.protocol
+            || current.headers != spec.headers
+        {
+            return Err(CoreError::Config(
+                "provider changed during model lookup; retry".into(),
+            ));
+        }
+        let poll = ProviderPoll {
+            checked_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64,
+            error: answer.as_ref().err().map(ToString::to_string),
+        };
+        let result = match answer {
+            Ok(mut models) => {
+                keep_hand_edits(&current.models, &mut models);
+                current.models = models;
+                Ok(())
+            }
+            Err(error) => Err(CoreError::from(error)),
+        };
+        providers.polls.insert(id.to_string(), poll);
+        Ok(result)
+    })?;
     result?;
+    Ok(providers)
+}
+
+/// Re-runs smart auto-enable selection on a saved provider's current model list
+/// without overwriting manual field overrides or hand-added rows.
+pub async fn pick_current(dir: &Path, id: &str) -> Result<Providers, CoreError> {
+    let missing = || CoreError::Config(format!("provider «{id}» is not in the list"));
+    let spec = Providers::load(dir)?.get(id).cloned().ok_or_else(missing)?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| ProviderError::Network(e.to_string()))?;
+    let catalog = catalog::load_for_provider(&client, &spec).await;
+
+    let (providers, ()) = Providers::update(dir, |providers| {
+        let current = providers
+            .list
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(missing)?;
+        let by_hand_enabled: HashMap<String, bool> = current
+            .models
+            .iter()
+            .filter(|m| m.by_hand)
+            .map(|m| (m.id.clone(), m.enabled))
+            .collect();
+        select::apply_smart_selection(&mut current.models, &catalog, current.protocol);
+        for model in &mut current.models {
+            if let Some(&was_enabled) = by_hand_enabled.get(&model.id) {
+                model.enabled = was_enabled;
+            }
+            model.apply_overrides();
+        }
+        Ok(())
+    })?;
+    Ok(providers)
+}
+
+/// Flips a single model's `enabled` flag in `providers.json`.
+pub fn set_model_enabled(
+    dir: &Path,
+    provider_id: &str,
+    model_id: &str,
+    enabled: bool,
+) -> Result<Providers, CoreError> {
+    let (providers, ()) = Providers::update(dir, |providers| {
+        let spec = providers
+            .list
+            .iter_mut()
+            .find(|p| p.id == provider_id)
+            .ok_or_else(|| CoreError::Config(format!("provider «{provider_id}» is not in the list")))?;
+        let model = spec
+            .models
+            .iter_mut()
+            .find(|m| m.id == model_id)
+            .ok_or_else(|| {
+                CoreError::Config(format!(
+                    "provider «{provider_id}» has no model «{model_id}»"
+                ))
+            })?;
+        model.enabled = enabled;
+        Ok(())
+    })?;
     Ok(providers)
 }
 
@@ -230,9 +345,14 @@ pub async fn residency(
 ) -> Result<HashMap<String, bool>, ProviderError> {
     match spec.protocol {
         Protocol::Anthropic => Ok(HashMap::new()),
-        Protocol::OpenAi if deepseek::catalog_url(spec).is_some() => Ok(HashMap::new()),
-        Protocol::OpenAi => {
+        Protocol::OpenAi
+            if deepseek::catalog_url(spec).is_some() || !cloud::supports_model_listing(spec) =>
+        {
+            Ok(HashMap::new())
+        }
+        Protocol::OpenAi | Protocol::Decision => {
             let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(std::time::Duration::from_secs(30))
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new());
@@ -253,7 +373,17 @@ async fn get(
     path: &str,
 ) -> Result<Value, ProviderError> {
     let url = spec.api(path);
-    get_at(client, spec, key, &url, http::header_map(spec, key)?).await
+    let mut headers = http::header_map(spec, key)?;
+    // The ChatGPT subscription preset sets `authorization: ""` so it never
+    // asks for an API key; attach its OAuth bearer token explicitly here.
+    if spec.is_chatgpt_subscription() {
+        if let Some(tok) = key.filter(|k| !k.trim().is_empty()) {
+            let value = reqwest::header::HeaderValue::from_str(&format!("Bearer {tok}"))
+                .map_err(|e| ProviderError::Config(format!("invalid bearer token header: {e}")))?;
+            headers.insert(reqwest::header::AUTHORIZATION, value);
+        }
+    }
+    get_at(client, spec, key, &url, headers).await
 }
 
 async fn get_at(
@@ -273,13 +403,13 @@ async fn get_at(
         .headers(headers)
         .send()
         .await
-        .map_err(|e| ProviderError::Network(e.to_string()))?;
+        .map_err(http::network_error)?;
 
     let resp = http::check_status(resp, spec, key).await?;
     let text = resp
         .text()
         .await
-        .map_err(|e| ProviderError::Network(e.to_string()))?;
+        .map_err(http::network_error)?;
 
     serde_json::from_str(&text).map_err(|e| {
         ProviderError::Config(format!(
@@ -288,7 +418,141 @@ async fn get_at(
     })
 }
 
+fn normalize_yandex_models(spec: &ProviderSpec, models: &mut [ModelInfo]) {
+    let folder = cloud::folder_id_of(spec);
+    for model in models {
+        let raw_id = model.id.clone();
+        let normalized = cloud::normalize_yandex_listed_id(&raw_id, folder);
+        if normalized != raw_id {
+            if model.display_name == raw_id {
+                model.display_name = normalized.clone();
+            }
+            model.id = normalized;
+        }
+    }
+}
+
 fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, ProviderError> {
     serde_json::from_value(value)
         .map_err(|e| ProviderError::Config(format!("the model list could not be parsed: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::cloud::{
+        vertex_base_url, GOOGLE_VERTEX_ID, YANDEX_AI_STUDIO_ID,
+    };
+    use crate::usage::unknown_model;
+    use std::collections::BTreeMap;
+
+    #[tokio::test]
+    async fn vertex_discover_returns_seed_without_http_and_keeps_hand_edits() {
+        let mut custom = unknown_model("google/my-tuned");
+        custom.by_hand = true;
+        let mut edited = unknown_model("google/gemini-helium");
+        edited.enabled = false;
+        edited.overrides = Some(ModelFacts {
+            max_output: Some(32_768),
+            ..Default::default()
+        });
+        let spec = ProviderSpec {
+            id: GOOGLE_VERTEX_ID.into(),
+            display_name: "Google Vertex".into(),
+            protocol: Protocol::OpenAi,
+            base_url: vertex_base_url("proj", "global"),
+            headers: BTreeMap::new(),
+            models: vec![edited, custom],
+            openrouter_routing: None,
+            priority_paygo: false,
+        };
+        let models = discover(&spec, None).await.unwrap();
+        let helium = models.iter().find(|m| m.id == "google/gemini-helium").unwrap();
+        assert!(!helium.enabled);
+        assert_eq!(helium.max_output, 32_768);
+        assert!(models.iter().any(|m| m.id == "google/gemini-4-hydrogen"));
+        assert!(models.iter().any(|m| m.id == "google/my-tuned" && m.by_hand));
+    }
+
+    #[test]
+    fn yandex_listed_models_strip_matching_folder_uri_only() {
+        let spec = ProviderSpec {
+            id: YANDEX_AI_STUDIO_ID.into(),
+            display_name: "Yandex AI Studio".into(),
+            protocol: Protocol::OpenAi,
+            base_url: cloud::YANDEX_PAYG_BASE_URL.into(),
+            headers: cloud::yandex_headers(cloud::YandexAuthMode::ApiKey, Some("b1g123")),
+            models: vec![],
+            openrouter_routing: None,
+            priority_paygo: false,
+        };
+        let mut models = vec![
+            unknown_model("gpt://b1g123/aliceai-llm"),
+            unknown_model("deepseek-v4.1-flash"),
+            unknown_model("gpt://other/custom-model"),
+        ];
+        normalize_yandex_models(&spec, &mut models);
+        assert_eq!(models[0].id, "aliceai-llm");
+        assert_eq!(models[0].display_name, "aliceai-llm");
+        assert_eq!(models[1].id, "deepseek-v4.1-flash");
+        assert_eq!(models[2].id, "gpt://other/custom-model");
+    }
+
+    async fn serve_once(status: &str, body: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let response = format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    fn yandex_spec(base_url: String) -> ProviderSpec {
+        ProviderSpec {
+            id: YANDEX_AI_STUDIO_ID.into(),
+            display_name: "Yandex AI Studio".into(),
+            protocol: Protocol::OpenAi,
+            base_url,
+            headers: cloud::yandex_headers(cloud::YandexAuthMode::ApiKey, Some("b1g123")),
+            models: vec![],
+            openrouter_routing: None,
+            priority_paygo: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn yandex_discover_falls_back_on_empty_list_and_network_error_but_propagates_401() {
+        let empty_url = serve_once("200 OK", r#"{"object":"list","data":[]}"#).await;
+        let models = discover(&yandex_spec(empty_url), Some("secret"))
+            .await
+            .unwrap();
+        assert!(models.iter().any(|m| m.id == "aliceai-llm"));
+
+        let unauth_url =
+            serve_once("401 Unauthorized", r#"{"error":{"message":"bad key"}}"#).await;
+        let err = discover(&yandex_spec(unauth_url), Some("secret"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ProviderError::Http { status: 401, .. }));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = listener.local_addr().unwrap();
+        drop(listener);
+        let fallback = discover(
+            &yandex_spec(format!("http://{closed_addr}/v1")),
+            Some("secret"),
+        )
+        .await
+        .unwrap();
+        assert!(fallback.iter().any(|m| m.id == "yandexgpt-5.1"));
+    }
 }

@@ -25,9 +25,12 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::Storage::Xps::PrintWindow;
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, OpenClipboard,
+    SetClipboardData,
 };
-use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+};
 use windows_sys::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
     PROCESS_QUERY_LIMITED_INFORMATION,
@@ -260,6 +263,7 @@ impl ComputerBackend for WindowsBackend {
         button: MouseButton,
         clicks: u8,
         modifiers: &[Modifier],
+        abort: &dyn Fn() -> bool,
     ) -> Result<(), ComputerError> {
         ensure_thread_dpi_aware();
         let count = clicks.clamp(1, 3);
@@ -274,7 +278,7 @@ impl ComputerBackend for WindowsBackend {
 
         let result = (|| {
             for i in 0..count {
-                if self.escape_pressed() {
+                if abort() {
                     return Err(ComputerError::Escaped);
                 }
                 // Re-verify cursor is still at the physical target right before
@@ -315,7 +319,7 @@ impl ComputerBackend for WindowsBackend {
         let start = points[0];
         send_mouse_move(start.x, start.y)?;
         thread::sleep(Duration::from_millis(20));
-        if abort() || self.escape_pressed() {
+        if abort() {
             return Err(ComputerError::Escaped);
         }
         ensure_cursor_at(start.x, start.y)?;
@@ -330,7 +334,7 @@ impl ComputerBackend for WindowsBackend {
                 let dist = (((b.x - a.x) as f64).hypot((b.y - a.y) as f64)).max(1.0);
                 let steps = ((dist / 14.0).ceil() as u32).clamp(2, 60);
                 for s in 1..=steps {
-                    if abort() || self.escape_pressed() {
+                    if abort() {
                         return Err(ComputerError::Escaped);
                     }
                     let t = f64::from(s) / f64::from(steps);
@@ -388,7 +392,7 @@ impl ComputerBackend for WindowsBackend {
         })?;
 
         for i in 0..count {
-            if abort() || self.escape_pressed() {
+            if abort() {
                 return Err(ComputerError::Escaped);
             }
             for &m in &chord.modifiers {
@@ -442,12 +446,12 @@ impl ComputerBackend for WindowsBackend {
         if text.is_empty() {
             return Ok(());
         }
-        if abort() || self.escape_pressed() {
+        if abort() {
             return Err(ComputerError::Escaped);
         }
         match method {
-            TypeMethod::Unicode => type_unicode(text, abort, || self.escape_pressed()),
-            TypeMethod::Clipboard => type_via_clipboard(text),
+            TypeMethod::Unicode => type_unicode(text, abort),
+            TypeMethod::Clipboard => type_via_clipboard(text, abort),
         }
     }
 
@@ -1030,8 +1034,15 @@ fn capture_window_print(hwnd: HWND, bounds: Rect) -> Result<RawScreenshot, Compu
 
         let rgba = pixels?;
         // If PrintWindow returned an all-black buffer (some hardware-accelerated
-        // apps do), fail so the caller falls back to screen BitBlt.
-        if rgba.chunks_exact(4).take(4096).all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0) {
+        // apps do), sample evenly across the entire image so dark-header windows
+        // are not misclassified as blank.
+        let px_count = rgba.len() / 4;
+        let step = (px_count / 4096).max(1);
+        if px_count > 0
+            && (0..px_count)
+                .step_by(step)
+                .all(|i| rgba[i * 4] == 0 && rgba[i * 4 + 1] == 0 && rgba[i * 4 + 2] == 0)
+        {
             return Err(ComputerError::Failed("PrintWindow returned blank surface".into()));
         }
 
@@ -1201,7 +1212,7 @@ fn send_mouse_move(x: i32, y: i32) -> Result<(), ComputerError> {
                     mouseData: 0,
                     dwFlags: MOUSEEVENTF_MOVE,
                     time: 0,
-                    dwExtraInfo: 0,
+                    dwExtraInfo: super::YACA_INPUT_EXTRA_INFO,
                 },
             },
         };
@@ -1220,7 +1231,7 @@ fn send_mouse_move(x: i32, y: i32) -> Result<(), ComputerError> {
                 mouseData: 0,
                 dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: super::YACA_INPUT_EXTRA_INFO,
             },
         },
     };
@@ -1237,7 +1248,7 @@ fn send_mouse_flags(flags: u32, mouse_data: u32) -> Result<(), ComputerError> {
                 mouseData: mouse_data,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: super::YACA_INPUT_EXTRA_INFO,
             },
         },
     };
@@ -1277,7 +1288,7 @@ fn send_key_vk(vk: u16, extended: bool, up: bool) -> Result<(), ComputerError> {
                 wScan: 0,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: super::YACA_INPUT_EXTRA_INFO,
             },
         },
     };
@@ -1293,7 +1304,7 @@ fn send_unicode_unit(unit: u16) -> Result<(), ComputerError> {
                 wScan: unit,
                 dwFlags: KEYEVENTF_UNICODE,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: super::YACA_INPUT_EXTRA_INFO,
             },
         },
     };
@@ -1305,7 +1316,7 @@ fn send_unicode_unit(unit: u16) -> Result<(), ComputerError> {
                 wScan: unit,
                 dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: super::YACA_INPUT_EXTRA_INFO,
             },
         },
     };
@@ -1332,15 +1343,11 @@ fn send_inputs(inputs: &[INPUT]) -> Result<(), ComputerError> {
     Ok(())
 }
 
-fn type_unicode(
-    text: &str,
-    abort: &dyn Fn() -> bool,
-    escaped: impl Fn() -> bool,
-) -> Result<(), ComputerError> {
+fn type_unicode(text: &str, abort: &dyn Fn() -> bool) -> Result<(), ComputerError> {
     let mut utf16 = [0u16; 2];
     let mut prev_cr = false;
     for ch in text.chars() {
-        if abort() || escaped() {
+        if abort() {
             return Err(ComputerError::Escaped);
         }
         if ch == '\n' && prev_cr {
@@ -1368,8 +1375,88 @@ fn type_unicode(
     Ok(())
 }
 
-fn type_via_clipboard(text: &str) -> Result<(), ComputerError> {
-    let previous = get_clipboard_text();
+enum ClipboardBackup {
+    Text(Option<String>),
+    PreserveNonText,
+}
+
+fn inspect_clipboard_before_type() -> ClipboardBackup {
+    unsafe {
+        let mut opened = false;
+        for _ in 0..5 {
+            if OpenClipboard(null_mut()) != 0 {
+                opened = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        if !opened {
+            return ClipboardBackup::PreserveNonText;
+        }
+        let result = (|| {
+            // Preserve images, files, audio, and metafiles (or custom binary formats
+            // with no text representation) instead of clobbering the user's clipboard.
+            let mut has_binary = false;
+            let mut has_any = false;
+            let mut fmt = 0u32;
+            loop {
+                fmt = EnumClipboardFormats(fmt);
+                if fmt == 0 {
+                    break;
+                }
+                has_any = true;
+                if matches!(fmt, 2 | 3 | 6 | 8 | 9 | 11 | 12 | 14 | 15 | 17) {
+                    has_binary = true;
+                    break;
+                }
+            }
+            if has_binary {
+                return ClipboardBackup::PreserveNonText;
+            }
+            let text = read_clipboard_unicode_open();
+            if has_any && text.is_none() {
+                return ClipboardBackup::PreserveNonText;
+            }
+            ClipboardBackup::Text(text)
+        })();
+        CloseClipboard();
+        result
+    }
+}
+
+unsafe fn read_clipboard_unicode_open() -> Option<String> {
+    let handle = GetClipboardData(CF_UNICODETEXT);
+    if handle.is_null() {
+        return None;
+    }
+    let size_bytes = GlobalSize(handle);
+    let max_units = (size_bytes / std::mem::size_of::<u16>()).min(1_000_000);
+    if max_units == 0 {
+        return None;
+    }
+    let ptr = GlobalLock(handle) as *const u16;
+    if ptr.is_null() {
+        return None;
+    }
+    let mut len = 0usize;
+    while len < max_units && *ptr.add(len) != 0 {
+        len += 1;
+    }
+    let slice = std::slice::from_raw_parts(ptr, len);
+    let text = String::from_utf16_lossy(slice);
+    GlobalUnlock(handle);
+    Some(text)
+}
+
+fn type_via_clipboard(text: &str, abort: &dyn Fn() -> bool) -> Result<(), ComputerError> {
+    let previous = match inspect_clipboard_before_type() {
+        ClipboardBackup::PreserveNonText => {
+            // Fall back to direct Unicode key events so non-text clipboard items
+            // (screenshots, files, custom binary data) remain intact.
+            return type_unicode(text, abort);
+        }
+        ClipboardBackup::Text(prev) => prev,
+    };
     set_clipboard_text(text)?;
     thread::sleep(Duration::from_millis(25));
 
@@ -1391,34 +1478,6 @@ fn type_via_clipboard(text: &str) -> Result<(), ComputerError> {
         let _ = set_clipboard_text(&prev);
     }
     paste
-}
-
-fn get_clipboard_text() -> Option<String> {
-    unsafe {
-        if OpenClipboard(null_mut()) == 0 {
-            return None;
-        }
-        let result = (|| {
-            let handle = GetClipboardData(CF_UNICODETEXT);
-            if handle.is_null() {
-                return None;
-            }
-            let ptr = GlobalLock(handle) as *const u16;
-            if ptr.is_null() {
-                return None;
-            }
-            let mut len = 0usize;
-            while *ptr.add(len) != 0 && len < 1_000_000 {
-                len += 1;
-            }
-            let slice = std::slice::from_raw_parts(ptr, len);
-            let text = String::from_utf16_lossy(slice);
-            GlobalUnlock(handle);
-            Some(text)
-        })();
-        CloseClipboard();
-        result
-    }
 }
 
 fn set_clipboard_text(text: &str) -> Result<(), ComputerError> {

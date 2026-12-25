@@ -111,131 +111,6 @@ async fn text_response_yields_exact_expected_stream() {
 }
 
 #[tokio::test]
-async fn chat_profile_does_not_create_message_checkpoints() {
-    let dir = TempDir::new();
-    let mut cfg = SessionConfig::new(dir.path());
-    cfg.profile = Profile::Chat;
-    let handle = spawn(cfg, Arc::new(MockProvider::text("Hello"))).unwrap();
-    let mut rx = handle.subscribe();
-
-    ask(&handle, "hello").await;
-    let events = collect(&mut rx).await;
-    assert!(!events.iter().any(|event| matches!(
-        event,
-        AgentEvent::CheckpointCreating { .. } | AgentEvent::CheckpointCreated { .. }
-    )));
-}
-
-#[tokio::test]
-async fn chat_workspace_survives_resume_and_is_removed_on_delete() {
-    let project = TempDir::new();
-    let journals = TempDir::new();
-    let mut cfg = SessionConfig::new(project.path());
-    cfg.journal = Some(journals.path().to_path_buf());
-    cfg.profile = Profile::Chat;
-    let handle = spawn(cfg, Arc::new(MockProvider::text("Hello"))).unwrap();
-    let id = handle.id().clone();
-    let store = SessionStore::open(journals.path(), project.path());
-    let workspace = store.chat_workspace(&id);
-    assert!(workspace.is_dir());
-    assert!(handle
-        .shared
-        .ws
-        .resolve_new(".yaca/drafts/test.md")
-        .unwrap()
-        .starts_with(&workspace));
-    std::fs::write(workspace.join("document.txt"), "kept").unwrap();
-    let duplicate = store.duplicate(&id, None).unwrap();
-    let duplicate_workspace = store.chat_workspace(&duplicate.id);
-    assert_eq!(
-        std::fs::read_to_string(duplicate_workspace.join("document.txt")).unwrap(),
-        "kept"
-    );
-    store.delete(&duplicate.id).unwrap();
-    drop(handle);
-
-    let mut cfg = SessionConfig::new(project.path());
-    cfg.journal = Some(journals.path().to_path_buf());
-    cfg.resume_session(id.clone());
-    let resumed = spawn(cfg, Arc::new(MockProvider::text("Hello"))).unwrap();
-    assert_eq!(resumed.state().profile, Profile::Chat);
-    assert_eq!(
-        std::fs::read_to_string(workspace.join("document.txt")).unwrap(),
-        "kept"
-    );
-    drop(resumed);
-    store.delete(&id).unwrap();
-    assert!(!workspace.exists());
-}
-
-#[tokio::test]
-async fn chat_refuses_external_file_without_copying_it() {
-    let project = TempDir::new();
-    let journals = TempDir::new();
-    let external = TempDir::new();
-    let file = external.write("outside.txt", "original content");
-    let provider = Arc::new(MockProvider::new(vec![
-        Turn::Events(script_tool_call(
-            "tool1",
-            "Read",
-            json!({"path": file.to_string_lossy()}),
-        )),
-        Turn::Events(script_text("Done")),
-    ]));
-    let mut cfg = SessionConfig::new(project.path());
-    cfg.journal = Some(journals.path().to_path_buf());
-    cfg.profile = Profile::Chat;
-    let handle = spawn(cfg, provider.clone()).unwrap();
-    let mut rx = handle.subscribe();
-    ask(&handle, "Read the file").await;
-    let events = collect(&mut rx).await;
-    assert!(!events.iter().any(|event| matches!(event, AgentEvent::ToolCallProgress { chunk, .. } if chunk.contains("original content"))));
-    let workspace = SessionStore::open(journals.path(), project.path()).chat_workspace(handle.id());
-    assert!(!workspace.join("attachments/outside.txt").exists());
-    assert_eq!(std::fs::read_to_string(file).unwrap(), "original content");
-}
-
-#[tokio::test]
-async fn chat_copies_user_attachments() {
-    let project = TempDir::new();
-    let journals = TempDir::new();
-    let external = TempDir::new();
-    let file = external.write("report.txt", "report");
-    let mut cfg = SessionConfig::new(project.path());
-    cfg.journal = Some(journals.path().to_path_buf());
-    cfg.profile = Profile::Chat;
-    let handle = spawn(cfg, Arc::new(MockProvider::text("Done"))).unwrap();
-    let mut rx = handle.subscribe();
-    handle
-        .send(Command::SendMessage {
-            text: "Review this".into(),
-            attachments: vec![file.to_string_lossy().into_owned()],
-        })
-        .await
-        .unwrap();
-    let events = collect(&mut rx).await;
-    let store = SessionStore::open(journals.path(), project.path());
-    let workspace = store.chat_workspace(handle.id());
-    assert_eq!(
-        std::fs::read_to_string(workspace.join("attachments/report.txt")).unwrap(),
-        "report"
-    );
-    assert!(events.iter().any(
-        |event| matches!(event, AgentEvent::UserMessage { attachments, .. }
-        if attachments.iter().any(|path| std::path::Path::new(path).starts_with(&workspace)))
-    ));
-    assert!(file.exists());
-    let duplicate = store.duplicate(handle.id(), None).unwrap();
-    let duplicate_workspace = store.chat_workspace(&duplicate.id);
-    assert!(store
-        .events(&duplicate.id)
-        .iter()
-        .any(|event| matches!(event,
-        AgentEvent::UserMessage { attachments, .. } if attachments.iter().any(|path|
-            std::path::Path::new(path).starts_with(&duplicate_workspace)))));
-}
-
-#[tokio::test]
 async fn tool_call_completes_roundtrip_and_caption_does_not_go_to_model() {
     let dir = TempDir::new();
     dir.write("src/main.rs", "fn main() {}\n");
@@ -404,25 +279,24 @@ async fn routing_usage_adds_to_cost_without_inflating_context() {
 }
 
 #[tokio::test]
-async fn escaping_chat_boundary_is_rejection_not_failure() {
+async fn guard_violation_is_rejection_not_failure() {
     let dir = TempDir::new();
 
     let provider = Arc::new(MockProvider::new(vec![
         Turn::Events(script_tool_call(
             "toolu_1",
-            "Read",
-            json!({ "path": "../../secrets.env", "description": "Peeking outside" }),
+            "DeleteDir",
+            json!({ "path": "." }),
         )),
         Turn::Events(script_text("Did not work.")),
     ]));
     let mut cfg = SessionConfig::new(dir.path());
-    cfg.mode = Mode::Plan;
-    cfg.profile = Profile::Chat;
+    cfg.mode = Mode::Auto;
     cfg.journal = None;
     let handle = spawn(cfg, provider).unwrap();
     let mut rx = handle.subscribe();
 
-    ask(&handle, "read neighboring project").await;
+    ask(&handle, "delete project root").await;
     let events = collect(&mut rx).await;
 
     // §5.9: a tripped guard is painted `--vermilion-ink`, not `--rust`,
@@ -586,27 +460,14 @@ async fn plan_mode_does_not_give_writing_tools_to_model() {
 
     let seen = provider.seen.lock().unwrap();
     let tools: Vec<_> = seen[0].tools.iter().map(|t| t.name.as_str()).collect();
-    // Core tools + ToolSearch are sent up front; deferred read-only tools are
-    // cataloged in ToolSearch without any writing tools leaking into Plan.
-    assert_eq!(
-        tools,
-        vec![
-            "Bash",
-            "ExitPlanMode",
-            "Glob",
-            "Grep",
-            "Read",
-            "ToolSearch",
-        ]
-    );
-    let search = seen[0]
-        .tools
-        .iter()
-        .find(|t| t.name == "ToolSearch")
-        .unwrap();
+    // All read-only tools are sent up front without any writing tools leaking into Plan.
     for allowed in [
         "AskUser",
-        "ReadImage",
+        "Bash",
+        "ExitPlanMode",
+        "Glob",
+        "Grep",
+        "Read",
         "Send",
         "SendText",
         "SetTitle",
@@ -616,17 +477,10 @@ async fn plan_mode_does_not_give_writing_tools_to_model() {
         "WebFetch",
         "WebSearch",
     ] {
-        assert!(
-            search.description.contains(&format!("- {allowed}:")),
-            "{allowed} missing from ToolSearch catalog: {}",
-            search.description
-        );
+        assert!(tools.contains(&allowed), "{allowed} missing: {tools:?}");
     }
     for writing in ["Write", "Edit", "Delete", "DeleteDir", "Move", "BashOutput"] {
-        assert!(
-            !search.description.contains(&format!("- {writing}:")),
-            "{writing} leaked into Plan ToolSearch catalog"
-        );
+        assert!(!tools.contains(&writing), "{writing} leaked into Plan");
     }
     assert!(seen[0].system.contains("Mode: plan"));
 }
@@ -662,14 +516,8 @@ async fn mode_change_is_observable_and_propagates_to_next_request() {
     let seen = provider.seen.lock().unwrap();
     let tools: Vec<_> = seen[0].tools.iter().map(|t| t.name.as_str()).collect();
     assert!(tools.contains(&"ExitPlanMode"));
-    assert!(tools.contains(&"ToolSearch"));
+    assert!(tools.contains(&"TodoWrite"));
     assert!(!tools.contains(&"Edit"));
-    let search = seen[0]
-        .tools
-        .iter()
-        .find(|t| t.name == "ToolSearch")
-        .unwrap();
-    assert!(search.description.contains("- TodoWrite:"));
 }
 
 #[tokio::test]
@@ -903,4 +751,109 @@ async fn cancelling_during_user_prompt_submit_hook_does_not_reach_the_model() {
         names(&events)
     );
     assert!(provider.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn iterative_web_search_deduplicates_identical_queries_within_a_turn() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits_clone = hits.clone();
+
+    tokio::spawn(async move {
+        let html = r#"<html><body>
+            <div class="result web-result">
+              <a class="result__a" href="https://blog.rust-lang.org/2025/02/20/Rust-1.85.0.html">Rust 1.85.0</a>
+              <a class="result__snippet">Async closures stabilized in Rust 1.85.</a>
+            </div>
+        </body></html>"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+            html.len()
+        );
+        for _ in 0..4 {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            hits_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        }
+    });
+
+    let dir = TempDir::new();
+    let provider = Arc::new(MockProvider::new(vec![
+        // Step 1: initial search
+        Turn::Events(script_tool_call(
+            "ws_1",
+            "WebSearch",
+            json!({ "query": "Rust 1.85 release" }),
+        )),
+        // Step 2: repeated normalized query (different case/spacing) -> must return cached result
+        Turn::Events(script_tool_call(
+            "ws_2",
+            "WebSearch",
+            json!({ "query": "  rust   1.85  RELEASE " }),
+        )),
+        // Step 3: refined follow-up query -> must hit engine again
+        Turn::Events(script_tool_call(
+            "ws_3",
+            "WebSearch",
+            json!({ "query": "Rust 1.85 async closures" }),
+        )),
+        Turn::Events(script_text(
+            "Rust 1.85 stabilized async closures (https://blog.rust-lang.org/2025/02/20/Rust-1.85.0.html).",
+        )),
+    ]));
+
+    let mut cfg = SessionConfig::new(dir.path());
+    cfg.mode = Mode::Auto;
+    cfg.bypass = true;
+    cfg.journal = None;
+    cfg.test_web_search_base = Some(format!("http://{addr}"));
+
+    let handle = spawn(cfg, provider.clone()).unwrap();
+    let mut rx = handle.subscribe();
+
+    ask(&handle, "What is new in Rust 1.85?").await;
+    let events = collect(&mut rx).await;
+
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::TurnFinished {
+            stop_reason: StopReason::EndTurn,
+            ..
+        }
+    )));
+    // 3 WebSearch tool calls, but only 2 network requests because ws_2 hit the per-turn cache.
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+    let requests = provider.seen.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    let second_tool_result = requests[2]
+        .messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .find_map(|b| match b {
+            crate::message::ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                ..
+            } if tool_use_id == "ws_2" => Some(content.clone()),
+            _ => None,
+        })
+        .expect("ws_2 tool_result missing");
+    assert!(
+        second_tool_result.contains("[Cached search result]"),
+        "{second_tool_result}"
+    );
+    assert!(
+        second_tool_result.contains("https://blog.rust-lang.org/2025/02/20/Rust-1.85.0.html"),
+        "{second_tool_result}"
+    );
 }

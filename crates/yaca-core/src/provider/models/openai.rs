@@ -24,11 +24,29 @@ pub(super) async fn openai(
 ) -> Result<Vec<ModelInfo>, ProviderError> {
     // Catalogs enrich model facts after discovery; they cannot establish that
     // this endpoint and these credentials actually work.
-    let page: OpenAiPage = parse(get(client, spec, key, "/models").await?)?;
+    let raw = get(client, spec, key, "/models").await?;
+    if crate::provider::openrouter::is_openrouter_url(&spec.base_url) {
+        super::catalog::seed_openrouter_cache(&raw);
+    }
+    let page: OpenAiPage = parse(raw)?;
     Ok(openai_models(&page))
 }
 
 fn openai_models(page: &OpenAiPage) -> Vec<ModelInfo> {
+    if !page.models.is_empty() {
+        return page
+            .models
+            .iter()
+            .filter(|m| m.visibility.as_deref().is_none_or(|v| v == "list"))
+            .map(|m| {
+                let mut info = unknown_model(&m.slug);
+                if let Some(name) = &m.display_name {
+                    info.display_name = name.clone();
+                }
+                info
+            })
+            .collect();
+    }
     let mut out: Vec<ModelInfo> = page.data.iter().map(openai_model).collect();
     // This shape's order means nothing — `created`, if anything — while §7.1
     // shows the list as it comes. By id at least it is findable.
@@ -58,6 +76,18 @@ fn residency_of(page: &OpenAiPage) -> HashMap<String, bool> {
 struct OpenAiPage {
     #[serde(default)]
     data: Vec<OpenAiModel>,
+    /// OpenAI "Sign in with ChatGPT" `/v1/models` catalog shape.
+    #[serde(default)]
+    models: Vec<SiwcModel>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SiwcModel {
+    slug: String,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    visibility: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -148,6 +178,9 @@ fn openai_model(m: &OpenAiModel) -> ModelInfo {
         info.supports_effort = params
             .iter()
             .any(|p| p == "reasoning" || p == "reasoning_effort");
+        if params.iter().any(|p| p == "systemone" || p == "decision") {
+            info.decision = true;
+        }
     }
     info.reasoning = m.reasoning.as_ref().and_then(super::reasoning::openrouter);
     if let Some(levels) = info
@@ -186,12 +219,18 @@ fn openai_model(m: &OpenAiModel) -> ModelInfo {
         .pricing
         .as_ref()
         .and_then(|p| super::price::per_million(p.input_cache_write.as_deref()));
+    let has_context = m
+        .context_length
+        .or(m.max_model_len)
+        .or_else(|| m.top_provider.as_ref()?.context_length)
+        .is_some();
+    let api_pricing = m.pricing.as_ref().and_then(per_million);
     let mut facts = ModelFacts::of(&info);
     facts.max_output = m
         .top_provider
         .as_ref()
         .and_then(|p| p.max_completion_tokens);
-    facts.pricing = m.pricing.as_ref().and_then(per_million).or(facts.pricing);
+    facts.pricing = api_pricing;
     facts.input_price = m
         .pricing
         .as_ref()
@@ -210,6 +249,34 @@ fn openai_model(m: &OpenAiModel) -> ModelInfo {
         .is_some_and(|caps| caps.supported_efforts.is_some())
     {
         facts.supports_effort = Some(info.supports_effort);
+    }
+    if info.decision {
+        facts.decision = Some(true);
+    }
+    let sources = crate::usage::ModelFieldSources {
+        context: has_context.then_some(crate::usage::FieldSource::ProviderApi),
+        max_output: facts
+            .max_output
+            .map(|_| crate::usage::FieldSource::ProviderApi),
+        input_price: facts
+            .input_price
+            .or(api_pricing.map(|p| p.input))
+            .map(|_| crate::usage::FieldSource::ProviderApi),
+        output_price: facts
+            .output_price
+            .or(api_pricing.map(|p| p.output))
+            .map(|_| crate::usage::FieldSource::ProviderApi),
+        cache_read: info
+            .cache_read
+            .map(|_| crate::usage::FieldSource::ProviderApi),
+        cache_write: info
+            .cache_write
+            .map(|_| crate::usage::FieldSource::ProviderApi),
+        reasoning: (m.reasoning.is_some() || m.supported_parameters.is_some())
+            .then_some(crate::usage::FieldSource::ProviderApi),
+    };
+    if !sources.is_empty() {
+        info.field_sources = Some(sources);
     }
     info.fetched = Some(facts);
     info

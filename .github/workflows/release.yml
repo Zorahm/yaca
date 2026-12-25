@@ -12,28 +12,91 @@ on:
         description: "Existing release tag to rebuild; leave empty for artifacts only"
         required: false
         type: string
+      target:
+        description: "Targets to build (manual runs only)"
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - macos
+          - macos-arm64
+          - macos-x64
+          - windows
+          - linux
+          - linux-arch
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
+  select-targets:
+    name: select targets
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      run_build: ${{ steps.plan.outputs.run_build }}
+      run_arch: ${{ steps.plan.outputs.run_arch }}
+    steps:
+      - id: plan
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target || 'all' }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            all)
+              matrix='[{"name":"windows","platform":"windows-latest","args":"--bundles nsis"},{"name":"macos-arm64","platform":"macos-latest","args":"--target aarch64-apple-darwin --bundles app,dmg"},{"name":"macos-x64","platform":"macos-latest","args":"--target x86_64-apple-darwin --bundles app,dmg"},{"name":"linux","platform":"ubuntu-22.04","args":"--bundles deb,rpm,appimage"}]'
+              run_build=true
+              run_arch=true
+              ;;
+            macos)
+              matrix='[{"name":"macos-arm64","platform":"macos-latest","args":"--target aarch64-apple-darwin --bundles app,dmg"},{"name":"macos-x64","platform":"macos-latest","args":"--target x86_64-apple-darwin --bundles app,dmg"}]'
+              run_build=true
+              run_arch=false
+              ;;
+            macos-arm64)
+              matrix='[{"name":"macos-arm64","platform":"macos-latest","args":"--target aarch64-apple-darwin --bundles app,dmg"}]'
+              run_build=true
+              run_arch=false
+              ;;
+            macos-x64)
+              matrix='[{"name":"macos-x64","platform":"macos-latest","args":"--target x86_64-apple-darwin --bundles app,dmg"}]'
+              run_build=true
+              run_arch=false
+              ;;
+            windows)
+              matrix='[{"name":"windows","platform":"windows-latest","args":"--bundles nsis"}]'
+              run_build=true
+              run_arch=false
+              ;;
+            linux)
+              matrix='[{"name":"linux","platform":"ubuntu-22.04","args":"--bundles deb,rpm,appimage"}]'
+              run_build=true
+              run_arch=false
+              ;;
+            linux-arch)
+              matrix='[{"name":"none","platform":"ubuntu-latest","args":""}]'
+              run_build=false
+              run_arch=true
+              ;;
+            *)
+              echo "unknown target: $TARGET" >&2
+              exit 1
+              ;;
+          esac
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "run_build=$run_build" >> "$GITHUB_OUTPUT"
+          echo "run_arch=$run_arch" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: [select-targets]
+    if: ${{ needs.select-targets.outputs.run_build == 'true' }}
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: windows
-            platform: windows-latest
-            args: "--bundles nsis"
-          - name: macos-arm64
-            platform: macos-latest
-            args: "--target aarch64-apple-darwin --bundles app,dmg"
-          - name: macos-x64
-            platform: macos-latest
-            args: "--target x86_64-apple-darwin --bundles app,dmg"
-          - name: linux
-            platform: ubuntu-22.04
-            args: "--bundles deb,appimage"
+        include: ${{ fromJSON(needs.select-targets.outputs.matrix) }}
 
     name: build (${{ matrix.name }})
     runs-on: ${{ matrix.platform }}
@@ -49,11 +112,18 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          app=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
-          if [ "v$app" != "$RELEASE_TAG" ]; then
-            echo "tag $RELEASE_TAG does not match tauri.conf.json version $app" >&2
-            exit 1
-          fi
+          tauri_ver=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          pkg_ver=$(node -p "require('./apps/desktop/package.json').version")
+          cargo_ver=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)
+          android_ver=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' apps/android/app/build.gradle.kts | head -n1)
+          for pair in "tauri.conf.json:$tauri_ver" "package.json:$pkg_ver" "Cargo.toml:$cargo_ver" "build.gradle.kts:$android_ver"; do
+            name="${pair%%:*}"
+            ver="${pair#*:}"
+            if [ "v$ver" != "$RELEASE_TAG" ]; then
+              echo "tag $RELEASE_TAG does not match $name version $ver" >&2
+              exit 1
+            fi
+          done
 
       # What Tauri's webview and the keyring (Secret Service over D-Bus) link against.
       - name: Install Linux dependencies
@@ -85,6 +155,23 @@ jobs:
       - run: npm test
         working-directory: apps/desktop
 
+      # `tauri::generate_context!()` checks that `frontendDist` exists during
+      # clippy and workspace tests before tauri-action runs its own build.
+      - run: npm run build
+        working-directory: apps/desktop
+
+      - name: Run Rust clippy and workspace tests
+        shell: bash
+        env:
+          CARGO_INCREMENTAL: 0
+        run: |
+          if [ "${{ matrix.name }}" = "macos-x64" ]; then
+            cargo clippy --workspace --all-targets --target x86_64-apple-darwin -- -D warnings
+          else
+            cargo clippy --workspace --all-targets -- -D warnings
+            cargo test --workspace --no-fail-fast
+          fi
+
       # A tag makes a draft release. A manual run can rebuild an existing tag;
       # without release_tag it only keeps artifacts and creates no release.
       - uses: tauri-apps/tauri-action@v0
@@ -99,7 +186,7 @@ jobs:
           projectPath: apps/desktop
           tagName: ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
           releaseName: "Yaca ${{ inputs.release_tag || github.ref_name }}"
-          releaseBody: "Installers for Windows (NSIS), macOS (dmg, Apple silicon and Intel) and Linux (deb, AppImage). The macOS builds are not signed: open them with right click, Open. See the README for what is new."
+          releaseBody: "Installers for Windows (NSIS), macOS (dmg, Apple silicon and Intel) and Linux (deb, rpm, AppImage, Arch pkg.tar.zst). The macOS builds are not signed: open them with right click, Open. See the README for what is new."
           releaseDraft: true
           prerelease: ${{ contains(inputs.release_tag || github.ref_name, '-') }}
           # The updater artifacts and `latest.json` are built for CI only: a local
@@ -107,6 +194,107 @@ jobs:
           args: ${{ matrix.args }} --config src-tauri/tauri.updater.conf.json
           # The Windows installer the app installs is the NSIS one.
           updaterJsonPreferNsis: true
+
+      # Tauri CLI 2.11 / linuxdeploy on Ubuntu 22.04 bundles Ubuntu's
+      # libwayland-*.so* libraries, which conflict with newer host Mesa/EGL
+      # (e.g. Arch/Fedora Wayland) and abort with EGL_BAD_PARAMETER.
+      # Strip them, repack the AppImage, verify none remain, then re-sign and
+      # update the draft release + latest.json so the updater signature matches.
+      - name: Strip bundled libwayland from AppImage and re-sign
+        if: matrix.platform == 'ubuntu-22.04'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '' }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          shopt -s nullglob
+          appimages=(target/release/bundle/appimage/*.AppImage)
+          if [ "${#appimages[@]}" -ne 1 ]; then
+            echo "expected exactly 1 AppImage, found ${#appimages[@]}: ${appimages[*]}" >&2
+            exit 1
+          fi
+          appimage="$(realpath "${appimages[0]}")"
+          appimage_name="$(basename "$appimage")"
+
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+
+          # Extract using APPIMAGE_EXTRACT_AND_RUN=1 (no FUSE required in CI).
+          (cd "$work" && APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --appimage-extract >/dev/null)
+
+          echo "Checking graphics/C++ libraries inside AppDir:"
+          find "$work/squashfs-root/usr/lib" -maxdepth 1 \( \
+            -name 'libwayland-*.so*' -o \
+            -name 'libdrm*.so*' -o \
+            -name 'libgbm*.so*' -o \
+            -name 'libEGL*.so*' -o \
+            -name 'libstdc++*.so*' \
+          \) -print | sort
+
+          # Remove Ubuntu's bundled Wayland libraries so the host Mesa/EGL stack
+          # uses the matching host Wayland libraries.
+          find "$work/squashfs-root/usr/lib" -name 'libwayland-*.so*' -print -delete
+
+          # Repack with appimagetool.
+          tool="$work/appimagetool-x86_64.AppImage"
+          curl -fsSL -o "$tool" \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x "$tool"
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tool" "$work/squashfs-root" "$work/repacked.AppImage"
+          mv "$work/repacked.AppImage" "$appimage"
+          chmod +x "$appimage"
+
+          # Fail if any libwayland-*.so* survived repacking.
+          verify_dir="$work/verify"
+          mkdir -p "$verify_dir"
+          (cd "$verify_dir" && APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --appimage-extract >/dev/null)
+          leftover="$(find "$verify_dir/squashfs-root" -name 'libwayland-*.so*' -print)"
+          if [ -n "$leftover" ]; then
+            echo "ERROR: libwayland libraries still present in repacked AppImage:" >&2
+            echo "$leftover" >&2
+            exit 1
+          fi
+          echo "Verified: no libwayland-*.so* in $appimage_name"
+
+          # Re-sign the repacked AppImage and refresh draft release + latest.json.
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            sig="${appimage}.sig"
+            rm -f "$sig"
+            (cd apps/desktop && npx --no-install tauri signer sign "$appimage")
+            if [ ! -f "$sig" ]; then
+              echo "ERROR: expected signature file at $sig" >&2
+              exit 1
+            fi
+          fi
+
+          if [ "$IS_RELEASE" = "true" ]; then
+            upload_files=("$appimage")
+            if [ -f "${appimage}.sig" ]; then
+              upload_files+=("${appimage}.sig")
+            fi
+            gh release upload "$RELEASE_TAG" "${upload_files[@]}" --clobber
+
+            if [ -f "${appimage}.sig" ]; then
+              gh release download "$RELEASE_TAG" --pattern latest.json --dir "$work" --clobber
+              APPIMAGE_SIG="$(cat "${appimage}.sig")" node -e '
+                const fs = require("fs");
+                const path = process.argv[1];
+                const data = JSON.parse(fs.readFileSync(path, "utf8"));
+                if (!data.platforms || !data.platforms["linux-x86_64"]) {
+                  console.error("latest.json missing platforms.linux-x86_64");
+                  process.exit(1);
+                }
+                data.platforms["linux-x86_64"].signature = process.env.APPIMAGE_SIG.trim();
+                fs.writeFileSync(path, JSON.stringify(data, null, 2));
+              ' "$work/latest.json"
+              gh release upload "$RELEASE_TAG" "$work/latest.json" --clobber
+              echo "Updated $appimage_name, signature, and latest.json in draft release $RELEASE_TAG"
+            fi
+          fi
 
       - name: Keep the installers of a manual run
         if: ${{ !startsWith(github.ref, 'refs/tags/v') && inputs.release_tag == '' }}
@@ -118,4 +306,170 @@ jobs:
             target/release/bundle/nsis/*.exe
             target/*/release/bundle/dmg/*.dmg
             target/release/bundle/deb/*.deb
+            target/release/bundle/rpm/*.rpm
             target/release/bundle/appimage/*.AppImage
+
+  build-linux-arch:
+    name: build (linux-arch)
+    needs: [select-targets]
+    if: ${{ needs.select-targets.outputs.run_arch == 'true' }}
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    permissions:
+      contents: read
+    steps:
+      - name: Install Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git curl nodejs npm rust \
+            webkit2gtk-4.1 gtk3 libsoup3 openssl dbus \
+            hicolor-icon-theme libayatana-appindicator \
+            librsvg patchelf pkgconf libarchive
+          # Ensure git trusts the runner-mounted workspace directory inside the container.
+          git config --global --add safe.directory "*"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+
+      - name: Check the tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          tauri_ver=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          pkg_ver=$(node -p "require('./apps/desktop/package.json').version")
+          cargo_ver=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)
+          android_ver=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' apps/android/app/build.gradle.kts | head -n1)
+          for pair in "tauri.conf.json:$tauri_ver" "package.json:$pkg_ver" "Cargo.toml:$cargo_ver" "build.gradle.kts:$android_ver"; do
+            name="${pair%%:*}"
+            ver="${pair#*:}"
+            if [ "v$ver" != "$RELEASE_TAG" ]; then
+              echo "tag $RELEASE_TAG does not match $name version $ver" >&2
+              exit 1
+            fi
+          done
+
+      - name: Cache npm dependencies
+        uses: actions/cache@v4
+        with:
+          path: /root/.npm
+          key: arch-npm-${{ hashFiles('apps/desktop/package-lock.json') }}
+          restore-keys: arch-npm-
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            /root/.cargo/registry/cache
+            /root/.cargo/registry/index
+            /root/.cargo/git/db
+            target
+          key: arch-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: arch-cargo-
+
+      - name: Build frontend and desktop binary natively
+        env:
+          CARGO_INCREMENTAL: 0
+        run: |
+          npm ci --prefix apps/desktop
+          npm run --prefix apps/desktop tauri -- build --no-bundle
+
+      - name: Package .pkg.tar.zst with makepkg as non-root user
+        shell: bash
+        run: |
+          set -euo pipefail
+          raw_ver=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          src_dir="$(pwd)"
+
+          # makepkg refuses to run as root; create a temporary unprivileged user.
+          if ! id -u builder >/dev/null 2>&1; then
+            useradd -m -s /bin/bash builder
+          fi
+
+          work="/tmp/arch-build"
+          rm -rf "$work"
+          mkdir -p \
+            "$work/target/release" \
+            "$work/packaging/arch" \
+            "$work/apps/desktop/src-tauri/icons"
+          trap 'rm -rf "$work"' EXIT
+
+          cp packaging/arch/PKGBUILD "$work/PKGBUILD"
+          cp target/release/yaca-desktop "$work/target/release/yaca-desktop"
+          cp packaging/arch/yaca-desktop.desktop "$work/packaging/arch/yaca-desktop.desktop"
+          cp \
+            apps/desktop/src-tauri/icons/32x32.png \
+            apps/desktop/src-tauri/icons/64x64.png \
+            apps/desktop/src-tauri/icons/128x128.png \
+            apps/desktop/src-tauri/icons/128x128@2x.png \
+            apps/desktop/src-tauri/icons/icon.png \
+            "$work/apps/desktop/src-tauri/icons/"
+          if [ -f LICENSE ]; then
+            cp LICENSE "$work/LICENSE"
+          fi
+          chown -R builder:builder "$work"
+
+          su -s /bin/bash builder -c "cd '$work' && YACA_RAW_VERSION='$raw_ver' YACA_SRC_DIR='$work' makepkg --nodeps --noconfirm"
+
+          out_dir="$src_dir/target/arch-pkg"
+          rm -rf "$out_dir"
+          mkdir -p "$out_dir"
+          shopt -s nullglob
+          pkgs=("$work"/*.pkg.tar.zst)
+          if [ "${#pkgs[@]}" -ne 1 ]; then
+            echo "expected exactly 1 .pkg.tar.zst package, found ${#pkgs[@]}: ${pkgs[*]}" >&2
+            exit 1
+          fi
+          cp "${pkgs[0]}" "$out_dir/"
+          pkg_file="$(find "$out_dir" -maxdepth 1 -name '*.pkg.tar.zst' -print -quit)"
+          echo "Built Arch package: $pkg_file"
+
+          # Verify package metadata and contents so an empty/broken archive fails CI.
+          pacman -Qip "$pkg_file"
+          contents="$(tar -tf "$pkg_file")"
+          echo "$contents"
+          for required in \
+            "usr/bin/yaca-desktop" \
+            "usr/share/applications/yaca-desktop.desktop" \
+            "usr/share/icons/hicolor/32x32/apps/yaca-desktop.png" \
+            "usr/share/icons/hicolor/128x128/apps/yaca-desktop.png" \
+            "usr/share/icons/hicolor/512x512/apps/yaca-desktop.png"; do
+            if ! printf '%s\n' "$contents" | grep -qx "$required"; then
+              echo "ERROR: Arch package missing required file: $required" >&2
+              exit 1
+            fi
+          done
+
+      - name: Upload Arch package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-linux-arch
+          if-no-files-found: error
+          path: target/arch-pkg/*.pkg.tar.zst
+
+  # Runs only after both `build` (which creates the draft release via tauri-action)
+  # and `build-linux-arch` finish, eliminating race conditions on gh release upload.
+  # Does NOT touch latest.json or .AppImage.sig.
+  upload-linux-arch:
+    name: upload (linux-arch)
+    needs: [select-targets, build, build-linux-arch]
+    if: ${{ !failure() && !cancelled() && (startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '') && needs.select-targets.outputs.run_arch == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Arch package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: installers-linux-arch
+          path: arch-pkg
+
+      - name: Upload Arch package to draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release upload "$RELEASE_TAG" arch-pkg/*.pkg.tar.zst --clobber

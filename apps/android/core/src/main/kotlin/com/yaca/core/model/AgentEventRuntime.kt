@@ -71,3 +71,10 @@ data class AgentEventContextCompacted(
 data class AgentEventSummaryEdited(
     val summary: String,
 ) : AgentEvent
+
+@Serializable
+@SerialName("contextBudgetReached")
+data class AgentEventContextBudgetReached(
+    val usedTokens: Int,
+    val limitTokens: Int,
+) : AgentEvent

@@ -135,6 +135,30 @@ export function createSessionOpener(): SessionOpener {
   };
 }
 
+/**
+ * Serializes commands per session so back-to-back dispatches (e.g. `setContract`,
+ * `setMode`, `send`) execute in order on the core instead of racing across IPC tasks.
+ */
+export function createCommandQueue<C>(
+  sendImpl: (id: SessionId, command: C) => Promise<void>,
+): {
+  enqueue: (id: SessionId, command: C) => Promise<void>;
+} {
+  const queues = new Map<SessionId, Promise<void>>();
+  return {
+    enqueue(id: SessionId, command: C): Promise<void> {
+      const prev = queues.get(id);
+      const next = (prev ?? Promise.resolve()).then(() => sendImpl(id, command));
+      const cleanup = () => {
+        if (queues.get(id) === settled) queues.delete(id);
+      };
+      const settled = next.then(cleanup, cleanup);
+      queues.set(id, settled);
+      return next;
+    },
+  };
+}
+
 export type Chats = {
   chats: Chat[];
   /** The chat the window is showing, or `null` for the home screen (§9.1). */
@@ -150,7 +174,7 @@ export type Chats = {
   /** Opens a recorded session (§9), or brings it up if it is already open. */
   resume: (project: string, id: SessionId) => Promise<void>;
   close: (id: SessionId) => Promise<void>;
-  send: (id: SessionId, command: Command) => void;
+  send: (id: SessionId, command: Command) => Promise<void>;
   patch: (id: SessionId, fields: Partial<Chat>) => void;
   /**
    * Asks the core for a chat's MCP servers as they are now. For the panel,
@@ -275,8 +299,12 @@ export function useChats(onError: (error: unknown) => void): Chats {
     if (restored.current) rememberActive(activeId);
   }, [activeId]);
 
-  const send = useCallback((id: SessionId, command: Command) => {
-    void sendCommand(id, command).catch((e: unknown) => report.current(e));
+  const commandQueue = useRef(createCommandQueue<Command>(sendCommand));
+
+  const send = useCallback((id: SessionId, command: Command): Promise<void> => {
+    const run = commandQueue.current.enqueue(id, command);
+    void run.catch((e: unknown) => report.current(e));
+    return run;
   }, []);
 
   const activate = useCallback((id: SessionId | null) => {
@@ -293,12 +321,10 @@ export function useChats(onError: (error: unknown) => void): Chats {
         prev.some((chat) => chat.id === opened.id) ? prev : [...prev, born(opened, project)],
       );
       if (opener.current.isCurrent(ticket)) setActiveId(opened.id);
-      void sendCommand(opened.id, commands.send(text, attachments)).catch((e: unknown) =>
-        report.current(e),
-      );
+      void send(opened.id, commands.send(text, attachments));
       void refreshTitle(opened.id);
     },
-    [refreshTitle],
+    [refreshTitle, send],
   );
 
   const resume = useCallback(

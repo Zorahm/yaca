@@ -30,8 +30,9 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// The human's choice of shell for commands (§10).
 ///
-/// There is one to make only on Windows; elsewhere it is `/bin/sh` whatever
-/// this says. Spelled the way the settings file keeps it.
+/// There is one to make only on Windows; on Unix `detect_unix_shell()` picks
+/// `/bin/bash`, `/usr/bin/bash`, or `/bin/sh` regardless of this setting.
+/// Spelled the way the settings file keeps it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
@@ -108,6 +109,192 @@ fn detect_unix_shell() -> UnixShell {
         } else {
             UnixShell::Sh
         }
+    })
+}
+
+#[cfg(any(unix, test))]
+const PATH_MARKER: &str = "__YACA_PATH__";
+
+#[cfg(any(unix, test))]
+const POSIX_PATH_PROBE_CMD: &str = r#"printf "__YACA_PATH__%s__YACA_PATH__" "$PATH""#;
+
+#[cfg(any(unix, test))]
+const FISH_PATH_PROBE_CMD: &str = r#"printf "__YACA_PATH__%s__YACA_PATH__" (string join : -- $PATH)"#;
+
+#[cfg(unix)]
+const PATH_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Returns login-shell probe arguments for the given shell basename.
+///
+/// Returns `None` for non-POSIX shells such as `nu`/`nushell` where bash/fish
+/// syntax must not be executed; callers fall back to `detect_unix_shell()`.
+#[cfg(any(unix, test))]
+fn unix_path_probe_args(shell_basename: &str) -> Option<&'static [&'static str]> {
+    match shell_basename {
+        "bash" | "zsh" | "sh" | "dash" | "ksh" => Some(&["-l", "-c", POSIX_PATH_PROBE_CMD]),
+        "fish" => Some(&["-l", "-c", FISH_PATH_PROBE_CMD]),
+        _ => None,
+    }
+}
+
+/// Extracts a single-line, NUL-free `PATH` payload strictly between the
+/// first pair of [`PATH_MARKER`] delimiters, discarding rc banners/noise.
+#[cfg(any(unix, test))]
+fn extract_marked_path(output: &str) -> Option<&str> {
+    let after_start = output.split_once(PATH_MARKER)?.1;
+    let inner = after_start.split_once(PATH_MARKER)?.0;
+    if inner.is_empty() || inner.contains('\0') || inner.contains('\n') || inner.contains('\r') {
+        return None;
+    }
+    Some(inner)
+}
+
+/// Merges colon-separated `PATH` strings and fallback directories in order,
+/// skipping empty segments and duplicates.
+#[cfg(any(unix, test))]
+fn merge_unix_paths(path_groups: &[&str], extra_dirs: &[std::path::PathBuf]) -> String {
+    let mut seen = std::collections::HashSet::<String>::new();
+    let mut parts = Vec::<String>::new();
+
+    for group in path_groups {
+        for entry in group.split(':') {
+            if !entry.is_empty() && seen.insert(entry.to_string()) {
+                parts.push(entry.to_string());
+            }
+        }
+    }
+
+    for dir in extra_dirs {
+        let entry = dir.to_string_lossy();
+        if !entry.is_empty() && seen.insert(entry.to_string()) {
+            parts.push(entry.into_owned());
+        }
+    }
+
+    parts.join(":")
+}
+
+#[cfg(unix)]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.is_file()
+        && std::fs::metadata(path)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+}
+
+#[cfg(unix)]
+fn probe_shell_path(shell_path: &Path, args: &[&str]) -> Option<String> {
+    use std::io::Read;
+    use std::time::Instant;
+
+    let mut child = std::process::Command::new(shell_path)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+
+    // Drain stdout on a dedicated thread so noisy rc files cannot fill the pipe
+    // buffer and deadlock the polling timeout loop.
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = String::new();
+        let mut limited = stdout.take(1024 * 1024);
+        let _ = limited.read_to_string(&mut buf);
+        let _ = tx.send(buf);
+    });
+
+    let deadline = Instant::now() + PATH_PROBE_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_status)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+
+    let output = rx.recv_timeout(std::time::Duration::from_millis(250)).ok()?;
+    extract_marked_path(&output).map(str::to_string)
+}
+
+#[cfg(unix)]
+fn fallback_unix_path_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        for rel in [
+            ".local/bin",
+            ".cargo/bin",
+            ".bun/bin",
+            ".volta/bin",
+            ".pyenv/shims",
+            ".asdf/shims",
+            ".local/share/mise/shims",
+        ] {
+            let dir = home.join(rel);
+            if dir.is_dir() {
+                dirs.push(dir);
+            }
+        }
+    }
+    for sys in [
+        "/usr/local/bin",
+        #[cfg(target_os = "macos")]
+        "/opt/homebrew/bin",
+        #[cfg(target_os = "macos")]
+        "/opt/homebrew/sbin",
+    ] {
+        let dir = std::path::PathBuf::from(sys);
+        if dir.is_dir() {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+/// Resolves and caches the user's effective `PATH` once per process on Unix so
+/// GUI launches (`.desktop`, Spotlight) still find tools from login profiles
+/// and common user tool directories.
+#[cfg(unix)]
+fn resolve_unix_path() -> &'static str {
+    static RESOLVED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    RESOLVED.get_or_init(|| {
+        let probed = std::env::var_os("SHELL")
+            .map(std::path::PathBuf::from)
+            .filter(|p| is_executable_file(p))
+            .and_then(|shell_path| {
+                let base = shell_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("");
+                unix_path_probe_args(base).and_then(|args| probe_shell_path(&shell_path, args))
+            })
+            .or_else(|| {
+                let fallback = Path::new(detect_unix_shell().path());
+                probe_shell_path(fallback, &["-l", "-c", POSIX_PATH_PROBE_CMD])
+            });
+
+        let current = std::env::var("PATH").unwrap_or_default();
+        let mut groups = Vec::new();
+        if let Some(ref p) = probed {
+            groups.push(p.as_str());
+        }
+        groups.push(current.as_str());
+        let extra = fallback_unix_path_dirs();
+        merge_unix_paths(&groups, &extra)
     })
 }
 
@@ -194,8 +381,51 @@ pub fn installed() -> Vec<ShellChoice> {
 /// batching that way keeps a noisy build from becoming one event per line.
 const READ_BYTES: usize = 8 * 1024;
 
+/// Unified exit status returned by both standard `tokio::process::Child` and
+/// sandboxed backend handles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChildExit {
+    code: Option<i32>,
+}
+
+impl ChildExit {
+    pub fn code(self) -> Option<i32> {
+        self.code
+    }
+
+    pub fn success(self) -> bool {
+        self.code == Some(0)
+    }
+}
+
+/// Process handle returned by [`spawn`] and [`spawn_in_sandbox`].
+pub enum ChildHandle {
+    Tokio(Child),
+    Sandboxed(Box<dyn yaca_sandbox::SandboxedWait>),
+}
+
+impl ChildHandle {
+    pub async fn wait(&mut self) -> std::io::Result<ChildExit> {
+        match self {
+            ChildHandle::Tokio(child) => {
+                let status = child.wait().await?;
+                Ok(ChildExit {
+                    code: status.code(),
+                })
+            }
+            ChildHandle::Sandboxed(waiter) => {
+                let code = waiter
+                    .wait()
+                    .await
+                    .map_err(|e| std::io::Error::other(e.to_string()))?;
+                Ok(ChildExit { code })
+            }
+        }
+    }
+}
+
 pub struct Spawned {
-    pub child: Child,
+    pub child: ChildHandle,
     /// `None` only if the child ended between spawn and this call.
     pub pid: Option<u32>,
     /// stdout and stderr merged, the way a terminal shows them. Closes when
@@ -204,6 +434,41 @@ pub struct Spawned {
     /// Windows Job Object guarding this process tree; closing on drop kills
     /// any remaining descendants immediately (no-op on non-Windows).
     pub job: Option<super::job::JobGuard>,
+    /// Optional kill hook invoked when stopping a sandboxed background process.
+    pub kill_hook: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// Spawns `command` inside the session's active [`super::sandbox::SessionSandbox`].
+/// Fail-closed: never falls back to the bare host shell on error.
+pub fn spawn_in_sandbox(
+    sandbox: &std::sync::Arc<super::sandbox::SessionSandbox>,
+    command: &str,
+    cwd: &Path,
+) -> std::io::Result<Spawned> {
+    let proc = sandbox.spawn_command(command, cwd)?;
+    let pid = proc.pid;
+    let slot_index = sandbox.slot_index();
+    let audit_out = sandbox.audit().clone();
+    let audit_err = sandbox.audit().clone();
+
+    // Drop stdin immediately so commands never hang waiting for interactive input.
+    drop(proc.stdin);
+
+    let (tx, output) = mpsc::channel(64);
+    tokio::spawn(pump_audited(proc.stdout, tx.clone(), audit_out, slot_index, "stdout", pid));
+    tokio::spawn(pump_audited(proc.stderr, tx, audit_err, slot_index, "stderr", pid));
+
+    let sb_kill = sandbox.clone();
+    let kill_hook: std::sync::Arc<dyn Fn() + Send + Sync> =
+        std::sync::Arc::new(move || sb_kill.kill_active());
+
+    Ok(Spawned {
+        child: ChildHandle::Sandboxed(proc.waiter),
+        pid,
+        output,
+        job: None,
+        kill_hook: Some(kill_hook),
+    })
 }
 
 pub fn spawn(shell: Shell, command: &str, cwd: &Path) -> std::io::Result<Spawned> {
@@ -261,7 +526,14 @@ fn spawn_with_sandbox(
         } else {
             Stdio::null()
         })
-        .envs(env.iter().copied())
+        // Ask CLI tools for plain text by default so escape codes do not bloat
+        // model context or clutter the feed. Explicit caller `env` overrides win.
+        .env("NO_COLOR", "1")
+        .env("FORCE_COLOR", "0")
+        .env("CLICOLOR", "0");
+    #[cfg(unix)]
+    cmd.env("PATH", resolve_unix_path());
+    cmd.envs(env.iter().copied())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         // The runtime shutting down must not leave commands behind.
@@ -295,10 +567,11 @@ fn spawn_with_sandbox(
     }
 
     Ok(Spawned {
-        child,
+        child: ChildHandle::Tokio(child),
         pid,
         output,
         job,
+        kill_hook: None,
     })
 }
 
@@ -437,6 +710,28 @@ async fn pump<R: AsyncRead + Unpin + Send + 'static>(mut src: R, tx: mpsc::Sende
     }
 }
 
+async fn pump_audited<R: AsyncRead + Unpin + Send + 'static>(
+    mut src: R,
+    tx: mpsc::Sender<Vec<u8>>,
+    audit: std::sync::Arc<yaca_sandbox::AuditLog>,
+    slot_index: Option<u32>,
+    stream: &'static str,
+    pid: Option<u32>,
+) {
+    let mut buf = vec![0u8; READ_BYTES];
+    loop {
+        match src.read(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => {
+                audit.record_io(slot_index, stream, pid, &buf[..n]);
+                if tx.send(buf[..n].to_vec()).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
@@ -566,5 +861,71 @@ mod tests {
             bytes.extend(chunk);
         }
         assert_eq!(String::from_utf8_lossy(&bytes).trim(), "5");
+    }
+
+    #[tokio::test]
+    async fn color_disabling_env_vars_are_passed_to_child_processes() {
+        let (code, out) = run("Write-Output \"$env:NO_COLOR|$env:FORCE_COLOR|$env:CLICOLOR\"").await;
+        assert_eq!(code, Some(0), "{out}");
+        assert_eq!(out.trim(), "1|0|0");
+    }
+}
+
+#[cfg(test)]
+mod unix_path_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn chooses_probe_args_per_shell_basename() {
+        for sh in ["bash", "zsh", "sh", "dash", "ksh"] {
+            let args = unix_path_probe_args(sh).expect(sh);
+            assert_eq!(args, ["-l", "-c", POSIX_PATH_PROBE_CMD]);
+        }
+        assert_eq!(
+            unix_path_probe_args("fish"),
+            Some(["-l", "-c", FISH_PATH_PROBE_CMD].as_slice())
+        );
+        assert_eq!(unix_path_probe_args("nu"), None);
+        assert_eq!(unix_path_probe_args("nushell"), None);
+        assert_eq!(unix_path_probe_args("elvish"), None);
+    }
+
+    #[test]
+    fn extracts_marked_path_and_ignores_rc_noise() {
+        let noisy = "fastfetch banner\nnvm warning\n__YACA_PATH__/home/u/.cargo/bin:/usr/bin__YACA_PATH__\nbye\n";
+        assert_eq!(
+            extract_marked_path(noisy),
+            Some("/home/u/.cargo/bin:/usr/bin")
+        );
+        assert_eq!(extract_marked_path("no markers here"), None);
+        assert_eq!(extract_marked_path("__YACA_PATH__unclosed"), None);
+        assert_eq!(extract_marked_path("__YACA_PATH____YACA_PATH__"), None);
+        assert_eq!(
+            extract_marked_path("__YACA_PATH__/usr/bin\n/bin__YACA_PATH__"),
+            None
+        );
+        assert_eq!(
+            extract_marked_path("__YACA_PATH__/usr/bin\0/bin__YACA_PATH__"),
+            None
+        );
+    }
+
+    #[test]
+    fn merges_and_deduplicates_paths_preserving_order() {
+        let merged = merge_unix_paths(
+            &[
+                "/home/u/.cargo/bin::/usr/local/bin:/usr/bin",
+                "/usr/bin:/home/u/.local/bin:/bin",
+            ],
+            &[
+                PathBuf::from("/home/u/.local/bin"),
+                PathBuf::from("/home/u/.bun/bin"),
+            ],
+        );
+        assert_eq!(
+            merged,
+            "/home/u/.cargo/bin:/usr/local/bin:/usr/bin:/home/u/.local/bin:/bin:/home/u/.bun/bin"
+        );
     }
 }

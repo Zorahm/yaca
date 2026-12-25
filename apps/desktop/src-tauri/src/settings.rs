@@ -25,6 +25,7 @@ use crate::prefs::Preferences;
 use crate::startup::Startup;
 
 const FILE: &str = "settings.json";
+static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -57,14 +58,22 @@ fn lenient<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Startup>,
 
 impl AppSettings {
     pub fn load(dir: &Path) -> Self {
-        let mut settings: AppSettings = fs::read_to_string(dir.join(FILE))
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
+        Self::load_strict(dir).unwrap_or_default()
+    }
+
+    /// Reads `settings.json`, returning defaults only when missing (`NotFound`).
+    /// Read/sharing/JSON errors propagate so RMW callers never overwrite valid settings.
+    pub fn load_strict(dir: &Path) -> io::Result<Self> {
+        let mut settings: AppSettings = match fs::read_to_string(dir.join(FILE)) {
+            Ok(text) => serde_json::from_str(&text)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => AppSettings::default(),
+            Err(err) => return Err(err),
+        };
         if let Some(one) = settings.last_project.take() {
             settings.remember_project(one);
         }
-        settings
+        Ok(settings)
     }
 
     /// The remembered projects that are still on disk, freshest first.
@@ -128,11 +137,7 @@ impl AppSettings {
         self.last_startup = None;
     }
 
-    /// Written through a unique temporary file under a lock so concurrent
-    /// saves never corrupt `settings.json` or race on one `.tmp` path.
-    pub fn save(&self, dir: &Path) -> io::Result<()> {
-        static SAVE_LOCK: Mutex<()> = Mutex::new(());
-        let _guard = SAVE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    fn save_locked(&self, dir: &Path) -> io::Result<()> {
         fs::create_dir_all(dir)?;
         let text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
@@ -141,6 +146,45 @@ impl AppSettings {
         temp.persist(dir.join(FILE))
             .map(|_| ())
             .map_err(|e| e.error)
+    }
+
+    /// Written through a unique temporary file under a lock so concurrent
+    /// saves never corrupt `settings.json` or race on one `.tmp` path.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn save(&self, dir: &Path) -> io::Result<()> {
+        let _guard = SETTINGS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        self.save_locked(dir)
+    }
+
+    /// Serializes a load-modify-save cycle across threads in this process and
+    /// refuses to overwrite an unreadable or malformed `settings.json`.
+    pub fn update<R>(dir: &Path, f: impl FnOnce(&mut AppSettings) -> R) -> io::Result<(Self, R)> {
+        let _guard = SETTINGS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut settings = Self::load_strict(dir)?;
+        let before = settings.clone();
+        let out = f(&mut settings);
+        if settings != before {
+            settings.save_locked(dir)?;
+        }
+        Ok((settings, out))
+    }
+
+    /// Serializes a fallible load-modify-save cycle, skipping writes on `Err`.
+    pub fn try_update<R, E>(
+        dir: &Path,
+        f: impl FnOnce(&mut AppSettings) -> Result<R, E>,
+    ) -> Result<(Self, R), String>
+    where
+        E: std::fmt::Display,
+    {
+        let _guard = SETTINGS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut settings = Self::load_strict(dir).map_err(|e| e.to_string())?;
+        let before = settings.clone();
+        let out = f(&mut settings).map_err(|e| e.to_string())?;
+        if settings != before {
+            settings.save_locked(dir).map_err(|e| e.to_string())?;
+        }
+        Ok((settings, out))
     }
 }
 
@@ -269,13 +313,12 @@ mod tests {
     /// cannot read is dropped without taking the project list with it.
     #[test]
     fn the_last_startup_survives_a_save_and_a_broken_one_is_dropped() {
-        use yaca_core::{Effort, Mode, Profile};
+        use yaca_core::{Effort, Mode};
 
         let dir = temp_dir();
         let one = project(&dir, "one");
         let startup = Startup {
             mode: Mode::Auto,
-            profile: Profile::Chat,
             provider: "mimo".into(),
             model: "mimo-v2.6-flash".into(),
             effort: Effort::Medium,
@@ -288,7 +331,7 @@ mod tests {
 
         let json = serde_json::json!({
             "projects": [one],
-            "lastStartup": { "mode": "someday", "profile": "code", "provider": "x", "model": "y", "effort": "max" },
+            "lastStartup": { "mode": "someday", "provider": "x", "model": "y", "effort": "max" },
         });
         fs::write(dir.join(FILE), json.to_string()).unwrap();
         let loaded = AppSettings::load(&dir);
@@ -313,6 +356,18 @@ mod tests {
         settings.save(&dir).unwrap();
         let text = fs::read_to_string(dir.join(FILE)).unwrap();
         assert!(!text.contains("lastProject"), "{text}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn update_refuses_to_overwrite_corrupt_settings_file() {
+        let dir = temp_dir();
+        let raw = "{ corrupt settings";
+        fs::write(dir.join(FILE), raw).unwrap();
+
+        let err = AppSettings::update(&dir, |s| s.remember_project(dir.join("p"))).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), raw);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

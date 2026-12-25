@@ -236,6 +236,16 @@ struct Scan {
 
 impl Scan {
     fn root(&mut self, root: &Root) {
+        // A manifest can point directly at one skill directory (`./skills/pdf`)
+        // instead of a parent folder containing multiple skills.
+        if root.dir.join(FILE).is_file() {
+            if let Some(dir_name) = root.dir.file_name().and_then(|n| n.to_str()) {
+                if !dir_name.starts_with('.') {
+                    self.skill(root, dir_name, root.dir);
+                }
+            }
+            return;
+        }
         let Ok(read) = std::fs::read_dir(root.dir) else {
             return;
         };

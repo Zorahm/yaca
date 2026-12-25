@@ -3,4 +3,4 @@
 /**
  * The primary path stays stable so renaming a project never disconnects its journals.
  */
-export type ProjectEntry = { path: string, name: string, folders: Array<string>, };
+export type ProjectEntry = { path: string, name: string, folders: Array<string>, pinned: boolean, };

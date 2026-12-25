@@ -95,6 +95,12 @@ impl Tool for $kind {
         &[Intent::Plan, Intent::Agent]
     }
 
+    fn concurrent(&self) -> bool {
+        // Reading multiple URLs changes nothing in the workspace and benefits
+        // directly from parallel fetching once permission is granted.
+        true
+    }
+
     fn target(&self, input: &Value) -> Option<String> {
         input["url"].as_str().map(str::to_owned)
     }
@@ -112,6 +118,8 @@ impl Tool for $kind {
     async fn run(&self, ctx: &ToolCtx, input: Value) -> Result<ToolOutput, ToolError> {
         let prompt = if $summarize { Some(input["prompt"].as_str().map(str::trim).filter(|p| !p.is_empty()).ok_or_else(|| ToolError::failed("missing prompt"))?) } else { None };
         let start = parse(&input)?;
+
+        check_url_safety(ctx, &start).await?;
 
         // Before the first request for the page: robots.txt tells where
         // to go, and asking for it after fetching is too late (§10).
@@ -189,6 +197,16 @@ impl Tool for $kind {
 web_fetch!(WebFetch, false);
 web_fetch!(SummarizingWebFetch, true);
 
+async fn check_url_safety(ctx: &ToolCtx, url: &Url) -> Result<(), ToolError> {
+    #[cfg(test)]
+    if ctx.allow_private_net {
+        return Ok(());
+    }
+    #[cfg(not(test))]
+    let _ = ctx;
+    net::check_ssrf(url).await
+}
+
 /// Walks the redirect chain by hand and returns the response that ends it,
 /// together with the URL it actually came from.
 ///
@@ -198,15 +216,16 @@ web_fetch!(SummarizingWebFetch, true);
 /// address travels to the model so it can ask for it properly.
 async fn follow(ctx: &ToolCtx, start: Url) -> Result<(Url, reqwest::Response), ToolError> {
     let mut url = start.clone();
+    check_url_safety(ctx, &url).await?;
 
     for _ in 0..=MAX_REDIRECTS {
         ctx.check_cancelled()?;
 
-        let response = net::client()
-            .get(url.clone())
-            .send()
-            .await
-            .map_err(|e| ToolError::failed(format!("failed to fetch {}: {e}", host(&url))))?;
+        let req = net::client_for(ctx).get(url.clone()).send();
+        let response = tokio::select! {
+            _ = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
+            res = req => res.map_err(|e| ToolError::failed(format!("failed to fetch {}: {e}", host(&url))))?,
+        };
 
         if !response.status().is_redirection() {
             return Ok((url, response));
@@ -224,19 +243,21 @@ async fn follow(ctx: &ToolCtx, start: Url) -> Result<(Url, reqwest::Response), T
                 ))
             })?;
 
-        // An internal redirect leads to another path, and rules are written
-        // on paths: an allowed address could lead to a disallowed one.
-        if ctx.respect_robots && host(&next) == host(&start) {
-            robots::check(ctx, &next).await?;
-        }
-
-        if host(&next) != host(&start) {
+        if !net::same_origin_or_https_upgrade(&start, &next) {
             return Err(ToolError::Rejected(format!(
-                "redirect from {} to another host: {next}. Permission was granted for {}. \
+                "redirect from {} to another origin: {next}. Permission was granted for {}. \
                  Repeat the call with the new URL if needed.",
                 host(&start),
                 host(&start)
             )));
+        }
+
+        check_url_safety(ctx, &next).await?;
+
+        // An internal redirect leads to another path, and rules are written
+        // on paths: an allowed address could lead to a disallowed one.
+        if ctx.respect_robots {
+            robots::check(ctx, &next).await?;
         }
 
         url = next;
@@ -344,11 +365,25 @@ mod tests {
         response("200 OK", &[("Content-Type", "text/plain")], body)
     }
 
+    fn local_ctx(dir: &TempDir) -> (ToolCtx, std::sync::Arc<Workspace>) {
+        let (mut ctx, ws) = ctx_for(dir);
+        ctx.allow_private_net = true;
+        (ctx, ws)
+    }
+
+    fn local_ctx_with_events(
+        dir: &TempDir,
+    ) -> (ToolCtx, tokio::sync::broadcast::Receiver<AgentEvent>) {
+        let (mut ctx, rx) = ctx_with_events(dir);
+        ctx.allow_private_net = true;
+        (ctx, rx)
+    }
+
     #[tokio::test]
     async fn summarizes_the_page_using_the_callers_instruction() {
         let base = serve(vec![html("<p>Original page facts.</p>")]).await;
         let dir = TempDir::new();
-        let (mut ctx, _ws) = ctx_for(&dir);
+        let (mut ctx, _ws) = local_ctx(&dir);
         ctx.respect_robots = false;
         let ledger = std::sync::Arc::new(crate::session::subagent::Ledger::default());
         ctx.aside_ledger = Some(ledger.clone());
@@ -399,7 +434,7 @@ mod tests {
         )
         .await;
         let dir = TempDir::new();
-        let (ctx, _ws) = ctx_for(&dir);
+        let (ctx, _ws) = local_ctx(&dir);
 
         let err = WebFetch
             .run(&ctx, json!({ "url": format!("{base}/private/page") }))
@@ -423,7 +458,7 @@ mod tests {
         )
         .await;
         let dir = TempDir::new();
-        let (ctx, _ws) = ctx_for(&dir);
+        let (ctx, _ws) = local_ctx(&dir);
 
         let out = WebFetch
             .run(&ctx, json!({ "url": format!("{base}/public") }))
@@ -439,7 +474,7 @@ mod tests {
     async fn the_setting_turns_the_whole_check_off() {
         let (base, seen) = serve_seen(vec![html("<p>secret</p>")]).await;
         let dir = TempDir::new();
-        let (mut ctx, _ws) = ctx_for(&dir);
+        let (mut ctx, _ws) = local_ctx(&dir);
         ctx.respect_robots = false;
 
         let out = WebFetch
@@ -469,7 +504,7 @@ mod tests {
         )
         .await;
         let dir = TempDir::new();
-        let (ctx, _ws) = ctx_for(&dir);
+        let (ctx, _ws) = local_ctx(&dir);
 
         let out = WebFetch
             .run(&ctx, json!({ "url": format!("{base}/page") }))
@@ -488,7 +523,7 @@ mod tests {
         )
         .await;
         let dir = TempDir::new();
-        let (ctx, _ws) = ctx_for(&dir);
+        let (ctx, _ws) = local_ctx(&dir);
 
         for path in ["one", "two"] {
             WebFetch
@@ -512,7 +547,7 @@ mod tests {
     async fn the_request_names_yaca_in_its_user_agent() {
         let (base, seen) = serve_seen(vec![html("<p>Text.</p>")]).await;
         let dir = TempDir::new();
-        let (ctx, _ws) = ctx_for(&dir);
+        let (ctx, _ws) = local_ctx(&dir);
 
         WebFetch
             .run(&ctx, json!({ "url": format!("{base}/page") }))
@@ -533,7 +568,7 @@ mod tests {
     async fn a_page_reaches_the_model_as_markdown_under_a_warning() {
         let base = serve(vec![html("<h1>Heading</h1><p>Text.</p>")]).await;
         let dir = TempDir::new();
-        let (ctx, _ws) = ctx_for(&dir);
+        let (ctx, _ws) = local_ctx(&dir);
 
         let out = WebFetch
             .run(&ctx, json!({ "url": format!("{base}/page") }))
@@ -554,7 +589,7 @@ mod tests {
         // gibberish in the feed.
         let base = serve(vec![html("<h1>Heading</h1>")]).await;
         let dir = TempDir::new();
-        let (ctx, mut events) = ctx_with_events(&dir);
+        let (ctx, mut events) = local_ctx_with_events(&dir);
 
         WebFetch.run(&ctx, json!({ "url": base })).await.unwrap();
 
@@ -576,7 +611,7 @@ mod tests {
         ])
         .await;
         let dir = TempDir::new();
-        let (ctx, _ws) = ctx_for(&dir);
+        let (ctx, _ws) = local_ctx(&dir);
 
         let out = WebFetch.run(&ctx, json!({ "url": base })).await.unwrap();
 
@@ -594,7 +629,7 @@ mod tests {
         )])
         .await;
         let dir = TempDir::new();
-        let (ctx, _ws) = ctx_for(&dir);
+        let (ctx, _ws) = local_ctx(&dir);
 
         let err = WebFetch
             .run(&ctx, json!({ "url": base }))
@@ -610,7 +645,7 @@ mod tests {
     async fn a_redirect_without_a_location_fails() {
         let base = serve(vec![response("302 Found", &[], "")]).await;
         let dir = TempDir::new();
-        let (ctx, _ws) = ctx_for(&dir);
+        let (ctx, _ws) = local_ctx(&dir);
 
         let err = WebFetch
             .run(&ctx, json!({ "url": base }))
@@ -623,7 +658,7 @@ mod tests {
     async fn an_error_status_is_a_failure_naming_the_host() {
         let base = serve(vec![response("404 Not Found", &[], "nope")]).await;
         let dir = TempDir::new();
-        let (ctx, _ws) = ctx_for(&dir);
+        let (ctx, _ws) = local_ctx(&dir);
 
         let err = WebFetch
             .run(&ctx, json!({ "url": base }))
@@ -642,7 +677,7 @@ mod tests {
         )])
         .await;
         let dir = TempDir::new();
-        let (ctx, _ws) = ctx_for(&dir);
+        let (ctx, _ws) = local_ctx(&dir);
 
         let err = WebFetch
             .run(&ctx, json!({ "url": base }))
@@ -701,5 +736,22 @@ mod tests {
         assert!(WebFetch
             .permission(&ws, &json!({ "url": "ftp://example.com" }))
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn private_and_loopback_urls_are_rejected_by_ssrf() {
+        let dir = TempDir::new();
+        let (ctx, _ws) = ctx_for(&dir);
+
+        for url in [
+            "http://127.0.0.1:8080/secret",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/internal",
+            "http://localhost/admin",
+            "http://[::1]:9000/",
+        ] {
+            let err = WebFetch.run(&ctx, json!({ "url": url })).await.unwrap_err();
+            assert!(matches!(err, ToolError::Rejected(_)), "{url}: {err:?}");
+        }
     }
 }

@@ -6,13 +6,19 @@
 //! appear, and the boundary is drawn now rather than when it is needed.
 
 pub mod anthropic;
+pub mod chatgpt_oauth;
+pub mod cloud;
+pub mod fallback;
 mod http;
 pub mod mock;
 pub mod models;
 pub mod openai;
+pub mod openrouter;
 pub mod registry;
+pub mod responses;
 pub mod sse;
 pub mod systemone;
+pub mod vertex_pacer;
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -33,6 +39,11 @@ pub trait Provider: Send + Sync {
     fn name(&self) -> &str;
 
     async fn stream(&self, req: ProviderRequest) -> Result<ProviderStream, ProviderError>;
+
+    /// Notifies a rate-limited provider (e.g. Google Vertex adaptive pacer)
+    /// of the scheduled retry backoff so concurrent callers share one cooldown
+    /// without double-sleeping the retrying task.
+    fn on_rate_limit(&self, _backoff: std::time::Duration) {}
 }
 
 /// Provider built from its description.
@@ -41,6 +52,11 @@ pub trait Provider: Send + Sync {
 /// a gateway without authorization must not require a key it does not have
 /// (see `ProviderSpec::needs_key`).
 pub fn build(spec: registry::ProviderSpec) -> Arc<dyn Provider> {
+    if spec.is_chatgpt_subscription() {
+        if let Ok(dir) = registry::config_dir() {
+            return Arc::new(responses::ResponsesProvider::chatgpt_oauth(spec, dir));
+        }
+    }
     let key = spec
         .needs_key()
         .then(|| crate::secrets::api_key(&spec.id).0)
@@ -63,6 +79,7 @@ pub fn build_with_key(spec: registry::ProviderSpec, key: Option<String>) -> Arc<
     match spec.protocol {
         registry::Protocol::Anthropic => Arc::new(anthropic::AnthropicProvider::new(spec, key)),
         registry::Protocol::OpenAi => Arc::new(openai::OpenAiProvider::new(spec, key)),
+        registry::Protocol::Decision => Arc::new(systemone::DecisionOnlyProvider::new(spec)),
     }
 }
 
@@ -135,6 +152,10 @@ pub enum ProviderEvent {
     /// Exact dollar cost reported by the provider for this response.
     Cost {
         usd: f64,
+    },
+    /// Actual upstream inference provider reported by a gateway (e.g. OpenRouter).
+    InferenceProvider {
+        provider: String,
     },
     /// Usage of a separate routing request; it does not occupy the main context.
     AsideUsage {

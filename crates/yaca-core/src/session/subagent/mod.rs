@@ -37,7 +37,6 @@ use crate::event::{AgentEvent, TsMillis};
 use crate::id::{CallId, SubagentId, TurnId};
 use crate::intent::Intent;
 use crate::message::{strip_thinking, ContentBlock, Message};
-use crate::profile::Profile;
 use crate::provider::ProviderRequest;
 use crate::usage::{Pricing, SpendKind, TokenCounts};
 
@@ -87,19 +86,35 @@ pub type LedgerEntry = (SpendKind, TokenCounts, Pricing, Option<f64>);
 /// They write here tagged by category, and the worker counts it once the batch
 /// is back.
 #[derive(Debug, Default)]
-pub struct Ledger(Mutex<Vec<LedgerEntry>>);
+pub struct Ledger {
+    entries: Mutex<Vec<LedgerEntry>>,
+    budget: Option<Arc<crate::session::budget::BudgetTracker>>,
+}
 
 impl Ledger {
+    pub(crate) fn with_budget(budget: Arc<crate::session::budget::BudgetTracker>) -> Self {
+        Ledger {
+            entries: Mutex::default(),
+            budget: Some(budget),
+        }
+    }
+
     pub fn add(&self, counts: TokenCounts, pricing: Pricing, cost: Option<f64>) {
         self.add_as(SpendKind::Subagent, counts, pricing, cost);
     }
 
     pub fn add_as(&self, kind: SpendKind, counts: TokenCounts, pricing: Pricing, cost: Option<f64>) {
-        self.0.lock().unwrap().push((kind, counts, pricing, cost));
+        if let Some(budget) = &self.budget {
+            budget.record(counts, pricing, cost);
+        }
+        self.entries
+            .lock()
+            .unwrap()
+            .push((kind, counts, pricing, cost));
     }
 
     pub fn take(&self) -> Vec<LedgerEntry> {
-        std::mem::take(&mut *self.0.lock().unwrap())
+        std::mem::take(&mut *self.entries.lock().unwrap())
     }
 }
 
@@ -287,6 +302,49 @@ impl Subagents {
         })
     }
 
+    /// Runs a fresh-context ephemeral subagent using an inline [`AgentDef`]
+    /// without persisting it into the session's named agent list (used by
+    /// Yaca Verify strict mode for black-box read-only validation).
+    pub(crate) async fn run_ephemeral(
+        &self,
+        def: &AgentDef,
+        task: String,
+        cancel: &CancellationToken,
+    ) -> Result<String, ToolError> {
+        let id = SubagentId::new();
+        let mut session = SubagentSession::new(
+            id.clone(),
+            Some(def.name.clone()),
+            ModelPick::Default,
+            None,
+            Arc::new(self.sender.ws.fork()),
+        );
+        let registry = self
+            .sender
+            .registry
+            .delegated()
+            .only(|tool| crate::agents::allows(def, tool));
+        let me = Caller {
+            registry: Arc::new(registry),
+            ws: session.ws.clone(),
+            under: Some(self.row.clone()),
+            model: session.model.clone(),
+            ..self.sender.clone()
+        };
+        me.emit(AgentEvent::SubagentMessage {
+            subagent_id: id,
+            call_id: self.row.clone(),
+            agent: Some(def.name.clone()),
+            title: self.title.clone(),
+            text: task.clone(),
+            at: TsMillis::now(),
+        });
+        session
+            .history
+            .push(Message::user_text(format_lead_message(&task)));
+        self.run_loop(&me, &mut session, Some(def), cancel).await
+    }
+
     /// Executes one lead-agent message inside a prepared subagent conversation.
     pub(crate) async fn execute(
         &self,
@@ -329,7 +387,6 @@ impl Subagents {
 
         let me = Caller {
             registry: Arc::new(registry),
-            loaded_tools: session.loaded_tools.clone(),
             ws: session.ws.clone(),
             under: Some(self.row.clone()),
             model: session.model.clone(),
@@ -382,7 +439,7 @@ impl Subagents {
         let mut returns = 0;
         let mut spent = TokenCounts::default();
         let additional_roots = me.ws.additional_text();
-        let mut cached_system: Option<(Intent, Profile, String)> = None;
+        let mut cached_system: Option<(Intent, String)> = None;
 
         for step in 1..=MAX_STEPS + 1 {
             if cancel.is_cancelled() {
@@ -400,33 +457,22 @@ impl Subagents {
             {
                 return Err(ToolError::failed(reason));
             }
-            let loaded = session.loaded_tools.lock().unwrap().clone();
-            // The reasoning so far was produced under the other mode's prompt
-            // and tools, and a model that binds it to that prefix rejects the
-            // history once the prefix moves (`binding`). The profile and newly
-            // loaded tool schemas move the prefix the same way.
-            if session
-                .bound_to
-                .is_some_and(|was| was != (intent, state.profile, loaded.len()))
-            {
-                strip_thinking(&mut session.history);
-            }
-            session.bound_to = Some((intent, state.profile, loaded.len()));
-
             let system = match &cached_system {
-                Some((ci, cp, text)) if (*ci, *cp) == (intent, state.profile) => text.clone(),
+                Some((ci, text)) if *ci == intent => text.clone(),
                 _ => {
-                    let caps = prompt::PromptCapabilities::from_registry_with_defer(
+                    let mut caps = prompt::PromptCapabilities::from_registry(
                         &me.registry,
                         intent,
-                        state.profile,
                         shared.sandbox,
-                        shared.defer_tools,
                     );
+                    if let Some(runtime) = &shared.sandbox_runtime {
+                        caps.sandbox_shell =
+                            Some(prompt::SandboxShellKind::from_shell(runtime.shell()));
+                        caps.sandbox_network = Some(runtime.network_mode());
+                    }
                     let built = prompt::build_subagent(&prompt::SubagentPrompt {
                         project_root: me.ws.root(),
                         intent,
-                        profile: state.profile,
                         shell: shared.shell,
                         caps,
                         co_author_commits: shared.co_author_commits,
@@ -439,20 +485,32 @@ impl Subagents {
                         agent: def,
                         mcp_notes: me.mcp_notes.as_deref(),
                     });
-                    cached_system = Some((intent, state.profile, built.clone()));
+                    cached_system = Some((intent, built.clone()));
                     built
                 }
             };
+            let tools = me.registry.schemas(intent);
+            let fp = crate::session::binding::fingerprint(&model.id, &system, &tools);
+            if session.bound_to.as_ref() != Some(&fp) {
+                strip_thinking(&mut session.history);
+                session.bound_to = Some(fp);
+            }
+
+            if let Some((ver, note)) = shared.contract.note_if_changed(session.contract_version) {
+                session.contract_version = Some(ver);
+                if let Some(note) = note {
+                    session.history.push(Message::user_text(note));
+                }
+            }
 
             let mut messages = shared.shown_to(&model, &session.history);
+            crate::message::answer_dangling_calls(&mut messages);
             crate::message::merge_adjacent_roles(&mut messages);
             let request = ProviderRequest {
                 model: model.id.clone(),
                 system,
                 messages,
-                tools: me
-                    .registry
-                    .schemas_for(intent, state.profile, &loaded, shared.defer_tools),
+                tools,
                 max_tokens: model.max_output.min(MAX_OUTPUT_TOKENS),
                 effort: model.request_effort(state.effort),
                 thinking: model.supports_thinking,
@@ -464,12 +522,10 @@ impl Subagents {
             shared
                 .ledger
                 .add_as(SpendKind::Subagent, done.usage, price, done.cost);
-            shared.budget.record(done.usage, price, done.cost);
             for &(counts, price, cost) in &done.aside_usage {
                 shared
                     .ledger
                     .add_as(SpendKind::Decision, counts, price, cost);
-                shared.budget.record(counts, price, cost);
                 spent.add(counts);
             }
             spent.add(done.usage);
@@ -479,7 +535,12 @@ impl Subagents {
             });
 
             let said = text_of(&done.blocks);
-            if !done.blocks.is_empty() {
+            let spoke = !said.trim().is_empty();
+            let cut_without_answer =
+                done.stop_reason == crate::event::StopReason::MaxTokens
+                    && done.calls.is_empty()
+                    && !spoke;
+            if !done.blocks.is_empty() && !cut_without_answer {
                 session.history.push(Message::assistant(done.blocks));
             }
             if done.calls.is_empty() {
@@ -533,11 +594,26 @@ impl Subagents {
             Err(err) => return Err(failed(err)),
         };
 
+        let record_partial = |acc: Accumulator| {
+            let partial = acc.finish();
+            let price = me
+                .shared
+                .pricing_of(partial.routed.as_ref(), me.model().effective_pricing());
+            me.shared
+                .ledger
+                .add_as(SpendKind::Subagent, partial.usage, price, partial.cost);
+            for &(counts, p, c) in &partial.aside_usage {
+                me.shared.ledger.add_as(SpendKind::Decision, counts, p, c);
+            }
+        };
         let mut acc = Accumulator::new(self.turn.clone());
         loop {
             tokio::select! {
                 biased;
-                _ = cancel.cancelled() => return Err(ToolError::Cancelled),
+                _ = cancel.cancelled() => {
+                    record_partial(acc);
+                    return Err(ToolError::Cancelled);
+                }
                 item = stream.next() => match item {
                     None => break,
                     Some(Ok(event)) => {
@@ -566,7 +642,10 @@ impl Subagents {
                             }
                         }
                     },
-                    Some(Err(err)) => return Err(failed(err)),
+                    Some(Err(err)) => {
+                        record_partial(acc);
+                        return Err(failed(err));
+                    }
                 },
             }
         }

@@ -33,6 +33,7 @@ import {
   type SkillScopeFilter,
 } from "./contextFilter";
 import { MemoryTab, type MemoryEditorState } from "./MemoryTab";
+import { InspectorDrawer, SkillDocBody } from "./InspectorDrawer";
 import { compactPluginPath } from "./pluginPresentation";
 import "./context.css";
 
@@ -63,6 +64,7 @@ export function ContextSection({
   const [query, setQuery] = useState("");
   const [expandedCmd, setExpandedCmd] = useState<string | null>(null);
   const [memoryEditing, setMemoryEditing] = useState<MemoryEditorState | null>(null);
+  const [inspectedSkill, setInspectedSkill] = useState<SkillInfo | null>(null);
   const mounted = useRef(true);
   const loadSeq = useRef(0);
 
@@ -295,6 +297,7 @@ export function ContextSection({
                         <SkillCard
                           key={`${skill.scope}:${skill.path}:${skill.name}`}
                           skill={skill}
+                          onInspect={() => setInspectedSkill(skill)}
                         />
                       ))}
                     </div>
@@ -382,15 +385,53 @@ export function ContextSection({
           )}
         </>
       )}
+
+      <InspectorDrawer
+        open={inspectedSkill !== null}
+        title={inspectedSkill?.name ?? ""}
+        subtitle={
+          inspectedSkill
+            ? `${t(SCOPE_LABEL[inspectedSkill.scope])} · ${t(skillInvocationKey(inspectedSkill))}`
+            : undefined
+        }
+        onClose={() => setInspectedSkill(null)}
+      >
+        {inspectedSkill && (
+          <SkillDocBody
+            target={{ kind: "context", name: inspectedSkill.name, scope: inspectedSkill.scope }}
+            project={project}
+            fallbackDescription={inspectedSkill.description}
+            fallbackPath={inspectedSkill.path}
+          />
+        )}
+      </InspectorDrawer>
     </div>
   );
 }
 
-function SkillCard({ skill }: { skill: SkillInfo }) {
+function SkillCard({
+  skill,
+  onInspect,
+}: {
+  skill: SkillInfo;
+  onInspect: () => void;
+}) {
   const { copied, copy } = useCopy();
   const displayPath = compactPluginPath(skill.path);
   return (
-    <article className="ctx-skill-card" aria-label={skill.name}>
+    <article
+      className="ctx-skill-card ctx-skill-card-clickable"
+      aria-label={skill.name}
+      role="button"
+      tabIndex={0}
+      onClick={onInspect}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onInspect();
+        }
+      }}
+    >
       <div className="ctx-skill-head">
         <span className="ctx-skill-title">{skill.name}</span>
         <Badge tone="neutral">{t(SCOPE_LABEL[skill.scope])}</Badge>
@@ -402,7 +443,10 @@ function SkillCard({ skill }: { skill: SkillInfo }) {
           className="ctx-path-btn"
           title={skill.path}
           aria-label={`${t("proj.skills_copy_path")}: ${skill.path}`}
-          onClick={() => copy(skill.path)}
+          onClick={(e) => {
+            e.stopPropagation();
+            copy(skill.path);
+          }}
         >
           <span className="ctx-path-text">{copied ? t("feed.copied") : displayPath}</span>
           <span className={`ctx-path-icon${copied ? " copied" : ""}`} aria-hidden="true">

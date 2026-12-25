@@ -31,6 +31,8 @@ fn typed_setup(url: String, chat: Arc<MockProvider>) -> DecisionSetup {
                 base_url: url,
                 headers: Default::default(),
                 models: Vec::new(),
+                openrouter_routing: None,
+                priority_paygo: false,
             },
             Some("test-key".into()),
         ))),
@@ -125,11 +127,7 @@ async fn the_tool_is_in_the_request_only_when_there_is_a_small_model() {
         until(&mut rx, is_turn_over).await;
 
         let first = agent.seen.lock().unwrap()[0].clone();
-        first
-            .tools
-            .iter()
-            .find(|t| t.name == "ToolSearch")
-            .is_some_and(|t| t.description.contains("- Decision:"))
+        first.tools.iter().any(|t| t.name == "Decision")
     };
 
     let small = Arc::new(MockProvider::text("unused"));

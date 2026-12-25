@@ -8,6 +8,7 @@ import {
   apiKeySource,
   discoverModels,
   forgetApiKey,
+  providers as registry,
   setApiKey,
   type Asked,
   type ModelInfo,
@@ -22,6 +23,7 @@ import {
   type KeyState,
   type ProviderDraft,
 } from "./provider";
+import { isCloudPlatformProvider } from "../../core/provider";
 
 const SETTLE_MS = 700;
 
@@ -124,6 +126,7 @@ export function useProviderForm({
   // --- models --------------------------------------------------------------
 
   const [modelsBusy, setModelsBusy] = useState(false);
+  const [pickingCurrent, setPickingCurrent] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [modelsAnswered, setModelsAnswered] = useState(checkedAt !== undefined);
   const [modelsCheckedAt, setModelsCheckedAt] = useState(checkedAt);
@@ -149,7 +152,7 @@ export function useProviderForm({
             .map((header) => [header.name.trim(), header.value])
             .filter(([name]) => name !== ""),
         ),
-        models: [],
+        models: current.models,
       });
       if (!mounted.current || question !== asked.current) return;
       changeModelsRef.current(mergeAnswer(latest.current.models, models));
@@ -164,6 +167,27 @@ export function useProviderForm({
   }, []);
 
   const askForModels = useCallback(() => void ask(latest.current), [ask]);
+
+  const pickCurrentModels = useCallback(async () => {
+    const id = latest.current.id.trim();
+    if (!id || pickingCurrent) return;
+    setPickingCurrent(true);
+    setModelsError(null);
+    try {
+      await savingModels.current;
+      const updated = await registry.pickCurrent(id);
+      if (!mounted.current) return;
+      const next = updated.list.find((p) => p.id === id)?.models;
+      if (next) {
+        setDraft((now) => ({ ...now, models: next }));
+        setModelsSaveState("saved");
+      }
+    } catch (e) {
+      if (mounted.current) setModelsError(String(e));
+    } finally {
+      if (mounted.current) setPickingCurrent(false);
+    }
+  }, [pickingCurrent]);
 
   const reach = reachOf(draft);
   useEffect(() => {
@@ -303,8 +327,21 @@ export function useProviderForm({
     setError(null);
     try {
       await savingModels.current;
-      if (keyValue.trim()) {
-        const answer = await setApiKey(keyValue.trim(), spec.id);
+      const key = keyValue.trim();
+      const cloudReachChanged =
+        !isNew && isCloudPlatformProvider(spec) && reachOf(current) !== openedWith.current;
+      if (cloudReachChanged) {
+        if (!(await onSave(spec))) return;
+        if (key) {
+          await setApiKey(key, spec.id);
+          if (!mounted.current) return;
+          setKeyValue("");
+        }
+        if (mounted.current) onSaved();
+        return;
+      }
+      if (key) {
+        const answer = await setApiKey(key, spec.id);
         if (!mounted.current) return;
         setKeyValue("");
         const models = modelsIn(answer, spec.id);
@@ -329,6 +366,8 @@ export function useProviderForm({
     addHeader,
     removeHeader,
     askForModels,
+    pickCurrentModels,
+    pickingCurrent,
     modelsBusy,
     modelsError,
     modelsAnswered,

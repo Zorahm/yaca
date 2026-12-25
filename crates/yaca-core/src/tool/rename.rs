@@ -29,7 +29,6 @@ use crate::intent::Intent;
 use crate::lsp::format::locate;
 use crate::lsp::LspError;
 use crate::permission::{invariant, unsaved, PermissionNeed};
-use crate::profile::Profile;
 use crate::uri::path_of;
 use crate::workspace::Workspace;
 
@@ -84,11 +83,6 @@ impl Tool for Rename {
 
     fn intents(&self) -> &'static [Intent] {
         &[Intent::Agent]
-    }
-
-    /// A rename is a name in a codebase; a chat about documents has no symbols.
-    fn profiles(&self) -> &'static [Profile] {
-        &[Profile::Code]
     }
 
     fn target(&self, input: &Value) -> Option<String> {
@@ -362,6 +356,11 @@ fn plan(
             "the rename would change {rel}, which is asked about separately in every mode; \
              nothing was changed — edit it with Edit"
         )));
+    }
+    if let Some(contract) = &ctx.contract {
+        contract
+            .check_abs_path(ws, &abs, &rel, false)
+            .map_err(ToolError::rejected)?;
     }
     // The file the human was asked about carries its own warning. Any other
     // that a rollback would not restore is one they were never asked about.

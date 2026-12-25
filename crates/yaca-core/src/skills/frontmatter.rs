@@ -28,6 +28,9 @@ pub struct Header {
     pub fork: bool,
     /// Claude's `agent`: which named agent a forked skill runs as.
     pub agent: Option<String>,
+    /// `metadata.internal: true` (or top-level `internal: true`): hidden from
+    /// default discovery unless explicitly named via `--skill`.
+    pub internal: bool,
 }
 
 /// Splits a skill file into its header and its body, or says, in words for the
@@ -44,6 +47,9 @@ pub fn parse(text: &str) -> Result<(Header, &str), String> {
         return Err("header is not a set of key-value pairs".into());
     };
 
+    let internal = flag(&doc["internal"])
+        .or_else(|| flag(&doc["metadata"]["internal"]))
+        .unwrap_or(false);
     let header = Header {
         name: scalar(&doc["name"]),
         description: scalar(&doc["description"]),
@@ -51,6 +57,7 @@ pub fn parse(text: &str) -> Result<(Header, &str), String> {
         user_invocable: flag(&doc["user-invocable"]).unwrap_or(true),
         fork: scalar(&doc["context"]).is_some_and(|c| c.eq_ignore_ascii_case("fork")),
         agent: scalar(&doc["agent"]),
+        internal,
     };
     Ok((header, body))
 }

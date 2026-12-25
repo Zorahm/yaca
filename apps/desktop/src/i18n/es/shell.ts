@@ -1,6 +1,5 @@
 /**
- * Spanish strings: the frame of the window — sidebar, top bar, title bar,
- * menus, home screen.
+ * Spanish strings: window chrome, sidebar, top bar, title bar, menus, and home screen.
  */
 
 import type { shell as source } from "../ru/shell";
@@ -9,12 +8,15 @@ export const shell = {
   "side.new": "Nuevo chat",
   "side.projects": "Proyectos",
   "side.new_here": "Nuevo chat en este proyecto",
+  "side.new_no_project": "Nuevo chat sin proyecto",
   "side.toggle": "Barra lateral",
   "side.update_do": "Actualizar",
   "side.update_more": "Detalles",
+  "side.pin_project": "Fijar proyecto",
+  "side.unpin_project": "Desfijar proyecto",
   "side.forget": "Quitar proyecto",
-  "side.forget_busy": "Primero cierra los chats de este proyecto",
-  "side.no_projects": "Todavía no hay proyectos",
+  "side.forget_busy": "Cierra primero los chats de este proyecto",
+  "side.no_projects": "Aún no hay proyectos",
   "side.working": "Trabajando",
   "side.waiting": "Esperando respuesta",
   "side.close_chat": "Cerrar chat",
@@ -29,35 +31,35 @@ export const shell = {
   "panel.tab_mcp": "MCP",
   "panel.tab_lsp": "LSP",
   "panel.toggle": "Panel derecho",
-  "panel.resize": "Anchura del panel",
+  "panel.resize": "Ancho del panel",
   "panel.tab_agents": "Agentes",
-  "side.resize": "Anchura de la barra lateral",
-  "top.session_menu": "Menú de la sesión",
+  "panel.tab_contract": "Contrato",
+  "panel.tab_verify": "Verify",
+  "side.resize": "Ancho de la barra lateral",
+  "top.session_menu": "Menú de sesión",
   "top.untitled": "Nueva sesión",
   "top.rename_hint": "Doble clic para renombrar",
 
   "home.greeting": "¿Por dónde empezamos?",
   "home.greeting_named": "¿Por dónde empezamos, {name}?",
-  "home.pick_project": "Elegir proyecto",
+  "home.pick_project": "Seleccionar proyecto",
   "home.pick_title": "Proyecto",
-  "home.not_chosen": "sin elegir",
+  "home.not_chosen": "Ninguno seleccionado",
   "home.lead":
-    "Elige un proyecto, crea uno o empieza sin proyecto. Puedes cambiar el modo, el modelo y el esfuerzo antes del primer mensaje.",
-   "home.lead_chat":
-     "Escribe en qué necesitas ayuda y el agente empezará la conversación. El modo, el modelo y el esfuerzo se pueden cambiar antes del primer mensaje.",
-  "home.no_provider": "No hay proveedor.",
-  "home.no_provider_hint": "Añade una clave de modelo para poder escribir mensajes.",
+    "Abre o crea un proyecto, o empieza sin uno. Puedes cambiar el modo, el modelo y el nivel de razonamiento antes de tu primer mensaje.",
+  "home.no_provider": "Ningún proveedor configurado",
+  "home.no_provider_hint": "Agrega un proveedor de modelos y una clave API para empezar a chatear.",
 
   "title.minimize": "Minimizar",
   "title.maximize": "Maximizar",
   "title.restore": "Restaurar",
-  "title.close": "Ocultar en la bandeja del sistema",
+  "title.close": "Minimizar a la bandeja",
   "tray.open": "Abrir Yaca",
   "menu.help": "Ayuda",
   "menu.check_updates": "Buscar actualizaciones",
   "menu.about": "Acerca de Yaca",
 
-  "common.open_project": "Abrir un proyecto",
+  "common.open_project": "Abrir proyecto",
   "common.close": "Cerrar",
   "common.seconds": "{n} s",
 } satisfies Record<keyof typeof source, string>;

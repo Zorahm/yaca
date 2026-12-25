@@ -28,7 +28,7 @@ import {
 } from "react";
 
 import type { DiffLine, FileDiff, Span } from "../core/client";
-import { t } from "../i18n";
+import { t, tp } from "../i18n";
 import { runsOf } from "./codeText";
 import { utf16Spans, between, plainLine } from "./highlight";
 import { languageOf } from "./languages";
@@ -64,6 +64,7 @@ export function Diff({
   diff,
   body,
   soft = false,
+  wrap = false,
   path,
   diagnostics = [],
   location,
@@ -74,6 +75,8 @@ export function Diff({
   body?: FileBody;
   /** In an action row the backing is softer than in the panel (§2). */
   soft?: boolean;
+  /** Wrap long lines instead of horizontal scrolling. */
+  wrap?: boolean;
   /** The file path: the highlighting grammar is picked from it (§6.3). */
   path?: string;
   diagnostics?: Diagnostic[];
@@ -108,7 +111,7 @@ export function Diff({
 
   const box = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ scrollTop: 0, height: 0, row: 0 });
-  const windowed = items.length > WINDOW_FROM;
+  const windowed = !wrap && items.length > WINDOW_FROM;
 
   useEffect(() => {
     const node = box.current;
@@ -154,7 +157,7 @@ export function Diff({
       className={[
         soft
           ? `diff diff-soft${windowed ? "" : " diff-wrap"}${body ? " diff-read" : " diff-single"}`
-          : `diff diff-whole${diff ? " diff-single" : ""}`,
+          : `diff diff-whole${wrap ? " diff-wrap" : ""}${diff ? " diff-single" : ""}`,
         diagnostics.length > 0 && "diff-has-diagnostics",
       ].filter(Boolean).join(" ")}
       style={{ "--digits": digits } as CSSProperties}
@@ -208,7 +211,7 @@ function rows(
       const gap = Math.max(0, hunk.newStart - (prev.newStart + prev.newLines));
       out.push(
         <div className="hunk hunk-fold" key={`h${index}`}>
-          {gap > 0 ? t("diff.hidden_lines", { n: gap }) : "⋯"}
+          {gap > 0 ? tp("diff.hidden_lines", gap) : "⋯"}
         </div>,
       );
     }

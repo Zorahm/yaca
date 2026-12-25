@@ -204,7 +204,7 @@ for i, page in enumerate(doc, start=1):
     page.get_pixmap(dpi=110).save(f"slide-{i}.png")
 ```
 
-Use the images to **visually verify** the deck — look at them with `ReadImage`
+Use the images to **visually verify** the deck — look at them with `Read`
 and fix clipped or overflowing text, overlaps, and missing visuals. Check
 whether the renderer substituted any fonts before trusting a tight fit.
 Use `Read` to confirm slide order, notes, and the absence of template text.

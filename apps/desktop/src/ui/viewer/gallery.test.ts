@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AgentEvent } from "../../core/bindings/AgentEvent";
 import { emptyFeed, reduceAll } from "../../core/feed";
-import { galleryOf } from "./gallery";
+import { findGalleryIndex, galleryOf, isFeedImage } from "./gallery";
 
 const said = (attachments: string[]): AgentEvent => ({
   type: "userMessage",
@@ -11,7 +11,30 @@ const said = (attachments: string[]): AgentEvent => ({
   attachments,
 });
 
-const looked = (callId: string, path: string, parent: string | null = null): AgentEvent[] => [
+const looked = (
+  callId: string,
+  path: string,
+  parent: string | null = null,
+  normalized = path,
+): AgentEvent[] => [
+  {
+    type: "toolCallStarted",
+    turnId: "t1",
+    callId,
+    tool: "Read",
+    description: null,
+    target: path,
+    input: { path },
+    parent,
+  },
+  {
+    type: "toolCallFinished",
+    callId,
+    meta: { lines: 1, items: null, truncated: false, durationMs: 3, pictures: [normalized] },
+  },
+];
+
+const legacyLooked = (callId: string, path: string, parent: string | null = null): AgentEvent[] => [
   {
     type: "toolCallStarted",
     turnId: "t1",
@@ -50,9 +73,27 @@ describe("viewer gallery", () => {
     ]);
   });
 
-  it("one picture is one stop, however many times it was shown", () => {
-    const feed = reduceAll(emptyFeed, [said(["shot.png"]), ...looked("i1", "shot.png")]);
+  it("one picture is one stop, however many times or spellings it was shown", () => {
+    const feed = reduceAll(emptyFeed, [
+      said(["shot.png"]),
+      ...looked("i1", "./shot.png", null, "shot.png"),
+      ...legacyLooked("i2", "shot.png"),
+    ]);
     expect(galleryOf(feed)).toEqual(["shot.png"]);
+    expect(findGalleryIndex(galleryOf(feed), "./shot.png")).toBe(0);
+  });
+
+  it("includes byte-verified images without image extensions and detects them via isFeedImage", () => {
+    const feed = reduceAll(emptyFeed, [...looked("i1", "artifacts/opaque.bin")]);
+    expect(galleryOf(feed)).toEqual(["artifacts/opaque.bin"]);
+    expect(isFeedImage(feed, "./artifacts/opaque.bin")).toBe(true);
+    expect(isFeedImage(feed, "artifacts/other.txt")).toBe(false);
+  });
+
+  it("still picks up legacy ReadImage calls from restored sessions", () => {
+    const feed = reduceAll(emptyFeed, [...legacyLooked("i1", "docs/old.png")]);
+    expect(galleryOf(feed)).toEqual(["docs/old.png"]);
+    expect(isFeedImage(feed, "docs/old.png")).toBe(true);
   });
 
   it("takes what a subagent looked at too", () => {

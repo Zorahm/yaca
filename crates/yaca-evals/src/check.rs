@@ -7,16 +7,17 @@
 //! never in the fixture itself.
 
 use std::path::Path;
+use std::process::Stdio;
 use std::time::Duration;
 
 use serde::Serialize;
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 use crate::task::{Check, Expect};
 
-/// Long enough for a cold `cargo test` of a small crate on a slow machine,
-/// short enough that a hung check cannot stall the suite indefinitely.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(900);
+const MAX_CAPTURE_BYTES: usize = 1024 * 1024;
 
 /// How much of the check's output is kept in the result. The tail is where a
 /// test failure says what went wrong; the head is usually compiler noise.
@@ -75,11 +76,24 @@ pub async fn run_check(root: &Path, expect: &[Expect], check: Option<&Check>) ->
     CheckReport { expects, command }
 }
 
+fn read_regular_inside(root: &Path, rel: &str) -> Result<Vec<u8>, String> {
+    let file = root.join(rel);
+    let meta = std::fs::symlink_metadata(&file).map_err(|e| format!("cannot read {rel}: {e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("{rel} is a symlink"));
+    }
+    let canon_root = std::fs::canonicalize(root).map_err(|e| format!("cannot read {rel}: {e}"))?;
+    let canon_file = std::fs::canonicalize(&file).map_err(|e| format!("cannot read {rel}: {e}"))?;
+    if !canon_file.starts_with(&canon_root) {
+        return Err(format!("{rel} resolves outside workspace"));
+    }
+    std::fs::read(&canon_file).map_err(|e| format!("cannot read {rel}: {e}"))
+}
+
 pub fn evaluate_expect(root: &Path, expect: &Expect) -> ExpectReport {
     match expect {
         Expect::Contains { path, text } => {
-            let file = root.join(path);
-            let (passed, detail) = match std::fs::read(&file) {
+            let (passed, detail) = match read_regular_inside(root, path) {
                 Ok(bytes) => {
                     let body = String::from_utf8_lossy(&bytes);
                     if body.contains(text.as_str()) {
@@ -88,7 +102,7 @@ pub fn evaluate_expect(root: &Path, expect: &Expect) -> ExpectReport {
                         (false, format!("{path} does not contain {text:?}"))
                     }
                 }
-                Err(e) => (false, format!("cannot read {path}: {e}")),
+                Err(msg) => (false, msg),
             };
             ExpectReport {
                 path: path.clone(),
@@ -113,10 +127,10 @@ pub fn evaluate_expect(root: &Path, expect: &Expect) -> ExpectReport {
             }
         }
         Expect::Unchanged { path, original } => {
-            let (passed, detail) = match std::fs::read(root.join(path)) {
+            let (passed, detail) = match read_regular_inside(root, path) {
                 Ok(bytes) if &bytes == original => (true, "unchanged".into()),
                 Ok(_) => (false, format!("{path} differs from the starting tree")),
-                Err(err) => (false, format!("cannot read {path}: {err}")),
+                Err(msg) => (false, msg),
             };
             ExpectReport {
                 path: path.clone(),
@@ -126,6 +140,31 @@ pub fn evaluate_expect(root: &Path, expect: &Expect) -> ExpectReport {
             }
         }
     }
+}
+
+async fn read_tail_capped(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> Vec<u8> {
+    let Some(mut pipe) = pipe else {
+        return Vec::new();
+    };
+    let mut kept = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        match pipe.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                kept.extend_from_slice(&buf[..n]);
+                if kept.len() > MAX_CAPTURE_BYTES * 2 {
+                    let drop_n = kept.len() - MAX_CAPTURE_BYTES;
+                    kept.drain(..drop_n);
+                }
+            }
+        }
+    }
+    if kept.len() > MAX_CAPTURE_BYTES {
+        let drop_n = kept.len() - MAX_CAPTURE_BYTES;
+        kept.drain(..drop_n);
+    }
+    kept
 }
 
 pub async fn run_command(root: &Path, check: &Check, timeout: Duration) -> CommandReport {
@@ -145,21 +184,47 @@ pub async fn run_command(root: &Path, check: &Check, timeout: Duration) -> Comma
 
     let mut cmd = shell(&check.command);
     cmd.current_dir(&cwd)
-        .stdin(std::process::Stdio::null())
-        // A check that times out must not outlive the run and keep writing into
-        // a tree that is about to be removed.
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
 
-    match tokio::time::timeout(timeout, cmd.output()).await {
-        Ok(Ok(output)) => {
-            report.exit_code = output.status.code();
-            report.passed = output.status.success();
-            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-            text.push_str(&String::from_utf8_lossy(&output.stderr));
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            report.output_tail = format!("cannot start the check: {e}");
+            return report;
+        }
+    };
+    let pid = child.id();
+    let out_task = tokio::spawn(read_tail_capped(child.stdout.take()));
+    let err_task = tokio::spawn(read_tail_capped(child.stderr.take()));
+
+    match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(status)) => {
+            report.exit_code = status.code();
+            report.passed = status.success();
+            let stdout = out_task.await.unwrap_or_default();
+            let stderr = err_task.await.unwrap_or_default();
+            let mut text = String::from_utf8_lossy(&stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&stderr));
             report.output_tail = tail(&text, OUTPUT_TAIL_CHARS);
         }
-        Ok(Err(e)) => report.output_tail = format!("cannot start the check: {e}"),
+        Ok(Err(e)) => {
+            out_task.abort();
+            err_task.abort();
+            report.output_tail = format!("cannot start the check: {e}");
+        }
         Err(_) => {
+            out_task.abort();
+            err_task.abort();
+            if let Some(pid) = pid {
+                let _ = tokio::task::spawn_blocking(move || yaca_core::process::kill::tree(pid))
+                    .await;
+            }
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
             report.timed_out = true;
             report.output_tail = format!("check did not finish within {}s", timeout.as_secs());
         }

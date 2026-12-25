@@ -183,6 +183,10 @@ pub struct UsageSnapshot {
     /// model, and other auxiliary passes.
     #[serde(default)]
     pub spend: SpendBreakdown,
+    /// `true` when requests in this session were covered by a ChatGPT subscription
+    /// (tokens are still counted, while dollar cost stays `$0.0`).
+    #[serde(default)]
+    pub subscription_covered: bool,
 }
 
 /// Model price, dollars per million tokens.
@@ -258,6 +262,102 @@ pub enum ContextSource {
     Hand,
 }
 
+/// Public catalog that supplied a model metadata field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub enum CatalogSource {
+    #[serde(rename = "OpenRouter")]
+    OpenRouter,
+    #[serde(rename = "models.dev")]
+    ModelsDev,
+}
+
+/// Provenance of a single model metadata field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FieldSource {
+    Manual,
+    ProviderApi,
+    CatalogExact { catalog: CatalogSource },
+    CatalogInferred { catalog: CatalogSource },
+    #[default]
+    Default,
+}
+
+impl FieldSource {
+    pub fn is_inferred(self) -> bool {
+        matches!(self, FieldSource::CatalogInferred { .. })
+    }
+
+    pub fn catalog(self) -> Option<CatalogSource> {
+        match self {
+            FieldSource::CatalogExact { catalog } | FieldSource::CatalogInferred { catalog } => {
+                Some(catalog)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Per-field provenance for model metadata (before manual overrides).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelFieldSources {
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<FieldSource>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output: Option<FieldSource>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_price: Option<FieldSource>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_price: Option<FieldSource>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read: Option<FieldSource>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write: Option<FieldSource>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<FieldSource>,
+}
+
+impl ModelFieldSources {
+    pub fn is_empty(&self) -> bool {
+        self.context.is_none()
+            && self.max_output.is_none()
+            && self.input_price.is_none()
+            && self.output_price.is_none()
+            && self.cache_read.is_none()
+            && self.cache_write.is_none()
+            && self.reasoning.is_none()
+    }
+
+    pub fn has_provider_api(&self) -> bool {
+        [self.context, self.max_output, self.input_price, self.output_price, self.cache_read, self.cache_write, self.reasoning]
+            .into_iter()
+            .any(|s| s == Some(FieldSource::ProviderApi))
+    }
+}
+
+/// Metadata fields tracked for provenance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetadataField {
+    Context,
+    MaxOutput,
+    InputPrice,
+    OutputPrice,
+    CacheRead,
+    CacheWrite,
+    Reasoning,
+}
+
 /// What one source says about a model's numbers: the provider's answer, a
 /// public catalog, or a person's hand.
 ///
@@ -297,6 +397,9 @@ pub struct ModelFacts {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_price: Option<f64>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<bool>,
 }
 
 impl ModelFacts {
@@ -310,6 +413,7 @@ impl ModelFacts {
             && self.cache_write.is_none()
             && self.input_price.is_none()
             && self.output_price.is_none()
+            && self.decision.is_none()
     }
 
     /// Fills what this source left unsaid from another one: the first word on a
@@ -341,6 +445,7 @@ impl ModelFacts {
         }
         self.cache_read = self.cache_read.or(other.cache_read);
         self.cache_write = self.cache_write.or(other.cache_write);
+        self.decision = self.decision.or(other.decision);
     }
 
     /// The facts a row holds as plain numbers — used to read a fresh answer
@@ -364,6 +469,7 @@ impl ModelFacts {
             cache_write: model.cache_write,
             input_price: None,
             output_price: None,
+            decision: model.decision.then_some(true),
         }
     }
 }
@@ -461,6 +567,23 @@ pub struct ModelInfo {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write: Option<f64>,
+    /// Whether this model is a Decision (System One) scoring model rather than
+    /// a chat LLM. Always true for models from a `Protocol::Decision` provider;
+    /// may also be set per model on an OpenAI/Anthropic provider whose catalog
+    /// includes Decision models alongside chat LLMs.
+    #[ts(as = "Option<bool>", optional)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub decision: bool,
+    /// Provenance of each fetched metadata field (`provider_api`, `catalog_exact`,
+    /// `catalog_inferred`, `default`). Manual edits live in `overrides` and
+    /// always take precedence over this map.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_sources: Option<ModelFieldSources>,
+    /// Per-model OpenRouter inference provider routing override.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openrouter_routing: Option<crate::provider::openrouter::OpenRouterModelRouting>,
 }
 
 impl ModelInfo {
@@ -531,6 +654,124 @@ impl ModelInfo {
         }
         if let Some(price) = overrides.cache_write {
             self.cache_write = Some(price);
+        }
+        if let Some(decision) = overrides.decision {
+            self.decision = decision;
+        }
+    }
+
+    /// Effective source of a metadata field with strict priority:
+    /// `manual` > `provider_api` > `catalog_exact` > `catalog_inferred` > `default`.
+    pub fn effective_field_source(&self, field: MetadataField) -> FieldSource {
+        if self.is_field_manual(field) {
+            return FieldSource::Manual;
+        }
+        if let Some(sources) = &self.field_sources {
+            let recorded = match field {
+                MetadataField::Context => sources.context,
+                MetadataField::MaxOutput => sources.max_output,
+                MetadataField::InputPrice => sources.input_price,
+                MetadataField::OutputPrice => sources.output_price,
+                MetadataField::CacheRead => sources.cache_read,
+                MetadataField::CacheWrite => sources.cache_write,
+                MetadataField::Reasoning => sources.reasoning,
+            };
+            if let Some(src) = recorded {
+                return src;
+            }
+        }
+        // Backward-compatible fallback for configs persisted before `field_sources`.
+        match field {
+            MetadataField::Context => {
+                if self.context_source != ContextSource::DefaultGuess
+                    || self.fetched.as_ref().and_then(|f| f.context_max).is_some()
+                {
+                    FieldSource::ProviderApi
+                } else {
+                    FieldSource::Default
+                }
+            }
+            MetadataField::MaxOutput => {
+                if self.fetched.as_ref().and_then(|f| f.max_output).is_some() {
+                    FieldSource::ProviderApi
+                } else {
+                    FieldSource::Default
+                }
+            }
+            MetadataField::InputPrice => {
+                if self
+                    .fetched
+                    .as_ref()
+                    .is_some_and(|f| f.input_price.is_some() || f.pricing.is_some())
+                {
+                    FieldSource::ProviderApi
+                } else {
+                    FieldSource::Default
+                }
+            }
+            MetadataField::OutputPrice => {
+                if self
+                    .fetched
+                    .as_ref()
+                    .is_some_and(|f| f.output_price.is_some() || f.pricing.is_some())
+                {
+                    FieldSource::ProviderApi
+                } else {
+                    FieldSource::Default
+                }
+            }
+            MetadataField::CacheRead => {
+                if self.fetched.as_ref().and_then(|f| f.cache_read).is_some() {
+                    FieldSource::ProviderApi
+                } else {
+                    FieldSource::Default
+                }
+            }
+            MetadataField::CacheWrite => {
+                if self.fetched.as_ref().and_then(|f| f.cache_write).is_some() {
+                    FieldSource::ProviderApi
+                } else {
+                    FieldSource::Default
+                }
+            }
+            MetadataField::Reasoning => {
+                if self
+                    .fetched
+                    .as_ref()
+                    .is_some_and(|f| f.reasoning.is_some() || f.supports_effort.is_some())
+                {
+                    FieldSource::ProviderApi
+                } else {
+                    FieldSource::Default
+                }
+            }
+        }
+    }
+
+    fn is_field_manual(&self, field: MetadataField) -> bool {
+        if self.by_hand {
+            return true;
+        }
+        let ov = self.overrides.as_ref();
+        match field {
+            MetadataField::Context => {
+                self.context_source == ContextSource::Hand
+                    || ov.is_some_and(|o| o.context_max.is_some())
+            }
+            MetadataField::MaxOutput => ov.is_some_and(|o| o.max_output.is_some()),
+            MetadataField::InputPrice => {
+                ov.is_some_and(|o| o.input_price.is_some() || o.pricing.is_some())
+                    || (self.pricing_by_hand && ov.is_none_or(|o| o.output_price.is_none()))
+            }
+            MetadataField::OutputPrice => {
+                ov.is_some_and(|o| o.output_price.is_some() || o.pricing.is_some())
+                    || (self.pricing_by_hand && ov.is_none_or(|o| o.input_price.is_none()))
+            }
+            MetadataField::CacheRead => ov.is_some_and(|o| o.cache_read.is_some()),
+            MetadataField::CacheWrite => ov.is_some_and(|o| o.cache_write.is_some()),
+            MetadataField::Reasoning => {
+                ov.is_some_and(|o| o.reasoning.is_some() || o.supports_effort.is_some())
+            }
         }
     }
 }
@@ -619,6 +860,9 @@ pub fn catalog() -> Vec<ModelInfo> {
         expiration_date: None,
         cache_read: None,
         cache_write: None,
+        decision: false,
+        field_sources: None,
+        openrouter_routing: None,
     };
     vec![
         m("claude-opus-5", "Opus 5", 1_000_000, 128_000),
@@ -667,6 +911,9 @@ pub fn unknown_model(id: &str) -> ModelInfo {
         expiration_date: None,
         cache_read: None,
         cache_write: None,
+        decision: false,
+        field_sources: None,
+        openrouter_routing: None,
     }
 }
 
@@ -684,6 +931,7 @@ pub struct UsageMeter {
     /// the ring — and §6.1.1's bar — insisting the context is nearly full for
     /// as long as the human takes to write the next message.
     estimated_context: Option<u32>,
+    subscription_covered: bool,
 }
 
 impl UsageMeter {
@@ -729,7 +977,20 @@ impl UsageMeter {
             cost_usd,
             spend,
             estimated_context: None,
+            subscription_covered: false,
         }
+    }
+
+    /// Marks the session as having usage covered by a ChatGPT subscription.
+    pub fn set_subscription_covered(&mut self, covered: bool) {
+        self.subscription_covered = covered;
+    }
+
+    /// Records a subscription-covered turn: tracks all tokens accurately without
+    /// accruing dollar cost in `cost_usd` or `spend.main.cost_usd`.
+    pub fn record_subscription(&mut self, counts: TokenCounts) {
+        self.subscription_covered = true;
+        self.record(counts, Pricing::default());
     }
 
     /// The window shrank and no response has measured it yet (§5.11).
@@ -801,6 +1062,7 @@ impl UsageMeter {
             breakdown: ContextBreakdown::default(),
             cost_usd: self.cost_usd,
             spend: self.spend,
+            subscription_covered: self.subscription_covered,
         }
     }
 }
@@ -929,5 +1191,23 @@ mod tests {
             0.0
         );
         assert!(!info.supports_effort);
+    }
+
+    #[test]
+    fn subscription_covered_counts_tokens_without_accruing_cost() {
+        let mut meter = UsageMeter::default();
+        meter.set_subscription_covered(true);
+        meter.record_subscription(TokenCounts {
+            input: 1_000,
+            output: 250,
+            cache_read: 500,
+            cache_write: 0,
+        });
+        let snap = meter.snapshot(200_000);
+        assert!(snap.subscription_covered);
+        assert_eq!(snap.total.input, 1_000);
+        assert_eq!(snap.total.output, 250);
+        assert_eq!(snap.total.cache_read, 500);
+        assert_eq!(snap.cost_usd, 0.0);
     }
 }

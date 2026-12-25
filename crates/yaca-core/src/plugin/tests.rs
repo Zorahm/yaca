@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::json;
 
 use super::*;
-use crate::mcp::config::Launch;
+use crate::mcp::{config::Launch, McpSource};
 use crate::testutil::TempDir;
 
 const SCHEMA: &str = r#""$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json""#;
@@ -507,4 +507,128 @@ fn choosing_a_duplicate_changes_the_loaded_copy_and_ignoring_is_persistent() {
     let next = next.report();
     assert!(next.plugins[0].duplicates[0].path.ends_with("first"));
     assert!(next.plugins[0].duplicates[0].ignored);
+}
+
+#[test]
+fn direct_skill_paths_agents_nested_commands_and_lsp_servers_load() {
+    let config = TempDir::new();
+    claude_plugin(
+        &config,
+        "full",
+        r#"{
+            "name": "full",
+            "skills": ["./custom/design-taste-frontend"],
+            "agents": ["./extra-agent.md"],
+            "lspServers": {
+                "inline-py": {
+                    "command": "${CLAUDE_PLUGIN_ROOT}/bin/pylsp",
+                    "args": ["--stdio"],
+                    "extensionToLanguage": { ".py": "python", ".pyi": "python" }
+                }
+            }
+        }"#,
+    );
+    config.write(
+        "plugins/full/custom/design-taste-frontend/SKILL.md",
+        "---\nname: design-taste-frontend\ndescription: Tasteful UI rules\n---\nbody",
+    );
+    config.write(
+        "plugins/full/extra-agent.md",
+        "---\nname: reviewer\ndescription: Reviews code\n---\nReview it.",
+    );
+    config.write(
+        "plugins/full/commands/git/pr.md",
+        "---\ndescription: Open PR\n---\nCreate a PR",
+    );
+    config.write(
+        "plugins/full/.lsp.json",
+        r#"{ "rust": { "command": "rust-analyzer", "extensionToLanguage": { ".rs": "rust" } } }"#,
+    );
+
+    let catalog = own(&config);
+    let p = only(&catalog);
+    assert!(p.notes.is_empty(), "{:?}", p.notes);
+    assert_eq!(p.commands.len(), 1);
+    assert_eq!(p.commands[0].name, "full:git:pr");
+    assert_eq!(p.lsp_servers.len(), 2);
+
+    let report = catalog.report();
+    let s = &report.plugins[0];
+    assert_eq!(s.skills, 1);
+    assert_eq!(s.contents.skills, ["design-taste-frontend"]);
+    assert_eq!(s.agents, 1);
+    assert_eq!(s.contents.agents[0].name, "full:reviewer");
+    assert_eq!(s.lsp_servers, 2);
+
+    // Skill catalog must also discover the direct skill path.
+    let proj = TempDir::new();
+    let skill_cat = crate::skills::SkillRoots::new(proj.path(), Vec::new())
+        .with_plugins(catalog.plugins())
+        .scan();
+    assert!(
+        skill_cat.get("full:design-taste-frontend").is_some(),
+        "skills: {:?}",
+        skill_cat.skills()
+    );
+
+    // Agent catalog must load the `.md` file agent.
+    let agent_list = crate::agents::AgentRoots::new(proj.path(), Vec::new())
+        .with_plugins(catalog.plugins())
+        .scan();
+    assert!(agent_list.iter().any(|a| a.name == "full:reviewer"));
+
+    // LSP specs expand ${CLAUDE_PLUGIN_ROOT} and prefix names.
+    let specs = lsp_specs(catalog.plugins());
+    let py = specs
+        .iter()
+        .find(|spec| spec.name == "plugin:full:inline-py")
+        .expect("inline-py spec");
+    assert!(py.settings.command.ends_with("/bin/pylsp"));
+    assert_eq!(py.settings.extensions, ["py", "pyi"]);
+}
+
+#[test]
+fn project_plugins_load_with_project_scope_from_yaca_and_claude_code() {
+    let config = TempDir::new();
+    let project = TempDir::new();
+    let home = TempDir::new();
+    project.write(
+        ".yaca/plugins/local-tool/.claude-plugin/plugin.json",
+        r#"{ "name": "local-tool" }"#,
+    );
+    let cc_proj = home.write(
+        "cache/cc-proj/.claude-plugin/plugin.json",
+        r#"{ "name": "cc-proj" }"#,
+    );
+    let cc_root = cc_proj.parent().unwrap().parent().unwrap().to_path_buf();
+    home.write(
+        "plugins/installed_plugins.json",
+        &json!({
+            "version": 2,
+            "plugins": {
+                "cc-proj@m": [{
+                    "scope": "project",
+                    "projectPath": project.path().display().to_string(),
+                    "installPath": cc_root.display().to_string()
+                }]
+            }
+        })
+        .to_string(),
+    );
+
+    let catalog = PluginSources::new(config.path(), Some(home.path().to_path_buf()))
+        .with_project(Some(project.path().to_path_buf()))
+        .load();
+    let names: Vec<(&str, PluginScope)> = catalog
+        .plugins()
+        .iter()
+        .map(|p| (p.name.as_str(), p.scope))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("local-tool", PluginScope::Project),
+            ("cc-proj", PluginScope::Project)
+        ]
+    );
 }

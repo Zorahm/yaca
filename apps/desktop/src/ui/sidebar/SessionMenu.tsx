@@ -11,6 +11,8 @@ import {
   Copy,
   DownloadSimple,
   PencilSimple,
+  PushPin,
+  PushPinSlash,
   Trash,
   X,
 } from "@phosphor-icons/react";
@@ -22,6 +24,8 @@ import { useFlash } from "../useFlash";
 export type SessionCommands = {
   /** Only a chat that is open in the window can be closed. */
   onClose: (() => void) | null;
+  pinned: boolean;
+  onTogglePin: () => void;
   onRename: () => void;
   onDuplicate: () => void;
   /** Asks where to save and saves. `false` — the person changed their mind. */
@@ -42,10 +46,14 @@ export function SessionMenuItems({
   commands: SessionCommands;
 }) {
   const { shown: saved, flash } = useFlash();
-  const { onClose, confirming } = commands;
+  const { onClose, confirming, pinned } = commands;
 
   return (
     <>
+      <Item className="pop-item" onSelect={commands.onTogglePin}>
+        {pinned ? <PushPinSlash size={14} /> : <PushPin size={14} />}
+        {t(pinned ? "sess.unpin" : "sess.pin")}
+      </Item>
       <Item className="pop-item" onSelect={commands.onRename}>
         <PencilSimple size={14} />
         {t("sess.rename")}

@@ -12,6 +12,8 @@ import {
   panned,
   percent,
   pinched,
+  stepStage,
+  toggleZoomStage,
   turned,
   zoomAt,
   type Size,
@@ -161,5 +163,23 @@ describe("viewer: click on empty space", () => {
     const from = { x: 100, y: 100 };
     expect(isClick(from, { x: 102, y: 103 })).toBe(true);
     expect(isClick(from, { x: 110, y: 100 })).toBe(false);
+  });
+
+  it("toggleZoomStage switches cleanly between fit, actual, and custom without overwriting mode", () => {
+    const initial = { view: fitted(wide, box), mode: "fit" as const };
+    const atCenter = { x: 0, y: 0 };
+
+    const zoomedIn = toggleZoomStage(initial, atCenter, false, wide, box);
+    expect(zoomedIn.mode).toBe("actual");
+    expect(zoomedIn.view?.scale).toBe(1);
+
+    const refitted = toggleZoomStage(zoomedIn, atCenter, false, wide, box);
+    expect(refitted.mode).toBe("fit");
+    expect(refitted.view).toEqual(fitted(wide, box));
+
+    const explicitActual = stepStage(initial, wide, box, actual, "actual");
+    expect(explicitActual.mode).toBe("actual");
+    const wheeled = stepStage(explicitActual, wide, box, (v, s, b) => zoomAt(v, 1.2, atCenter, s, b));
+    expect(wheeled.mode).toBe("custom");
   });
 });

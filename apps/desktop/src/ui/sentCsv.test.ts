@@ -11,4 +11,10 @@ describe("CSV previews", () => {
     expect(parseCsv("")).toEqual([]);
     expect(() => parseCsv('a\n"unfinished')).toThrow("Unclosed");
   });
+  it("parses tab-separated values when given a tab delimiter", () => {
+    expect(parseCsv("col1\tcol2\n10\t\"a\tb\"\n", "\t")).toEqual([
+      ["col1", "col2"],
+      ["10", "a\tb"],
+    ]);
+  });
 });

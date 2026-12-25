@@ -28,7 +28,8 @@ import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState,
 
 import { VList, type VListHandle } from "virtua";
 
-import type { ElicitationReply, PermissionAnswer, QuestionReply, TodoItem } from "../core/client";
+import { checkPresentedFilesStatus, type ElicitationReply, type PermissionAnswer, type PresentedFileStatus, type QuestionReply, type TaskContract, type TodoItem } from "../core/client";
+import { inTauri } from "../core/demo";
 import type { Feed as FeedModel } from "../core/feed";
 import { visible } from "../core/feed";
 import { closesReply, fold, isLiveWork, replyText, type FeedItem } from "../core/work";
@@ -52,17 +53,32 @@ import { Elicitation } from "./Elicitation";
 import { Question } from "./Question";
 import { timeOf } from "./format";
 import { tp } from "../i18n";
-import { bottomGap, canScroll, followTarget, shouldHold, shouldStick, type ScrollState } from "./feedScroll";
+import {
+  bottomGap,
+  canScroll,
+  followTarget,
+  shiftCommandedForViewport,
+  shouldHold,
+  shouldStick,
+  type ScrollState,
+} from "./feedScroll";
 import { Work } from "./Work";
-import { SentFile } from "./SentFile";
+import { PresentedStatuses, SentFile, SentFileGroup } from "./SentFile";
 import type { SentFile as FileDelivery } from "../core/bindings/SentFile";
-import { ProcessStatus, TurnLive, TurnTime } from "./TurnTime";
+import { ProcessStatus, RetryLine, TurnLive, TurnTime } from "./TurnTime";
+import { VerifyReportCard } from "./panel/VerifyReportCard";
 
 /** Maximum follow-up scrollToIndex retries while virtualized items finish measuring. */
-const MAX_JUMP_PASSES = 4;
+const MAX_JUMP_PASSES = 12;
+
+/** Overscan kept measured around the viewport so minor layout shifts do not expose unmeasured blocks. */
+const FEED_BUFFER_PX = 400;
 
 /** How close (px) to the measured bottom counts as converged after a jump. */
 const SETTLED_PX = 4;
+
+/** Grace window (ms) after touchend so momentum fling upward still counts as user-driven. */
+const TOUCH_FLING_MS = 350;
 
 /** A manual jump to a block by its key goes entirely through the window, not
    through the DOM: a block outside the visible area is not marked up, and
@@ -85,12 +101,12 @@ export type FeedActions = {
   openCheckpoints: () => void;
   openProcesses: () => void;
   editSummary: (text: string) => void;
-  openFile: (path: string, line?: number) => void;
+  openFile: (path: string, line?: number, mode?: "code" | "diff" | "render") => void;
   openArtifact: (file: FileDelivery) => void;
-  openPlan?: (key: string, plan: string) => void;
+  openPlan?: (key: string, plan: string, contract: TaskContract | null) => void;
   /** Opens the agents panel on these subagents, by their `Task` call ids. */
   openAgents: (ids: string[]) => void;
-  executePlan?: (editedPlan: string | null) => void;
+  executePlan?: (editedPlan: string | null, contract: TaskContract | null) => void;
   revisePlan?: (feedback: string, editedPlan: string | null) => void;
   /** Updates the task list in place and syncs changes to the core. */
   updateTodos?: (items: TodoItem[]) => void;
@@ -104,6 +120,7 @@ export function Feed({
   checkpointPreviewInPanel = false,
   promptShortcutsActive = true,
   planDraft = null,
+  session,
 }: {
   feed: FeedModel;
   actions: FeedActions;
@@ -111,7 +128,9 @@ export function Feed({
   checkpointPreviewInPanel?: boolean;
   promptShortcutsActive?: boolean;
   planDraft?: { key: string; text: string } | null;
+  session?: string;
 }) {
+  const wrapRef = useRef<HTMLDivElement>(null);
   const handle = useRef<VListHandle>(null);
   const [stuck, setStuck] = useState(true);
   const [seen, setSeen] = useState(0);
@@ -122,8 +141,47 @@ export function Feed({
     const found = feed.blocks.find((b) => b.kind === "elicitation" && b.status === "open");
     return found && found.kind === "elicitation" ? found.request.id : null;
   }, [feed.blocks]);
+
+  // Batch-check existence/size/mtime of all presented files in one IPC call per thread load or write.
+  const presentedKey = useMemo(() => {
+    const unique = new Set<string>();
+    for (const block of feed.blocks) {
+      if (block.kind === "sent" && block.file.canonicalPath) {
+        unique.add(block.file.canonicalPath);
+      }
+    }
+    return [...unique].sort().join("\n");
+  }, [feed.blocks]);
+  const [presentedStatuses, setPresentedStatuses] = useState<ReadonlyMap<string, PresentedFileStatus>>(
+    () => new Map(),
+  );
+  useEffect(() => {
+    if (!inTauri || !presentedKey) {
+      setPresentedStatuses((prev) => (prev.size === 0 ? prev : new Map()));
+      return;
+    }
+    let alive = true;
+    const paths = presentedKey.split("\n");
+    void checkPresentedFilesStatus(paths)
+      .then((results) => {
+        if (!alive) return;
+        const next = new Map<string, PresentedFileStatus>();
+        for (const entry of results) {
+          next.set(entry.path, entry);
+        }
+        setPresentedStatuses(next);
+      })
+      .catch(() => {
+        // Keep last known statuses if the status check IPC fails transiently.
+      });
+    return () => {
+      alive = false;
+    };
+  }, [presentedKey, feed.writes]);
   const busy = feed.state?.busy ?? false;
   const count = blocks.length;
+  const countRef = useRef(count);
+  countRef.current = count;
 
   /**
    * While the person is at the bottom, the feed gives the scroll itself; other
@@ -133,20 +191,44 @@ export function Feed({
    */
   const stuckRef = useRef(stuck);
   const commanded = useRef<number | null>(null);
+  const lastViewport = useRef(0);
   const reading = useRef(false);
+  const userDragging = useRef(false);
+  const touchFlingUntil = useRef(0);
+  const selecting = useRef(false);
   /** Active programmatic jump to the bottom (mount or "Jump to bottom" click). */
   const jumping = useRef(false);
   const jumpPasses = useRef(0);
   const jumpTimer = useRef<number | null>(null);
+  const pinRaf = useRef<number | null>(null);
   const initialJumped = useRef(false);
   const liveRow = busy && feed.turn !== null;
   // Index of the trailing `.feed-end` item inside `VList`.
   const endIndex = count + (liveRow ? 1 : 0);
+  const endIndexRef = useRef(endIndex);
+  endIndexRef.current = endIndex;
+
+  const isUserScrollActive = useCallback(
+    () => userDragging.current || Date.now() < touchFlingUntil.current,
+    [],
+  );
+
+  const getScrollEl = useCallback((): HTMLElement | null => {
+    const el = wrapRef.current?.querySelector(".feed");
+    return el instanceof HTMLElement ? el : null;
+  }, []);
 
   const clearJumpTimer = useCallback(() => {
     if (jumpTimer.current !== null) {
       window.clearTimeout(jumpTimer.current);
       jumpTimer.current = null;
+    }
+  }, []);
+
+  const clearPinRaf = useCallback(() => {
+    if (pinRaf.current !== null) {
+      window.cancelAnimationFrame(pinRaf.current);
+      pinRaf.current = null;
     }
   }, []);
 
@@ -165,53 +247,205 @@ export function Feed({
     jumping.current = false;
     jumpPasses.current = 0;
     const state = readState();
-    if (stuckRef.current) {
-      commanded.current = followTarget(state);
+    if (state.viewportSize > 0) {
+      lastViewport.current = state.viewportSize;
     }
-  }, [clearJumpTimer, readState]);
+    if (stuckRef.current) {
+      const scrollEl = getScrollEl();
+      if (scrollEl && bottomGap(state) > SETTLED_PX) {
+        scrollEl.scrollTop = scrollEl.scrollHeight;
+      }
+      const settled = readState();
+      commanded.current = Math.min(settled.offset, followTarget(settled));
+    }
+  }, [clearJumpTimer, getScrollEl, readState]);
 
   /**
-   * Drives `VList` to the trailing `.feed-end` item using `scrollToIndex`, which
-   * re-aligns automatically as `virtua` mounts and measures unvisited items.
+   * Schedules a safety-net check for an active jump so every pass resets the
+   * deadline rather than cutting a multi-pass convergence short at 180 ms.
+   */
+  const scheduleJumpCheck = useCallback(() => {
+    clearJumpTimer();
+    jumpTimer.current = window.setTimeout(() => {
+      if (!jumping.current) return;
+      const now = readState();
+      if (bottomGap(now) > SETTLED_PX && jumpPasses.current < MAX_JUMP_PASSES) {
+        jumpPasses.current += 1;
+        handle.current?.scrollToIndex(endIndexRef.current, { align: "end" });
+        scheduleJumpCheck();
+        return;
+      }
+      finishJump();
+    }, 180);
+  }, [clearJumpTimer, finishJump, readState]);
+
+  /**
+   * Drives `VList` to the bottom: `scrollToIndex` for full jumps across
+   * unmeasured items, and direct DOM `scrollTop` assignment while already near
+   * the tail. Avoids `virtua`'s `scrollTo(number)`, which keeps a 150 ms
+   * listener pinned to a frozen constant offset and pulls the scroll backward
+   * if content grows during that window.
    */
   const scrollToEnd = useCallback((isJump: boolean) => {
     const h = handle.current;
-    if (!h || count === 0) return;
-    if (isJump) {
+    if (!h || countRef.current === 0) return;
+    const state = readState();
+    if (state.viewportSize > 0) {
+      if (lastViewport.current > 0 && state.viewportSize > lastViewport.current) {
+        commanded.current = shiftCommandedForViewport(
+          commanded.current,
+          lastViewport.current,
+          state.viewportSize,
+        );
+      }
+      lastViewport.current = state.viewportSize;
+    }
+    const target = followTarget(state);
+    if (isJump || (state.viewportSize > 0 && bottomGap(state) > state.viewportSize)) {
       jumping.current = true;
       jumpPasses.current = 0;
-      clearJumpTimer();
-      // Safety net in case `onScrollEnd` never fires (e.g. already at bottom).
-      jumpTimer.current = window.setTimeout(() => {
-        if (!jumping.current) return;
-        const state = readState();
-        if (bottomGap(state) > SETTLED_PX && jumpPasses.current < MAX_JUMP_PASSES) {
-          jumpPasses.current += 1;
-          handle.current?.scrollToIndex(endIndex, { align: "end" });
-          jumpTimer.current = window.setTimeout(finishJump, 180);
-          return;
-        }
-        finishJump();
-      }, 180);
+      scheduleJumpCheck();
+      h.scrollToIndex(endIndexRef.current, { align: "end" });
+      return;
     }
-    h.scrollToIndex(endIndex, { align: "end" });
-    commanded.current = followTarget(readState());
-  }, [clearJumpTimer, count, endIndex, finishJump, readState]);
+    commanded.current =
+      commanded.current === null
+        ? Math.min(state.offset, target)
+        : Math.min(commanded.current, target);
+    const scrollEl = getScrollEl();
+    if (scrollEl) {
+      scrollEl.scrollTop = scrollEl.scrollHeight;
+    } else {
+      h.scrollToIndex(endIndexRef.current, { align: "end" });
+    }
+  }, [getScrollEl, readState, scheduleJumpCheck]);
 
-  useEffect(() => clearJumpTimer, [clearJumpTimer]);
+  const scheduleRepin = useCallback(() => {
+    if (pinRaf.current !== null) return;
+    pinRaf.current = window.requestAnimationFrame(() => {
+      pinRaf.current = null;
+      if (!stuckRef.current || isUserScrollActive() || countRef.current === 0) return;
+      const state = readState();
+      if (!canScroll(state)) return;
+      if (bottomGap(state) > SETTLED_PX) {
+        scrollToEnd(state.viewportSize > 0 && bottomGap(state) > state.viewportSize);
+      }
+    });
+  }, [isUserScrollActive, readState, scrollToEnd]);
 
-  function releaseFollow() {
+  useEffect(() => () => {
+    clearJumpTimer();
+    clearPinRaf();
+  }, [clearJumpTimer, clearPinRaf]);
+
+  const releaseFollow = useCallback(() => {
     const state = readState();
     // Never unpin or show "Jump to bottom" when the feed does not overflow.
     if (!canScroll(state)) return;
     clearJumpTimer();
+    clearPinRaf();
     jumping.current = false;
     jumpPasses.current = 0;
     reading.current = true;
     stuckRef.current = false;
     commanded.current = null;
     setStuck(false);
-  }
+  }, [clearJumpTimer, clearPinRaf, readState]);
+
+  // Keep the viewport pinned across layout, width, tab, and visibility changes
+  // (composer grow/shrink, exiting input mode, switching right-panel or window
+  // tabs, late item measurements above the fold, images/syntax settling).
+  useEffect(() => {
+    const scrollEl = getScrollEl();
+    if (!scrollEl) return;
+    let contentEl = scrollEl.firstElementChild instanceof HTMLElement ? scrollEl.firstElementChild : null;
+
+    const syncAfterLayout = () => {
+      const state = readState();
+      if (state.viewportSize > 0) {
+        if (lastViewport.current > 0 && state.viewportSize > lastViewport.current) {
+          commanded.current = shiftCommandedForViewport(
+            commanded.current,
+            lastViewport.current,
+            state.viewportSize,
+          );
+        }
+        lastViewport.current = state.viewportSize;
+      }
+      if (!stuckRef.current || isUserScrollActive() || countRef.current === 0) {
+        return;
+      }
+      if (jumping.current) {
+        if (bottomGap(state) > SETTLED_PX) {
+          handle.current?.scrollToIndex(endIndexRef.current, { align: "end" });
+          scheduleJumpCheck();
+        }
+        return;
+      }
+      if (canScroll(state) && bottomGap(state) > SETTLED_PX) {
+        scrollToEnd(false);
+      }
+    };
+
+    const observer =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver((_entries, ro) => {
+            const nextContent =
+              scrollEl.firstElementChild instanceof HTMLElement ? scrollEl.firstElementChild : null;
+            if (nextContent && nextContent !== contentEl) {
+              if (contentEl) ro.unobserve(contentEl);
+              contentEl = nextContent;
+              ro.observe(contentEl);
+            }
+            syncAfterLayout();
+          })
+        : null;
+    if (observer) {
+      observer.observe(scrollEl);
+      if (contentEl) observer.observe(contentEl);
+    }
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") scheduleRepin();
+    };
+    const onWindowFocus = () => {
+      scheduleRepin();
+    };
+    const endPointer = () => {
+      userDragging.current = false;
+      selecting.current = false;
+    };
+    const endTouch = () => {
+      userDragging.current = false;
+      touchFlingUntil.current = Date.now() + TOUCH_FLING_MS;
+    };
+    const onPointerMove = (event: PointerEvent) => {
+      if (!selecting.current || !stuckRef.current || event.buttons === 0) return;
+      const rect = scrollEl.getBoundingClientRect();
+      if (event.clientY < rect.top + 32) {
+        releaseFollow();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", onWindowFocus);
+    window.addEventListener("pointerup", endPointer);
+    window.addEventListener("pointercancel", endPointer);
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("touchend", endTouch);
+    window.addEventListener("touchcancel", endTouch);
+
+    return () => {
+      observer?.disconnect();
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", onWindowFocus);
+      window.removeEventListener("pointerup", endPointer);
+      window.removeEventListener("pointercancel", endPointer);
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("touchend", endTouch);
+      window.removeEventListener("touchcancel", endTouch);
+    };
+  }, [getScrollEl, isUserScrollActive, readState, releaseFollow, scheduleJumpCheck, scheduleRepin, scrollToEnd]);
 
   /**
    * Keeps the viewport pinned to the bottom while `stuck` is true: on initial
@@ -234,11 +468,20 @@ export function Feed({
 
   function onScroll(offset: number) {
     const state = readState(offset);
+    if (state.viewportSize > 0) {
+      if (lastViewport.current > 0 && state.viewportSize > lastViewport.current) {
+        commanded.current = shiftCommandedForViewport(
+          commanded.current,
+          lastViewport.current,
+          state.viewportSize,
+        );
+      }
+      lastViewport.current = state.viewportSize;
+    }
     // While a programmatic jump to the bottom is converging across virtualized
     // item measurements, ignore intermediate scroll readings so we do not
     // prematurely unpin halfway down a long conversation.
     if (jumping.current) {
-      commanded.current = followTarget(state);
       return;
     }
     if (!canScroll(state)) {
@@ -250,13 +493,21 @@ export function Feed({
     }
     let down = false;
     if (stuckRef.current) {
-      // Sticking is not checked against a threshold from the bottom: the measured
-      // bottom lags behind the real one, and a jerk of growth would cover the margin
-      // in the middle of the stream. Only the person's movement up releases it, which
-      // is what shouldHold keeps.
-      down = shouldHold(state, commanded.current);
+      // Only a real user scroll gesture (scrollbar drag, touch swipe; wheel and
+      // keys already called `releaseFollow`) may break a pinned feed. Any other
+      // scroll delta is layout/reflow/clamping (tab switch, panel resize, blur)
+      // and must re-pin to the bottom instead of stranding the reader upward.
+      const userDriven = isUserScrollActive();
+      down = shouldHold(state, commanded.current, undefined, userDriven);
+      if (down) {
+        commanded.current = Math.min(state.offset, followTarget(state));
+        if (!userDriven && bottomGap(state) > SETTLED_PX) {
+          scheduleRepin();
+        }
+      }
     } else if (!reading.current && shouldStick(state)) {
       down = true;
+      commanded.current = Math.min(state.offset, followTarget(state));
     }
     if (!down) commanded.current = null;
     stuckRef.current = down;
@@ -271,7 +522,8 @@ export function Feed({
     // re-align until the viewport truly sits at the bottom.
     if (bottomGap(state) > SETTLED_PX && jumpPasses.current < MAX_JUMP_PASSES) {
       jumpPasses.current += 1;
-      handle.current?.scrollToIndex(endIndex, { align: "end" });
+      handle.current?.scrollToIndex(endIndexRef.current, { align: "end" });
+      scheduleJumpCheck();
       return;
     }
     finishJump();
@@ -295,6 +547,7 @@ export function Feed({
         // The person has gone to look at the feed: letting go of the stickiness at
         // once, not by a scroll event — the target could have landed at the very bottom.
         clearJumpTimer();
+        clearPinRaf();
         jumping.current = false;
         jumpPasses.current = 0;
         reading.current = true;
@@ -304,13 +557,15 @@ export function Feed({
         setStuck(false);
       },
     }),
-    [clearJumpTimer],
+    [clearJumpTimer, clearPinRaf],
   );
 
   const unread = Math.max(0, count - seen);
 
   return (
+    <PresentedStatuses.Provider value={presentedStatuses}>
     <div
+      ref={wrapRef}
       className="feed-wrap"
       onClickCapture={(event) => {
         if (event.target instanceof Element && event.target.closest("button[aria-expanded]")) {
@@ -321,18 +576,49 @@ export function Feed({
         if (event.deltaY < 0) releaseFollow();
         else if (event.deltaY > 0) reading.current = false;
       }}
-      onTouchStartCapture={() => { reading.current = false; }}
+      onTouchStartCapture={() => {
+        userDragging.current = true;
+        reading.current = false;
+      }}
       onPointerDownCapture={(event) => {
-        if (event.target === event.currentTarget.querySelector(".feed")) reading.current = false;
+        if (event.button === 1) {
+          // Middle-click autoscroll can move the feed in either direction.
+          userDragging.current = true;
+          reading.current = false;
+          return;
+        }
+        const feedEl = getScrollEl();
+        if (feedEl && event.target === feedEl) {
+          // Only a press on the scrollbar gutter itself starts a drag; clicking
+          // empty feed space (e.g. to leave the composer) must not disturb scroll.
+          const rect = feedEl.getBoundingClientRect();
+          if (event.clientX >= rect.left + feedEl.clientWidth) {
+            userDragging.current = true;
+            reading.current = false;
+            return;
+          }
+        }
+        if (
+          event.button === 0 &&
+          !(event.target instanceof Element && event.target.closest("button, a, input, textarea"))
+        ) {
+          selecting.current = true;
+        }
       }}
       onKeyDownCapture={(event) => {
-        if (["ArrowUp", "PageUp", "Home"].includes(event.key)) releaseFollow();
+        if (
+          ["ArrowUp", "PageUp", "Home"].includes(event.key) ||
+          (event.key === " " && event.shiftKey)
+        ) {
+          releaseFollow();
+        }
         if (["ArrowDown", "PageDown", "End"].includes(event.key)) reading.current = false;
       }}
     >
       <VList
         className="feed"
         ref={handle}
+        bufferSize={FEED_BUFFER_PX}
         onScroll={onScroll}
         onScrollEnd={onScrollEnd}
         role="log"
@@ -353,18 +639,20 @@ export function Feed({
               feed={feed}
               preview={checkpointPreviewInPanel ? null : feed.preview}
               actions={actions}
-              live={isLiveWork(blocks, index, busy)}
+              live={isLiveWork(blocks, index, busy) && (block.kind !== "todos" || !blocks.slice(index + 1).some((later) => later.kind === "todos"))}
               copyable={block.kind === "agent" && closesReply(blocks, index, busy)}
               replyText={block.kind === "agent" ? replyText(blocks, index) : ""}
               promptShortcutsActive={promptShortcutsActive}
               firstOpenElicitationId={firstOpenElicitationId}
               planDraft={planDraft}
+              session={session}
             />
           </div>
         ))}
         {/* A running turn counts up under everything it has said so far. */}
         {busy && feed.turn && (
           <div className="block feed-item" key="turn-live">
+            {feed.turn.retry && <RetryLine retry={feed.turn.retry} />}
             <TurnLive startedAt={feed.turn.startedAt}>
               <ProcessStatus processes={feed.processes} onOpen={actions.openProcesses} />
             </TurnLive>
@@ -393,6 +681,7 @@ export function Feed({
         </button>
       )}
     </div>
+    </PresentedStatuses.Provider>
   );
 }
 
@@ -423,6 +712,7 @@ function Block({
   promptShortcutsActive,
   firstOpenElicitationId,
   planDraft,
+  session,
 }: {
   block: FeedItem;
   feed: FeedModel;
@@ -436,10 +726,11 @@ function Block({
   promptShortcutsActive: boolean;
   firstOpenElicitationId: string | null;
   planDraft: { key: string; text: string } | null;
+  session?: string;
 }) {
   switch (block.kind) {
     case "human":
-      return <HumanMessage text={block.text} attachments={block.attachments} />;
+      return <HumanMessage text={block.text} attachments={block.attachments} onOpenFile={actions.openFile} />;
 
     case "agent":
       return <AgentText text={block.text} copyable={copyable} replyText={replyText} onOpenFile={actions.openFile} />;
@@ -459,7 +750,7 @@ function Block({
       return <AgentsPlate rows={block.rows} onOpen={actions.openAgents} />;
 
     case "todos":
-      return <Todos items={block.items} onUpdate={actions.updateTodos} />;
+      return <Todos items={block.items} onUpdate={actions.updateTodos} live={live} />;
 
     case "permission":
       return (
@@ -531,17 +822,22 @@ function Block({
         />
       );
 
+    case "contextBudget":
+      return <Simple textKey="compact.budget_synthesis" />;
+
     case "plan": {
       const editedText = planDraft && planDraft.key === block.key && planDraft.text.trim() !== block.plan.trim()
         ? planDraft.text
         : null;
+      const proposedContract = block.contract ?? null;
       return (
         <PlanBlock
           plan={block.plan}
+          hasContract={proposedContract !== null}
           edited={editedText !== null}
           busy={feed.state?.busy ?? false}
-          onOpen={() => actions.openPlan?.(block.key, block.plan)}
-          onExecute={() => actions.executePlan?.(editedText)}
+          onOpen={() => actions.openPlan?.(block.key, block.plan, proposedContract)}
+          onExecute={() => actions.executePlan?.(editedText, proposedContract)}
         />
       );
     }
@@ -550,7 +846,10 @@ function Block({
       return <ShownText block={block} onOpen={actions.openFile} />;
 
     case "sent":
-      return <SentFile file={block.file} onOpen={actions.openArtifact} />;
+      return <SentFile file={block.file} onOpen={actions.openArtifact} onOpenFile={actions.openFile} />;
+
+    case "sentGroup":
+      return <SentFileGroup files={block.files} onOpen={actions.openArtifact} onOpenFile={actions.openFile} />;
 
     case "error":
       return (
@@ -558,19 +857,9 @@ function Block({
           code={block.code}
           message={block.message}
           retryable={block.retryable}
+          attempts={block.attempts}
           onRetry={actions.retry}
         />
-      );
-
-    case "retry":
-      return (
-        <div className="divider">
-          {t("err.retry_in", {
-            seconds: Math.round(block.delayMs / 1000),
-            attempt: block.attempt,
-            of: block.of,
-          })}
-        </div>
       );
 
     case "stopped":
@@ -582,8 +871,16 @@ function Block({
     case "hook":
       return <HookNote block={block} />;
 
+    case "verifyReport":
+      return <VerifyReportCard session={session ?? ""} report={block.report} />;
+
     case "turnTime":
-      return <TurnTime startedAt={block.startedAt} endedAt={block.endedAt}>
+      return <TurnTime
+        startedAt={block.startedAt}
+        endedAt={block.endedAt}
+        retries={block.retries}
+        inferenceProvider={block.inferenceProvider}
+      >
         {!feed.turn && [...feed.blocks].reverse().find((item) => item.kind === "turnTime")?.key === block.key &&
           <ProcessStatus processes={feed.processes} onOpen={actions.openProcesses} />}
       </TurnTime>;

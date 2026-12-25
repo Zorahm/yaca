@@ -128,6 +128,29 @@ fn conversation() -> Vec<AgentEvent> {
         AgentEvent::TodosUpdated {
             items: nested_panels::todo_items(),
         },
+        AgentEvent::ContractUpdated {
+            contract: Some(yaca_core::ContractState {
+                contract: yaca_core::TaskContract {
+                    goal: "Update greeting without touching auth".to_owned(),
+                    scope: vec!["src/**".to_owned()],
+                    never: vec!["src/auth/**".to_owned()],
+                    constraints: vec!["Keep public API unchanged".to_owned()],
+                    checks: vec![yaca_core::ContractCheck {
+                        command: "cargo test".to_owned(),
+                        cwd: None,
+                        timeout_secs: Some(60),
+                    }],
+                    criteria: vec!["Tests pass".to_owned()],
+                },
+                results: vec![yaca_core::ContractCheckResult {
+                    command: "cargo test".to_owned(),
+                    status: yaca_core::ContractCheckStatus::Passed,
+                    exit_code: Some(0),
+                    output: None,
+                }],
+            }),
+        },
+        AgentEvent::ContractUpdated { contract: None },
         AgentEvent::TitleSet {
             title: "Greeting rename".to_owned(),
         },
@@ -157,10 +180,18 @@ fn conversation() -> Vec<AgentEvent> {
                 size: 42,
                 sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
                 render_type: yaca_core::sent::RenderType::Artifact,
+                canonical_path: None,
+                display_path: None,
+                extension: None,
+                mtime_ms: None,
+                origin: None,
+                is_executable: None,
+                batch_id: None,
             },
         },
         AgentEvent::PlanProposed {
             plan: "1. Read src/greet.rs\n2. Change the greeting\n3. Run the tests".to_owned(),
+            contract: None,
         },
         AgentEvent::SubagentUsage {
             call_id: ids::call(1),
@@ -227,6 +258,10 @@ fn conversation() -> Vec<AgentEvent> {
         },
         AgentEvent::SummaryEdited {
             summary: "The human asked for the greeting to say hello, world.".to_owned(),
+        },
+        AgentEvent::ContextBudgetReached {
+            used_tokens: 82_000,
+            limit_tokens: 100_000,
         },
         AgentEvent::FilesFound {
             query: "gre".to_owned(),

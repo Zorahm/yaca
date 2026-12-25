@@ -32,7 +32,7 @@ impl Tool for ExtractImages {
 
     fn description(&self) -> &'static str {
         "Write the pictures embedded in a .docx, .xlsx or .pptx out as image files, so they \
-         can be inserted into another document, looked at with ReadImage, or sent. Read the \
+         can be inserted into another document, looked at with Read, or sent. Read the \
          document with Read first: it gives the text and shows the pictures. The files go \
          to `dir`, by default a folder named after the document (`report media/`)."
     }
@@ -83,9 +83,16 @@ impl Tool for ExtractImages {
             .unwrap_or_else(|| raw.to_string());
         let mut need = PermissionNeed::new(PermissionKind::EditFile, self.name(), name)
             .detail(ws.display(&dir))
-            .path(dir.clone());
-        if let Some(found) = dir_invariant(ws, &dir) {
+            .path(dir.clone())
+            .extra_path(abs.clone());
+        if let Some(found) = dir_invariant(ws, &dir).or_else(|| {
+            invariant::of_path(ws.root_for(&abs), &abs)
+                .or_else(|| secrets::is_secret_path(&abs).then_some(Invariant::SecretFile))
+        }) {
             need = need.invariant(found);
+        }
+        if let Some(lost) = crate::permission::unsaved::outside_checkpoint(ws, [dir.as_path(), abs.as_path()]) {
+            need = need.unsaved(lost);
         }
         Some(need)
     }
@@ -132,6 +139,12 @@ impl Tool for ExtractImages {
             let path = ctx
                 .ws
                 .resolve_new(&dir.join(&item.name).to_string_lossy())?;
+            if let Some(contract) = &ctx.contract {
+                let display = ctx.ws.display(&path);
+                contract
+                    .check_abs_path(&ctx.ws, &path, &display, false)
+                    .map_err(ToolError::rejected)?;
+            }
             let out_inv = invariant::of_path(ctx.ws.root_for(&path), &path).or_else(|| {
                 secrets::is_secret_path(&path).then_some(Invariant::SecretFile)
             });
@@ -165,7 +178,7 @@ impl Tool for ExtractImages {
             text.push_str(&format!("{path} ({bytes} bytes)\n"));
         }
         text.push_str(
-            "Look at one with ReadImage, or insert it with the library of the document you are \
+            "Look at one with Read, or insert it with the library of the document you are \
              building.\n",
         );
         Ok(ToolOutput::new(text))

@@ -31,6 +31,12 @@ pub enum Cmd {
     /// Give a session a name of its own.
     Rename { id: String, title: String },
 
+    /// Pin a session to the top of the list.
+    Pin { id: String },
+
+    /// Remove a session's pin.
+    Unpin { id: String },
+
     /// Delete a session: feed, history and index.
     Delete { id: String },
 
@@ -52,7 +58,7 @@ pub enum Cmd {
         /// Required: with several providers, guessing which one was meant
         /// would store the key under the wrong name and leave the keychain
         /// quietly wrong.
-        #[arg(long)]
+        #[arg(long, global = true)]
         provider: String,
     },
 }
@@ -69,11 +75,14 @@ pub enum KeyAction {
 
 /// Subcommand names, for telling a mistyped invocation from a prompt.
 const NAMES: &[&str] = &[
+    "chatgpt",
     "lsp",
     "sessions",
     "search",
     "export",
     "rename",
+    "pin",
+    "unpin",
     "delete",
     "duplicate",
     "key",
@@ -81,6 +90,9 @@ const NAMES: &[&str] = &[
     "skills",
     "plugins",
     "serve",
+    "check-update",
+    "sandbox",
+    "verify",
 ];
 
 pub fn is_command_name(text: &str) -> bool {
@@ -98,9 +110,10 @@ pub fn run(root: &std::path::Path, cmd: Cmd) -> Result<()> {
                 } else {
                     &meta.title
                 };
+                let pin = if meta.pinned { "* " } else { "" };
                 println!(
-                    "{}  {}  {} msg  ${:.4}  {}",
-                    meta.id, meta.updated_at.0, meta.messages, meta.cost_usd, title
+                    "{}  {}  {} msg  ${:.4}  {}{}",
+                    meta.id, meta.updated_at.0, meta.messages, meta.cost_usd, pin, title
                 );
             }
         }
@@ -125,6 +138,14 @@ pub fn run(root: &std::path::Path, cmd: Cmd) -> Result<()> {
 
         Cmd::Rename { id, title } => {
             store.rename(&SessionId::from(id), &title)?;
+        }
+
+        Cmd::Pin { id } => {
+            store.set_pinned(&SessionId::from(id), true)?;
+        }
+
+        Cmd::Unpin { id } => {
+            store.set_pinned(&SessionId::from(id), false)?;
         }
 
         Cmd::Delete { id } => {

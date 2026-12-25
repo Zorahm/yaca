@@ -125,7 +125,6 @@ impl Tool for Memory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::profile::Profile;
     use crate::testutil::TempDir;
     use crate::tool::tests_support::ctx_for;
     use crate::tool::ToolRegistry;
@@ -224,18 +223,14 @@ mod tests {
     #[test]
     fn the_tool_exists_only_in_agent_mode() {
         let registry = ToolRegistry::standard();
-        assert!(registry
-            .get("Memory", Intent::Agent, Profile::Code)
-            .is_some());
-        assert!(registry
-            .get("Memory", Intent::Plan, Profile::Code)
-            .is_none());
+        assert!(registry.get("Memory", Intent::Agent).is_some());
+        assert!(registry.get("Memory", Intent::Plan).is_none());
     }
 
     #[test]
     fn the_caption_field_is_required_because_the_result_is_not_a_fact() {
         let schema = ToolRegistry::standard()
-            .schemas(Intent::Agent, Profile::Code)
+            .schemas(Intent::Agent)
             .into_iter()
             .find(|s| s.name == "Memory")
             .unwrap();

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use yaca_core::event::{AgentEvent, SessionState};
 use yaca_core::id::{RequestId, SessionId};
 use yaca_core::usage::ModelInfo;
-use yaca_core::{Command, Effort, Mode, Profile, SessionMeta, StopReason};
+use yaca_core::{Command, Effort, Mode, SessionMeta, StopReason};
 
 /// Raised on any change a client of the previous version would misread. A
 /// handshake with another number is refused with
@@ -101,17 +101,13 @@ pub enum Call {
     },
 }
 
-/// What a new chat starts with, chosen before it exists. The same five the
-/// desktop's home screen picks: the mode (how far Yaca may go), the profile
-/// (code or documents), the provider, the model and the effort.
+/// What a new chat starts with, chosen before it exists. The four choices the
+/// desktop's home screen picks: the mode (how far Yaca may go), the provider,
+/// the model and the effort.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Startup {
     pub mode: Mode,
-    /// Absent from a client written before the field existed: a chat about
-    /// code, as it always was.
-    #[serde(default)]
-    pub profile: Profile,
     pub provider: String,
     pub model: String,
     pub effort: Effort,

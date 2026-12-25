@@ -140,16 +140,23 @@ pub fn command_touches_secret(command: &str, cwd: &Path) -> bool {
     false
 }
 
-/// Inspects one shell word (including `key=value` flags like `--env-file=.env`
+/// Inspects one shell word (including `key=value` flags like `--env-file=.env`,
+/// glued redirections like `cat<.env` / `echo>.env`, PowerShell `-Path:.env`,
 /// or paths like `~/.ssh/id_rsa`, `$HOME/.aws/credentials`).
 fn token_mentions_secret(raw: &str) -> bool {
-    // Check both the full token and the right-hand side of `flag=path`.
-    let candidates: [&str; 2] = match raw.split_once('=') {
-        Some((_, rhs)) => [raw, rhs],
-        None => [raw, ""],
-    };
+    let mut candidates: Vec<&str> = Vec::new();
+    candidates.push(raw);
+    for seg in raw.split(['<', '>', '=']) {
+        candidates.push(seg);
+        if seg.starts_with('-') {
+            if let Some((_, rhs)) = seg.split_once(':') {
+                candidates.push(rhs);
+            }
+        }
+    }
     for candidate in candidates {
-        let trimmed = candidate.trim_matches(['"', '\'', '`', ',', ';', '(', ')']);
+        let trimmed =
+            candidate.trim_matches(['"', '\'', '`', ',', ';', '(', ')', '{', '}', '[', ']']);
         if trimmed.is_empty() {
             continue;
         }

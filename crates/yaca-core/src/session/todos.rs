@@ -76,74 +76,93 @@ impl TodoStore {
             ));
         }
 
-        let mut next = self.snapshot();
-        // Track deletions separately so explicit indices in the same batch remain stable.
-        let mut removed = vec![false; next.len()];
+        let updated = {
+            let mut state = self.state.lock().unwrap();
+            let mut next = state.items.clone();
+            // Track deletions separately so explicit indices in the same batch remain stable.
+            let mut removed = vec![false; next.len()];
 
-        for patch in patches {
-            let target = resolve_patch_target(&next, &removed, &patch)?;
-            match target {
-                Some(idx) => {
-                    if patch.remove {
-                        removed[idx] = true;
-                        continue;
+            for patch in patches {
+                let target = resolve_patch_target(&next, &removed, &patch)?;
+                match target {
+                    Some(idx) => {
+                        if patch.remove {
+                            removed[idx] = true;
+                            continue;
+                        }
+                        if let Some(content) = patch.content {
+                            let trimmed = content.trim();
+                            if trimmed.is_empty() {
+                                return Err(ToolError::failed_with(
+                                    "task content cannot be empty",
+                                    "Every task needs non-empty `content`.",
+                                ));
+                            }
+                            next[idx].content = trimmed.to_string();
+                        }
+                        if let Some(status) = patch.status {
+                            next[idx].status = status;
+                        }
                     }
-                    if let Some(content) = patch.content {
-                        let trimmed = content.trim();
-                        if trimmed.is_empty() {
+                    None => {
+                        if patch.remove {
                             return Err(ToolError::failed_with(
-                                "task content cannot be empty",
-                                "Every task needs non-empty `content`.",
+                                "cannot remove without `index` or `match`",
+                                "Provide `index` or `match` to remove an existing task.",
                             ));
                         }
-                        next[idx].content = trimmed.to_string();
+                        let content = patch
+                            .content
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| {
+                                ToolError::failed_with(
+                                    "new task requires non-empty `content`",
+                                    "When adding a new task via `updates`, provide `content`.",
+                                )
+                            })?;
+                        next.push(TodoItem {
+                            content: content.to_string(),
+                            status: patch.status.unwrap_or(TodoStatus::Pending),
+                        });
+                        removed.push(false);
                     }
-                    if let Some(status) = patch.status {
-                        next[idx].status = status;
-                    }
-                }
-                None => {
-                    if patch.remove {
-                        return Err(ToolError::failed_with(
-                            "cannot remove without `index` or `match`",
-                            "Provide `index` or `match` to remove an existing task.",
-                        ));
-                    }
-                    let content = patch
-                        .content
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(|| {
-                            ToolError::failed_with(
-                                "new task requires non-empty `content`",
-                                "When adding a new task via `updates`, provide `content`.",
-                            )
-                        })?;
-                    next.push(TodoItem {
-                        content: content.to_string(),
-                        status: patch.status.unwrap_or(TodoStatus::Pending),
-                    });
-                    removed.push(false);
                 }
             }
-        }
 
-        let final_items: Vec<TodoItem> = next
-            .into_iter()
-            .zip(removed)
-            .filter_map(|(item, drop)| (!drop).then_some(item))
-            .collect();
+            let final_items: Vec<TodoItem> = next
+                .into_iter()
+                .zip(removed)
+                .filter_map(|(item, drop)| (!drop).then_some(item))
+                .collect();
 
-        let items = normalize_tool_items(final_items)?;
-        self.commit_from_tool(items)
+            let items = normalize_tool_items(final_items)?;
+            state.items = items.clone();
+            // Preserve `pending_model_note` if the human edited todos concurrently
+            // so the model still learns about the human's changes.
+            items
+        };
+        self.events.emit(AgentEvent::TodosUpdated {
+            items: updated.clone(),
+        });
+        Ok(updated)
     }
 
     fn commit_from_tool(&self, items: Vec<TodoItem>) -> Result<Vec<TodoItem>, ToolError> {
         {
             let mut state = self.state.lock().unwrap();
+            if state.pending_model_note {
+                let summary = format_summary(&state.items);
+                state.pending_model_note = false;
+                return Err(ToolError::failed_with(
+                    "the user edited the task list while this call was running",
+                    format!(
+                        "The user modified the task list concurrently. Reconcile with their latest list before replacing it:\n{summary}"
+                    ),
+                ));
+            }
             state.items = items.clone();
-            state.pending_model_note = false;
         }
         self.events.emit(AgentEvent::TodosUpdated {
             items: items.clone(),

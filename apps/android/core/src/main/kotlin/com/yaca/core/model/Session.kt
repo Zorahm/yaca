@@ -12,13 +12,6 @@ enum class Mode {
     @SerialName("edits") EDITS,
 }
 
-/** What a chat is for: code, or the person's documents. Not a level of trust. */
-@Serializable
-enum class Profile {
-    @SerialName("code") CODE,
-    @SerialName("chat") CHAT,
-}
-
 /** Reasoning effort, the bottom-right corner of the composer. */
 @Serializable
 enum class Effort {
@@ -41,6 +34,18 @@ data class Isolation(
     val path: String,
 )
 
+/** Pending TOFU approval summary for `.yaca/sandbox.toml`. */
+@Serializable
+data class SandboxTrustPending(
+    val manifestHash: String,
+    val isNew: Boolean,
+    val addedDomains: List<String> = emptyList(),
+    val removedDomains: List<String> = emptyList(),
+    val addedPaths: Map<String, List<String>> = emptyMap(),
+    val addedPushBranches: List<String> = emptyList(),
+    val addedWritePaths: List<String> = emptyList(),
+)
+
 /** Snapshot of the session settings for the composer's bottom row. */
 @Serializable
 data class SessionState(
@@ -49,11 +54,6 @@ data class SessionState(
     val provider: String = "",
     val model: String,
     val mode: Mode,
-    /**
-     * What the chat is for. The phone's composer does not offer it yet — it is switched from the
-     * desktop — but the field decodes, so a chat started here shows the truth.
-     */
-    val profile: Profile = Profile.CODE,
     val effort: Effort,
     val busy: Boolean,
     /** Permission bypass: a flag on top of the mode, not a fifth mode. */
@@ -62,6 +62,8 @@ data class SessionState(
     val isolation: Isolation? = null,
     /** Root that owns delivery snapshots; private for document chats. */
     val deliveryRoot: String? = null,
+    /** Pending TOFU approval for `.yaca/sandbox.toml`. */
+    val sandboxTrustPending: SandboxTrustPending? = null,
 )
 
 /**
@@ -92,6 +94,8 @@ data class SessionMeta(
     val files: List<String> = emptyList(),
     /** The session this one was duplicated from. */
     val forkedFrom: SessionId? = null,
+    /** Kept at the top of the session list by the user. */
+    val pinned: Boolean = false,
     /** The additional roots the session was started with, as absolute paths. */
     val additionalRoots: List<String> = emptyList(),
 )

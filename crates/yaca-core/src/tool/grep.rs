@@ -149,9 +149,6 @@ impl Tool for Grep {
         &[Intent::Plan, Intent::Agent]
     }
 
-    fn deferred(&self) -> bool {
-        false
-    }
 
     fn target(&self, input: &Value) -> Option<String> {
         input["pattern"].as_str().map(str::to_owned)

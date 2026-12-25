@@ -11,7 +11,7 @@
 
 use yaca_core::provider::registry::Providers;
 use yaca_core::router::ROUTER_ID;
-use yaca_core::{Effort, Mode, Profile, SessionConfig};
+use yaca_core::{Effort, Mode, SessionConfig};
 
 use crate::settings::AppSettings;
 use crate::{config_dir, routing};
@@ -27,9 +27,6 @@ use crate::{config_dir, routing};
 #[serde(rename_all = "camelCase")]
 pub struct Startup {
     pub mode: Mode,
-    /// Code or documents (§7.1). Not a trust level, so not part of the mode.
-    #[serde(default)]
-    pub profile: Profile,
     pub provider: String,
     pub model: String,
     pub effort: Effort,
@@ -50,13 +47,14 @@ pub struct Startup {
 /// the router file broke — gives way to the project's. Neither settles — the
 /// error says so, and the home screen does not send.
 #[tauri::command]
-pub fn project_startup(path: String) -> Result<Startup, String> {
-    let config = SessionConfig::open(&path).map_err(|e| e.to_string())?;
+pub fn project_startup(app: tauri::AppHandle, path: String) -> Result<Startup, String> {
+    let root = crate::allowed_project(&app, &path)?;
+    let config = SessionConfig::open(root).map_err(|e| e.to_string())?;
     let last = AppSettings::load(&config_dir()?).last_startup().cloned();
 
-    let (mode, profile, effort) = match &last {
-        Some(last) => (last.mode, last.profile, last.effort),
-        None => (config.mode, config.profile, config.effort),
+    let (mode, effort) = match &last {
+        Some(last) => (last.mode, last.effort),
+        None => (config.mode, config.effort),
     };
     let (provider, model) = match last.and_then(|last| settle(&last.provider, &last.model).ok()) {
         Some(pair) => pair,
@@ -64,7 +62,6 @@ pub fn project_startup(path: String) -> Result<Startup, String> {
     };
     Ok(Startup {
         mode,
-        profile,
         provider,
         model,
         effort,
@@ -75,11 +72,11 @@ pub fn project_startup(path: String) -> Result<Startup, String> {
 #[tauri::command]
 pub fn remember_startup(startup: Startup) -> Result<(), String> {
     let dir = config_dir()?;
-    let mut settings = AppSettings::load(&dir);
-    settings.set_last_startup(startup);
-    settings
-        .save(&dir)
-        .map_err(|e| format!("could not write settings: {e}"))
+    AppSettings::update(&dir, |settings| {
+        settings.set_last_startup(startup);
+    })
+    .map(|_| ())
+    .map_err(|e| format!("could not write settings: {e}"))
 }
 
 /// The provider and model a chat would really get for this pair.

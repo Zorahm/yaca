@@ -17,7 +17,8 @@ use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use image::{DynamicImage, ImageFormat, ImageReader};
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 
 /// The longest edge a model is given. Anthropic scales anything larger down to
 /// about this before the model sees it; the rest would be paid for and thrown
@@ -29,8 +30,8 @@ const MAX_EDGE: u32 = 1_568;
 /// measure on.
 const MAX_SENT_BYTES: usize = 3_500_000;
 
-/// What is read from disk at all. A file past this is not a screenshot.
-const MAX_FILE_BYTES: u64 = 40 * 1024 * 1024;
+/// What is read from disk or decoded from an MCP tool at all.
+pub(crate) const MAX_FILE_BYTES: u64 = 40 * 1024 * 1024;
 
 /// Past this many pixels the decoded image is gigabytes of memory, and a file
 /// that claims them is more likely a bomb than a picture.
@@ -97,23 +98,30 @@ pub fn load(path: &Path) -> Result<Picture, PictureError> {
 
 /// The same from bytes already in hand.
 pub fn prepare(bytes: Vec<u8>) -> Result<Picture, PictureError> {
-    let format = format_of(&bytes).ok_or(PictureError::NotAPicture)?;
-    let (width, height) = check_dimensions(&bytes, format)?;
+    prepare_bytes(&bytes)
+}
+
+/// Prepares a picture from a borrowed byte slice without cloning raw image data.
+pub(crate) fn prepare_bytes(bytes: &[u8]) -> Result<Picture, PictureError> {
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(PictureError::TooLarge);
+    }
+    let format = format_of(bytes).ok_or(PictureError::NotAPicture)?;
+    let (width, height) = check_dimensions(bytes, format)?;
 
     // Decoded even when it will go as it is: a header that reads fine says
     // nothing about the rest of the file, and an image the provider cannot
     // decode is refused on this request and on every one after it.
-    let decoded = reader(&bytes, format)
-        .decode()
-        .map_err(|e| PictureError::Broken(e.to_string()))?;
+    let (decoded, orientation) = decode_oriented(bytes, format)?;
+    let (orig_width, orig_height) = (decoded.width(), decoded.height());
 
-    // As it is, when it already fits: no generation lost to re-encoding, and
-    // an animated GIF stays animated.
+    // As it is, when it already fits and needs no rotation: no generation lost
+    // to re-encoding, and an animated GIF stays animated.
     let fits = width.max(height) <= MAX_EDGE && bytes.len() <= MAX_SENT_BYTES;
-    if fits && sendable(format) {
+    if fits && sendable(format) && orientation == Orientation::NoTransforms {
         return Ok(Picture {
             media_type: media_type(format),
-            data: BASE64.encode(&bytes).into(),
+            data: BASE64.encode(bytes).into(),
             width,
             height,
             scaled_from: None,
@@ -134,13 +142,13 @@ pub fn prepare(bytes: Vec<u8>) -> Result<Picture, PictureError> {
         }
     };
 
-    let scaled_from = (scaled.width(), scaled.height()) != (width, height);
+    let scaled_from = (scaled.width(), scaled.height()) != (orig_width, orig_height);
     Ok(Picture {
         media_type,
         data: BASE64.encode(&encoded).into(),
         width: scaled.width(),
         height: scaled.height(),
-        scaled_from: scaled_from.then_some((width, height)),
+        scaled_from: scaled_from.then_some((orig_width, orig_height)),
     })
 }
 
@@ -156,9 +164,7 @@ pub fn preview(path: &Path) -> Result<String, PictureError> {
     let bytes = std::fs::read(path)?;
     let format = format_of(&bytes).ok_or(PictureError::NotAPicture)?;
     check_dimensions(&bytes, format)?;
-    let decoded = reader(&bytes, format)
-        .decode()
-        .map_err(|e| PictureError::Broken(e.to_string()))?;
+    let (decoded, _) = decode_oriented(&bytes, format)?;
     let small = encode(&fit(decoded, PREVIEW_EDGE), ImageFormat::Png)?;
     Ok(format!("data:image/png;base64,{}", BASE64.encode(small)))
 }
@@ -251,7 +257,7 @@ pub fn stash(project_root: &Path, bytes: &[u8]) -> Result<PathBuf, PictureError>
 
 /// Saves a Computer Use screenshot under `<project>/.yaca/cu/` so the UI feed
 /// can preview it and the model can reference or embed it later (e.g. via
-/// `ReadImage` or in reports).
+/// `Read` or in reports).
 pub fn stash_cu(project_root: &Path, bytes: &[u8]) -> Result<PathBuf, PictureError> {
     stash_in(project_root, CU_DIR, bytes)
 }
@@ -326,6 +332,24 @@ fn media_type(format: ImageFormat) -> &'static str {
 
 fn reader(bytes: &[u8], format: ImageFormat) -> ImageReader<Cursor<&[u8]>> {
     ImageReader::with_format(Cursor::new(bytes), format)
+}
+
+/// Decodes an image and applies any EXIF orientation tag so rotated phone
+/// photos arrive upright even after re-encoding drops metadata.
+fn decode_oriented(
+    bytes: &[u8],
+    format: ImageFormat,
+) -> Result<(DynamicImage, Orientation), PictureError> {
+    let mut decoder = reader(bytes, format)
+        .into_decoder()
+        .map_err(|e| PictureError::Broken(e.to_string()))?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut image =
+        DynamicImage::from_decoder(decoder).map_err(|e| PictureError::Broken(e.to_string()))?;
+    if orientation != Orientation::NoTransforms {
+        image.apply_orientation(orientation);
+    }
+    Ok((image, orientation))
 }
 
 /// Scales down to fit a square of `edge`, keeping the proportions. Never up.
@@ -551,5 +575,42 @@ pub(crate) mod tests {
             original(&path),
             Err(PictureError::TooManyPixels(12_000, 12_000))
         ));
+    }
+
+    #[test]
+    fn exif_orientation_rotates_prepared_and_preview_images_upright() {
+        let dir = TempDir::new();
+        let source = image::load_from_memory(&png(40, 20)).unwrap();
+        let raw_jpeg = jpeg(&source).unwrap();
+        // Inject minimal APP1 EXIF segment with Orientation = 6 (90° CW) right after SOI (0xFF 0xD8).
+        let exif: &[u8] = &[
+            0xFF, 0xE1, 0x00, 0x22, // APP1 marker + length (34 bytes)
+            b'E', b'x', b'i', b'f', 0x00, 0x00, // Exif header
+            b'M', b'M', 0x00, 0x2A, // Big-endian TIFF header
+            0x00, 0x00, 0x00, 0x08, // IFD0 offset = 8
+            0x00, 0x01, // 1 IFD entry
+            0x01, 0x12, // Tag 0x0112 (Orientation)
+            0x00, 0x03, // Type SHORT
+            0x00, 0x00, 0x00, 0x01, // Count = 1
+            0x00, 0x06, 0x00, 0x00, // Value = 6 (Rotate 90 CW)
+            0x00, 0x00, 0x00, 0x00, // Next IFD = 0
+        ];
+        let mut rotated = Vec::with_capacity(raw_jpeg.len() + exif.len());
+        rotated.extend_from_slice(&raw_jpeg[..2]);
+        rotated.extend_from_slice(exif);
+        rotated.extend_from_slice(&raw_jpeg[2..]);
+
+        let picture = prepare(rotated.clone()).unwrap();
+        assert_eq!((picture.width, picture.height), (20, 40));
+        assert_eq!(picture.scaled_from, None);
+        let sent = decoded(&picture);
+        assert_eq!((sent.width(), sent.height()), (20, 40));
+
+        let path = dir.path().join("phone.jpg");
+        std::fs::write(&path, &rotated).unwrap();
+        let url = preview(&path).unwrap();
+        let data = url.strip_prefix("data:image/png;base64,").unwrap();
+        let thumb = image::load_from_memory(&BASE64.decode(data).unwrap()).unwrap();
+        assert_eq!((thumb.width(), thumb.height()), (20, 40));
     }
 }

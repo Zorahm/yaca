@@ -8,18 +8,23 @@ import {
   CaretRight,
   Info,
   Question,
+  Sparkle,
+  Warning,
   X,
 } from "@phosphor-icons/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { ModelInfo } from "../../core/client";
+import type { ModelInfo, OpenRouterRouting, Protocol } from "../../core/client";
+import { isOfficialUrl, isOpenRouter } from "../../core/provider";
 import { t, tp } from "../../i18n";
 import { ModelRow } from "./ModelRow";
 import { FilterPills, SearchInput } from "./Primitives";
 import {
+  collectInferredCatalogs,
+  compareModelsByName,
   DEFAULT_CONTEXT_MAX,
   DEFAULT_MAX_OUTPUT,
-  extractVendor,
+  inferVendor,
   getModelPriceStatus,
   parsePriceInput,
   parseTokensInput,
@@ -32,29 +37,42 @@ type FilterType = "all" | "enabled" | "edited" | "no_price";
 
 export function ModelsList({
   providerId = "",
+  baseUrl = "",
+  protocol = "openai",
+  openrouterRouting,
   models,
   busy,
+  pickingCurrent = false,
   answered,
   error,
   isLocal = false,
+  subscription = false,
   onAsk,
+  onPickCurrent,
   onModelsChange,
   saveState = "idle",
   canAsk = true,
   checkedAt,
 }: {
   providerId?: string;
+  baseUrl?: string;
+  protocol?: Protocol;
+  openrouterRouting?: OpenRouterRouting;
   models: ModelInfo[];
   busy: boolean;
+  pickingCurrent?: boolean;
   answered: boolean;
   error: string | null;
   isLocal?: boolean;
+  subscription?: boolean;
   onAsk: () => void;
+  onPickCurrent?: () => void;
   onModelsChange: (models: ModelInfo[]) => void;
   saveState?: "idle" | "saving" | "saved" | "error";
   canAsk?: boolean;
   checkedAt?: number;
 }) {
+  const isOpenRouterProvider = isOpenRouter(providerId, baseUrl);
   const [now, setNow] = useState(Date.now);
   const copyTimer = useRef<number | null>(null);
   useEffect(() => {
@@ -80,9 +98,11 @@ export function ModelsList({
   const [addOutput, setAddOutput] = useState("128 000");
   const [addPriceIn, setAddPriceIn] = useState("");
   const [addPriceOut, setAddPriceOut] = useState("");
-  const [addTools, setAddTools] = useState(true);
+  const supportsChat = protocol !== "decision";
+  const [addTools, setAddTools] = useState(supportsChat);
   const [addVision, setAddVision] = useState(false);
   const [addReasoning, setAddReasoning] = useState(false);
+  const [addDecision, setAddDecision] = useState(protocol === "decision");
   const [addError, setAddError] = useState<string | null>(null);
 
   const copyId = (id: string, e: React.MouseEvent) => {
@@ -137,10 +157,12 @@ export function ModelsList({
     }
 
     const context = parseTokensInput(addContext);
-    const output = parseTokensInput(addOutput);
+    const outputText = supportsChat ? addOutput : "";
+    const output = parseTokensInput(outputText);
+    const reasoning = supportsChat && addReasoning;
     const pIn = parsePriceInput(addPriceIn);
     const pOut = parsePriceInput(addPriceOut);
-    if ((addContext.trim() && context === null) || (addOutput.trim() && output === null)) {
+    if ((addContext.trim() && context === null) || (outputText.trim() && output === null)) {
       setAddError(t("prov.error_context", { name }));
       return;
     }
@@ -159,18 +181,20 @@ export function ModelsList({
       maxOutput: out,
       pricing: { input: pIn ?? 0, output: pOut ?? 0 },
       pricingByHand: pIn !== null || pOut !== null,
-      supportsEffort: addReasoning,
-      supportsThinking: addReasoning,
+      supportsEffort: reasoning,
+      supportsThinking: reasoning,
       contextSource: context === null ? "default_guess" : "hand",
       supportsImages: addVision,
       byHand: true,
       enabled: true,
+      decision: protocol === "decision" || addDecision || undefined,
       overrides: {
         contextMax: context ?? undefined,
         maxOutput: output ?? undefined,
         inputPrice: pIn ?? undefined,
         outputPrice: pOut ?? undefined,
-        supportsEffort: addReasoning,
+        supportsEffort: supportsChat ? reasoning : undefined,
+        ...(supportsChat && addDecision ? { decision: true } : {}),
       },
       supportedParameters: addTools ? ["tools"] : [],
       inputModalities: addVision ? ["text", "image"] : ["text"],
@@ -185,9 +209,10 @@ export function ModelsList({
     setAddOutput("128 000");
     setAddPriceIn("");
     setAddPriceOut("");
-    setAddTools(true);
+    setAddTools(supportsChat);
     setAddVision(false);
     setAddReasoning(false);
+    setAddDecision(protocol === "decision");
     setAddError(null);
     setShowAddForm(false);
     setExpandedId(id);
@@ -227,25 +252,32 @@ export function ModelsList({
   const vendorGroups = useMemo(() => {
     const vendors = new Set<string>();
     for (const m of filteredModels) {
-      const v = extractVendor(m.id);
+      const v = inferVendor(m.id);
       if (v) vendors.add(v);
     }
     if (vendors.size < 2) return null;
 
-    const groups: Array<{ vendor: string; list: ModelInfo[] }> = [];
     const grouped = new Map<string, ModelInfo[]>();
     for (const m of filteredModels) {
-      const v = extractVendor(m.id) || "other";
+      const v = inferVendor(m.id) || "other";
       if (!grouped.has(v)) grouped.set(v, []);
       grouped.get(v)!.push(m);
     }
+    const groups: Array<{ vendor: string; list: ModelInfo[] }> = [];
     for (const [vendor, list] of grouped) {
-      groups.push({ vendor, list });
+      groups.push({ vendor, list: [...list].sort(compareModelsByName) });
     }
+    groups.sort((a, b) => {
+      if (a.vendor === "other") return 1;
+      if (b.vendor === "other") return -1;
+      return a.vendor.localeCompare(b.vendor, undefined, { sensitivity: "base" });
+    });
     return groups;
   }, [filteredModels]);
 
   const filtersActive = search.trim() !== "" || filter !== "all";
+  const inferredCatalogs = useMemo(() => collectInferredCatalogs(models), [models]);
+  const showUnofficialBanner = !isLocal && !isOfficialUrl(baseUrl) && inferredCatalogs.length > 0;
 
   return (
     <div className="prov-models-container">
@@ -294,7 +326,7 @@ export function ModelsList({
                 type="button"
                 className="btn btn-small"
                 onClick={onAsk}
-                disabled={busy || !canAsk}
+                disabled={busy || pickingCurrent || !canAsk}
               >
                 <ArrowClockwise size={13} className={busy ? "spin" : ""} aria-hidden="true" />
                 {busy ? t("prov.models_asking") : t("prov.models_ask")}
@@ -302,21 +334,44 @@ export function ModelsList({
             </>
           )}
 
-          <button
-            type="button"
-            className="btn btn-small"
-            onClick={() => setShowAddForm(!showAddForm)}
-          >
-            {t("prov.add_model_manual")}
-          </button>
+          {onPickCurrent && models.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-small"
+              onClick={onPickCurrent}
+              disabled={busy || pickingCurrent}
+            >
+              <Sparkle size={13} aria-hidden="true" />
+              {pickingCurrent ? t("prov.picking_current") : t("prov.pick_current")}
+            </button>
+          )}
+
+          {!subscription && (
+            <button
+              type="button"
+              className="btn btn-small"
+              onClick={() => setShowAddForm(!showAddForm)}
+            >
+              {t("prov.add_model_manual")}
+            </button>
+          )}
         </div>
       </div>
+
+      {showUnofficialBanner && (
+        <div className="prov-unofficial-banner" role="note">
+          <Warning size={14} weight="bold" aria-hidden="true" />
+          <span>
+            {t("prov.unofficial_banner", { sources: inferredCatalogs.join(", ") })}
+          </span>
+        </div>
+      )}
 
       {showHelp && (
         <div className="prov-help-box">
           <p>{t("prov.form_models_hint")}</p>
           <p>{t("prov.context_hint")}</p>
-          <p>{t("prov.price_hint")}</p>
+          {!subscription && <p>{t("prov.price_hint")}</p>}
         </div>
       )}
 
@@ -384,15 +439,17 @@ export function ModelsList({
               />
             </label>
 
-            <label className="prov-field">
-              <span className="prov-label">{t("prov.form_model_output")}</span>
-              <input
-                className="prov-input prov-input-mono"
-                placeholder="128k / 128 000"
-                value={addOutput}
-                onChange={(e) => setAddOutput(e.target.value)}
-              />
-            </label>
+            {supportsChat && (
+              <label className="prov-field">
+                <span className="prov-label">{t("prov.form_model_output")}</span>
+                <input
+                  className="prov-input prov-input-mono"
+                  placeholder="128k / 128 000"
+                  value={addOutput}
+                  onChange={(e) => setAddOutput(e.target.value)}
+                />
+              </label>
+            )}
 
             <label className="prov-field">
               <span className="prov-label">{t("prov.price_input")}</span>
@@ -432,14 +489,26 @@ export function ModelsList({
               />
               <span>{t("prov.cap_vision")}</span>
             </label>
-            <label className="prov-check-label">
-              <input
-                type="checkbox"
-                checked={addReasoning}
-                onChange={(e) => setAddReasoning(e.target.checked)}
-              />
-              <span>{t("prov.cap_reasoning")}</span>
-            </label>
+            {supportsChat && (
+              <label className="prov-check-label">
+                <input
+                  type="checkbox"
+                  checked={addReasoning}
+                  onChange={(e) => setAddReasoning(e.target.checked)}
+                />
+                <span>{t("prov.cap_reasoning")}</span>
+              </label>
+            )}
+            {supportsChat && (
+              <label className="prov-check-label">
+                <input
+                  type="checkbox"
+                  checked={addDecision}
+                  onChange={(e) => setAddDecision(e.target.checked)}
+                />
+                <span>{t("prov.cap_decision")}</span>
+              </label>
+            )}
           </div>
 
           {addError && (
@@ -476,21 +545,29 @@ export function ModelsList({
           label={t("prov.table_model")}
           value={filter}
           onChange={setFilter}
-          options={[
-            { value: "all", label: t("prov.filter_all") },
-            { value: "enabled", label: t("prov.filter_enabled") },
-            { value: "edited", label: t("prov.filter_edited") },
-            { value: "no_price", label: t("prov.filter_no_price") },
-          ]}
+          options={
+            subscription
+              ? [
+                  { value: "all", label: t("prov.filter_all") },
+                  { value: "enabled", label: t("prov.filter_enabled") },
+                  { value: "edited", label: t("prov.filter_edited") },
+                ]
+              : [
+                  { value: "all", label: t("prov.filter_all") },
+                  { value: "enabled", label: t("prov.filter_enabled") },
+                  { value: "edited", label: t("prov.filter_edited") },
+                  { value: "no_price", label: t("prov.filter_no_price") },
+                ]
+          }
         />
       </div>
 
-      <div className="prov-table">
+      <div className={`prov-table${subscription ? " prov-table-subscription" : ""}`}>
         <div className="prov-table-head">
           <span />
           <span>{t("prov.table_model")}</span>
           <span>{t("prov.table_context")}</span>
-          <span>{t("prov.table_pricing")}</span>
+          {!subscription && <span>{t("prov.table_pricing")}</span>}
           <span>{t("prov.table_capabilities")}</span>
           <span />
         </div>
@@ -541,8 +618,13 @@ export function ModelsList({
                     <ModelRow
                       key={model.id}
                       model={model as ProviderModelItem}
+                      protocol={protocol}
+                      isOpenRouterProvider={isOpenRouterProvider}
+                      openrouterRouting={openrouterRouting}
                       isExpanded={expandedId === model.id}
                       isLocal={isLocal}
+                      subscription={subscription}
+                      grouped
                       copiedId={copiedId}
                       onToggleExpand={() =>
                         setExpandedId(expandedId === model.id ? null : model.id)
@@ -561,8 +643,12 @@ export function ModelsList({
             <ModelRow
               key={model.id}
               model={model as ProviderModelItem}
+              protocol={protocol}
+              isOpenRouterProvider={isOpenRouterProvider}
+              openrouterRouting={openrouterRouting}
               isExpanded={expandedId === model.id}
               isLocal={isLocal}
+              subscription={subscription}
               copiedId={copiedId}
               onToggleExpand={() =>
                 setExpandedId(expandedId === model.id ? null : model.id)

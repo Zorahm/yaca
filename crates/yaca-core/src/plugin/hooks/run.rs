@@ -109,15 +109,31 @@ pub async fn run(
         _ = tokio::time::sleep_until(deadline) => Some(Ran::TimedOut(limit.as_secs())),
         status = child.wait() => match status {
             Ok(status) => {
-                // Up to the deadline, not to EOF: something the hook left
-                // running in the background can hold its pipes open forever.
-                let stdout = tokio::time::timeout_at(deadline, out).await.ok().and_then(Result::ok);
-                let stderr = tokio::time::timeout_at(deadline, err).await.ok().and_then(Result::ok);
-                return Ran::Exited {
-                    code: status.code(),
-                    stdout: stdout.unwrap_or_default(),
-                    stderr: stderr.unwrap_or_default(),
+                // Up to the deadline, not to EOF, and abort immediately if
+                // cancelled while waiting on lingering pipe writers.
+                let stdout = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => None,
+                    res = tokio::time::timeout_at(deadline, out) => res.ok().and_then(Result::ok),
                 };
+                if cancel.is_cancelled() {
+                    Some(Ran::Stopped)
+                } else {
+                    let stderr = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => None,
+                        res = tokio::time::timeout_at(deadline, err) => res.ok().and_then(Result::ok),
+                    };
+                    if cancel.is_cancelled() {
+                        Some(Ran::Stopped)
+                    } else {
+                        return Ran::Exited {
+                            code: status.code(),
+                            stdout: stdout.unwrap_or_default(),
+                            stderr: stderr.unwrap_or_default(),
+                        };
+                    }
+                }
             }
             Err(e) => Some(Ran::Broken(e.to_string())),
         },
@@ -133,7 +149,12 @@ pub async fn run(
 
 fn command(run: &HookRun, owner: &HookOwner) -> Result<tokio::process::Command, String> {
     let root = plain(&owner.root);
-    let fill = |text: &str| super::super::claude::substitute(text, &root);
+    let data = plain(&owner.data);
+    let fill = |text: &str| {
+        super::super::claude::substitute(text, &root)
+            .replace("${CLAUDE_PLUGIN_DATA}", &data)
+            .replace("${PLUGIN_DATA}", &data)
+    };
     let mut cmd = match run {
         HookRun::Exec { program, args } => {
             let mut cmd = std::process::Command::new(fill(program));
@@ -160,7 +181,7 @@ fn command(run: &HookRun, owner: &HookOwner) -> Result<tokio::process::Command, 
         } => {
             let bash = bash().ok_or("bash was not found (on Windows, Git Bash is needed)")?;
             let mut cmd = std::process::Command::new(bash);
-            cmd.arg("-c").arg(command);
+            cmd.arg("-c").arg(fill(command));
             cmd
         }
     };

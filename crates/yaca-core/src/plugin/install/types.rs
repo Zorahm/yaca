@@ -28,6 +28,7 @@ pub struct MarketplaceSummary {
 pub struct CatalogEntry {
     /// `plugin@marketplace`.
     pub id: String,
+    pub marketplace: String,
     pub name: String,
     pub description: Option<String>,
     pub version: Option<String>,

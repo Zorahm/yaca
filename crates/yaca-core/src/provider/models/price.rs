@@ -1,7 +1,7 @@
 //! OpenRouter prices use decimal dollars per token; shift the decimal text
 //! before parsing so multiplying a binary float does not introduce artifacts.
 
-pub(super) fn per_million(raw: Option<&str>) -> Option<f64> {
+pub(crate) fn per_million(raw: Option<&str>) -> Option<f64> {
     let text = raw?.trim();
     if text == "-1" {
         return Some(-1.0);

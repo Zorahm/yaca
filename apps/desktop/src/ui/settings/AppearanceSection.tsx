@@ -6,6 +6,7 @@ import { LOCALES, LOCALE_CODES, t } from "../../i18n";
 import { OptionCards, SettingsHeader, SettingsSection } from "./Primitives";
 import { Row, Select, Switch } from "./Row";
 import { AppearancePreview } from "./AppearancePreview";
+import { ZOOM_DEFAULT, clampZoom, stepZoom } from "../zoom";
 
 export function AppearanceSection({
   prefs,
@@ -45,6 +46,45 @@ export function AppearanceSection({
             },
           ]}
         />
+      </SettingsSection>
+
+      <SettingsSection title={t("look.zoom")}>
+        <div className="set-rows">
+          <Row name={t("look.zoom")} hint={t("look.zoom_hint")}>
+            <div className="segments set-zoom" role="group" aria-label={t("look.zoom")}>
+              <button
+                type="button"
+                className="segment"
+                aria-label={t("look.zoom_out")}
+                title={t("look.zoom_out")}
+                onClick={() => onPatch({ uiZoomPercent: stepZoom(prefs.uiZoomPercent, -1) })}
+              >
+                −
+              </button>
+              <span className="set-zoom-value" aria-live="polite">
+                {clampZoom(prefs.uiZoomPercent)}%
+              </span>
+              <button
+                type="button"
+                className="segment"
+                aria-label={t("look.zoom_in")}
+                title={t("look.zoom_in")}
+                onClick={() => onPatch({ uiZoomPercent: stepZoom(prefs.uiZoomPercent, 1) })}
+              >
+                +
+              </button>
+              <button
+                type="button"
+                className="segment"
+                disabled={clampZoom(prefs.uiZoomPercent) === ZOOM_DEFAULT}
+                title={t("look.zoom_reset")}
+                onClick={() => onPatch({ uiZoomPercent: ZOOM_DEFAULT })}
+              >
+                100%
+              </button>
+            </div>
+          </Row>
+        </div>
       </SettingsSection>
 
       <SettingsSection title={t("notices.title")} hint={t("notices.lede")}>

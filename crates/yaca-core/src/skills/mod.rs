@@ -29,6 +29,7 @@ pub mod activate;
 pub mod bundled;
 pub mod catalog;
 pub mod frontmatter;
+pub mod install;
 
 #[cfg(test)]
 mod tests;

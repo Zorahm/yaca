@@ -262,6 +262,7 @@ impl Checkpoints {
             }));
         }
 
+        restore::verify_objects(&self.inner.store, &target, &plan)?;
         self.inner
             .record(&mut state, &current, CheckpointReason::Rollback)?;
         let report = restore::apply(&self.inner.store, &self.inner.root, &target, &plan)?;

@@ -5,12 +5,19 @@
 import { Plus, X } from "@phosphor-icons/react";
 import { useState } from "react";
 
-import { refusal, type Mode, type Profile, type ScopeKey, type Settings } from "../../core/client";
+import { refusal, type Mode, type ScopeKey, type Settings } from "../../core/client";
 import { t, type Key } from "../../i18n";
 import { Badge, SettingsHeader, SettingsSection } from "./Primitives";
 import { Row, Segments, Select } from "./Row";
 
-const KINDS = ["tool", "directory", "commandPrefix", "domain", "mcpServer"] as const;
+const KINDS = [
+  "tool",
+  "directory",
+  "commandPrefix",
+  "domain",
+  "mcpServer",
+  "sandboxGitBranch",
+] as const;
 type Kind = (typeof KINDS)[number];
 
 const KIND_NAMES: Record<Kind, Key> = {
@@ -19,6 +26,7 @@ const KIND_NAMES: Record<Kind, Key> = {
   commandPrefix: "rules.kind_command",
   domain: "rules.kind_domain",
   mcpServer: "rules.kind_mcp",
+  sandboxGitBranch: "rules.kind_sandbox_git_branch",
 };
 
 const KIND_HINTS: Record<Kind, Key> = {
@@ -27,6 +35,7 @@ const KIND_HINTS: Record<Kind, Key> = {
   commandPrefix: "rules.hint_command",
   domain: "rules.hint_domain",
   mcpServer: "rules.hint_mcp",
+  sandboxGitBranch: "rules.hint_sandbox_git_branch",
 };
 
 const KIND_PLACEHOLDERS: Record<Kind, Key> = {
@@ -35,6 +44,7 @@ const KIND_PLACEHOLDERS: Record<Kind, Key> = {
   commandPrefix: "rules.placeholder_command",
   domain: "rules.placeholder_domain",
   mcpServer: "rules.placeholder_mcp",
+  sandboxGitBranch: "rules.placeholder_sandbox_git_branch",
 };
 
 function valueOf(scope: ScopeKey): string {
@@ -49,6 +59,8 @@ function valueOf(scope: ScopeKey): string {
       return scope.host;
     case "mcpServer":
       return scope.server;
+    case "sandboxGitBranch":
+      return scope.branch;
   }
 }
 
@@ -64,6 +76,8 @@ function scopeOf(kind: Kind, value: string): ScopeKey {
       return { type: "domain", host: value };
     case "mcpServer":
       return { type: "mcpServer", server: value };
+    case "sandboxGitBranch":
+      return { type: "sandboxGitBranch", branch: value };
   }
 }
 
@@ -120,27 +134,6 @@ export function RulesSection({
 
       <SettingsSection title={t("rules.title")}>
         <div className="set-rows">
-          <Row name={t("rules.profile")} hint={t("rules.profile_hint")}>
-            <Segments<Profile>
-              label={t("rules.profile")}
-              value={settings.profile ?? "code"}
-              options={[
-                { value: "code", label: t("profile.code") },
-                { value: "chat", label: t("profile.chat") },
-              ]}
-              onChange={(profile) => onPatch((now) => ({ ...now, profile }))}
-            />
-            {settings.profile !== null && (
-              <button
-                type="button"
-                className="btn btn-small"
-                onClick={() => onPatch((now) => ({ ...now, profile: null }))}
-              >
-                {t("rules.reset")}
-              </button>
-            )}
-          </Row>
-
           <Row name={t("rules.mode")} hint={t("rules.mode_hint")}>
             <Select<Mode>
               label={t("rules.mode")}

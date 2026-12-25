@@ -55,3 +55,93 @@ async fn an_attached_file_can_be_edited_without_reading_it_first() {
         "two\n"
     );
 }
+
+#[tokio::test]
+async fn an_external_attached_file_passes_its_path_without_reading_contents() {
+    let dir = TempProject::new();
+    let elsewhere = TempProject::new();
+    let external_file = elsewhere.write("Downloads/Telegram Desktop/report.txt", "SECRET_BODY\n");
+    let external_dir = elsewhere.path().join("Downloads/Telegram Desktop");
+    let missing_file = elsewhere.path().join("Downloads/missing.txt");
+
+    let provider = Arc::new(MockProvider::new(vec![
+        Turn::Events(calls(&[(
+            "e1",
+            "Edit",
+            json!({
+                "path": external_file.to_str().unwrap(),
+                "old_string": "SECRET_BODY",
+                "new_string": "CHANGED"
+            }),
+        )])),
+        Turn::Events(script_text("Need to read it first.")),
+    ]));
+    let handle = session(&dir, provider.clone(), Mode::Auto);
+    let mut rx = handle.subscribe();
+    handle.send(Command::SetBypass { on: true }).await.unwrap();
+    until(
+        &mut rx,
+        |e| matches!(e, AgentEvent::StateChanged { state } if state.bypass),
+    )
+    .await;
+
+    handle
+        .send(Command::SendMessage {
+            text: "use these".into(),
+            attachments: vec![
+                external_file.to_str().unwrap().into(),
+                external_dir.to_str().unwrap().into(),
+                missing_file.to_str().unwrap().into(),
+            ],
+        })
+        .await
+        .unwrap();
+    let events = until(&mut rx, is_turn_over).await;
+
+    let first_user = &provider.seen.lock().unwrap()[0].messages[0];
+    let prompt_text = first_user
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            yaca_core::message::ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let expected_file = external_file
+        .to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .replace('\\', "/");
+    let expected_dir = external_dir
+        .to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .replace('\\', "/");
+    assert!(
+        prompt_text.contains(&format!("- {expected_file}\n")),
+        "{prompt_text}"
+    );
+    assert!(
+        prompt_text.contains(&format!("- {expected_dir}\n")),
+        "{prompt_text}"
+    );
+    assert!(
+        prompt_text.contains("missing.txt (not found)\n"),
+        "{prompt_text}"
+    );
+    assert!(
+        !prompt_text.contains("SECRET_BODY"),
+        "file contents must not be loaded into context"
+    );
+
+    // External non-image attachments were not read into context, so Edit still
+    // enforces read-before-edit rather than treating them as already read.
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolCallRejected { reason, .. } if reason.contains("was not read in this session")
+    )));
+    assert_eq!(
+        std::fs::read_to_string(&external_file).unwrap(),
+        "SECRET_BODY\n"
+    );
+}

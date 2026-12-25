@@ -46,6 +46,12 @@ export const BROWSER = { min: 360 } as const;
 /** A page starts at a share of the window, so a desktop layout looks like one. */
 export const BROWSER_SHARE = 0.4;
 
+/** Dedicated workspace files panel: wide enough for a tree + code viewer side by side. */
+export const FILES = { min: 380 } as const;
+
+/** Initial width share for the Files panel when first opened. */
+export const FILES_SHARE = 0.48;
+
 export type Bounds = { min: number; max: number };
 
 /** `min` wins when the bounds cross: a column never collapses to nothing. */
@@ -70,6 +76,20 @@ export function panelBounds(windowWidth: number, sideWidth: number): Bounds | nu
 export function browserBounds(windowWidth: number, sideWidth: number, beside = 0): Bounds | null {
   const max = windowWidth - sideWidth - FEED_MIN - beside;
   return max < BROWSER.min ? null : { min: BROWSER.min, max };
+}
+
+/**
+ * Bounds for the workspace files column, leaving `beside` for sibling right columns.
+ * `null`: no room beside the feed, so the files column floats over the feed.
+ */
+export function filesBounds(windowWidth: number, sideWidth: number, beside = 0): Bounds | null {
+  const max = windowWidth - sideWidth - FEED_MIN - beside;
+  return max < FILES.min ? null : { min: FILES.min, max };
+}
+
+/** Whether the files column and another right column of width `otherMin` fit beside the feed. */
+export function filesFitWith(windowWidth: number, sideWidth: number, otherMin: number): boolean {
+  return windowWidth - sideWidth - FEED_MIN >= FILES.min + otherMin;
 }
 
 /**

@@ -7,4 +7,4 @@
  * neighbouring paths on one host, and guessing wrong fails at the first tool
  * call rather than at the first request.
  */
-export type Protocol = "anthropic" | "openai";
+export type Protocol = "anthropic" | "openai" | "decision";

@@ -1,21 +1,38 @@
-/** Providers are grouped by setup, with readiness and the next action on each row. */
+﻿/** Providers are grouped by setup, with readiness and the next action on each row. */
 
 import { ArrowClockwise, CaretLeft, Plus } from "@phosphor-icons/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { ProviderSpec } from "../../core/client";
+import { chatgptAuth, type ChatGptAuthStatus, type ProviderSpec } from "../../core/client";
+import { isCloudPlatformProvider, isDecisionProvider, isSubscriptionProvider } from "../../core/provider";
 import { t } from "../../i18n";
 import { useBackClose } from "../back";
+import { PROTOCOL_LABEL_KEY } from "../brand";
+import { ChatGptAuthCard } from "./ChatGptAuthCard";
 import { ModelCatalog } from "./ModelCatalog";
 import { SearchInput, SettingsHeader, SettingsSection } from "./Primitives";
 import { ProviderForm } from "./ProviderForm";
-import { ProviderRow } from "./ProviderRow";
+import { ProviderRow, SOURCE_LABEL, type SubscriptionRowInfo } from "./ProviderRow";
 import { draftFromSpec, emptyDraft, type ProviderDraft } from "./provider";
-import { providerStatus, STATUS_ORDER } from "./providerStatus";
+import { pollErrorHint, pollErrorLabel, providerAddress, providerStatus, STATUS_ORDER } from "./providerStatus";
 import { useProviders } from "./useProviders";
 import "./providers.css";
 
 type Editing = { draft: ProviderDraft; isNew: boolean; focusKey?: boolean };
+
+function subscriptionRowInfo(status: ChatGptAuthStatus | null): SubscriptionRowInfo {
+  const profiles = status?.profiles ?? [];
+  const active = profiles.find((p) => p.id === status?.activeProfileId) ?? profiles[0];
+  if (!active) {
+    return { connected: false, subtitle: t("prov.sub_not_connected") };
+  }
+  if (!active.signedIn) {
+    return { connected: false, expired: true, subtitle: t("prov.sub_reauth_needed") };
+  }
+  const extra = profiles.length > 1 ? ` · +${profiles.length - 1}` : "";
+  const label = active.email || active.name || active.id;
+  return { connected: true, subtitle: `${label}${extra}` };
+}
 
 export function ProvidersSection({
   onChanged,
@@ -31,6 +48,7 @@ export function ProvidersSection({
   const [editing, setEditing] = useState<Editing | null>(null);
   const [search, setSearch] = useState("");
   const [asking, setAsking] = useState<ReadonlySet<string>>(new Set());
+  const [chatgptStatus, setChatgptStatus] = useState<ChatGptAuthStatus | null>(null);
   const inFlight = useRef(new Set<string>());
   const [refreshing, setRefreshing] = useState(false);
   const batchRunning = useRef(false);
@@ -40,6 +58,14 @@ export function ProvidersSection({
   useEffect(() => {
     mounted.current = true;
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    if (chatgptAuth.available()) {
+      void chatgptAuth
+        .status()
+        .then((next) => {
+          if (mounted.current) setChatgptStatus(next);
+        })
+        .catch(() => {});
+    }
     return () => {
       mounted.current = false;
       window.clearInterval(timer);
@@ -112,6 +138,17 @@ export function ProvidersSection({
   }
 
   if (opened) {
+    const isSub = isSubscriptionProvider(opened);
+    const subInfo = isSub ? subscriptionRowInfo(chatgptStatus) : undefined;
+    const subHeaderLede = subInfo?.connected
+      ? `${t("prov.sub_header_openai")} · ${subInfo.subtitle}`
+      : t("prov.sub_header_openai");
+    const apiHeaderLede = [
+      t(PROTOCOL_LABEL_KEY[opened.protocol]),
+      providerAddress(opened.baseUrl).host,
+      t(SOURCE_LABEL[(keySources[opened.id] ?? { kind: "loading" as const }).kind]),
+    ].join(" · ");
+
     return (
       <div className="set-wide">
         <button type="button" className="prov-back" autoFocus onClick={() => setOpenedId(null)}>
@@ -119,14 +156,17 @@ export function ProvidersSection({
         </button>
         <SettingsHeader
           title={opened.displayName}
+          lede={isSub ? subHeaderLede : apiHeaderLede}
           actions={
-            <button
-              type="button"
-              className="btn btn-small"
-              onClick={() => setEditing({ draft: draftFromSpec(opened), isNew: false })}
-            >
-              {t("prov.edit_row")}
-            </button>
+            isSub ? undefined : (
+              <button
+                type="button"
+                className="btn btn-small"
+                onClick={() => setEditing({ draft: draftFromSpec(opened), isNew: false })}
+              >
+                {t("prov.edit_row")}
+              </button>
+            )
           }
         />
         {error !== null && (
@@ -134,16 +174,56 @@ export function ProvidersSection({
             {error}
           </div>
         )}
-        <ModelCatalog
-          key={opened.id}
-          spec={opened}
-          checkedAt={providers?.polls[opened.id]?.checkedAt}
-          onSave={async (spec) => {
-            const saved = await save(spec);
-            if (saved) onChanged();
-            return saved;
-          }}
-        />
+        {(() => {
+          const raw = pollErrors[opened.id] ?? providers?.polls[opened.id]?.error;
+          if (isSub) {
+            if (!subInfo?.connected || !raw) return null;
+            return (
+              <div className="prov-banner" role="alert">
+                <div className="prov-banner-title">{pollErrorLabel(raw)}</div>
+                <div className="prov-banner-raw">{raw}</div>
+              </div>
+            );
+          }
+          const local = providerAddress(opened.baseUrl).local;
+          if (raw) {
+            const hint = local ? null : pollErrorHint(raw, opened.id);
+            return (
+              <div className="prov-banner" role="alert">
+                <div className="prov-banner-title">{local ? t("prov.local_hint") : pollErrorLabel(raw)}</div>
+                {hint !== null && <div className="prov-banner-hint">{hint}</div>}
+                <div className="prov-banner-raw">{raw}</div>
+              </div>
+            );
+          }
+          return local ? <p className="set-lede">{t("prov.local_hint")}</p> : null;
+        })()}
+        {isSub && (
+          <ChatGptAuthCard
+            onAuthChanged={(next) => {
+              setChatgptStatus(next);
+              void reload();
+              onChanged();
+            }}
+            onSignedIn={(next) => {
+              setChatgptStatus(next);
+              void askRow(opened);
+            }}
+          />
+        )}
+        {(!isSub || subInfo?.connected) && (
+          <ModelCatalog
+            key={opened.id}
+            spec={opened}
+            subscription={isSub}
+            checkedAt={providers?.polls[opened.id]?.checkedAt}
+            onSave={async (spec) => {
+              const saved = await save(spec);
+              if (saved) onChanged();
+              return saved;
+            }}
+          />
+        )}
       </div>
     );
   }
@@ -153,7 +233,11 @@ export function ProvidersSection({
     providerStatus(spec, sourceOf(spec), providers?.polls[spec.id], asking.has(spec.id), pollErrors[spec.id]);
   const canPoll = (spec: ProviderSpec) =>
     ["keychain", "environment", "not_needed"].includes(sourceOf(spec).kind);
-  const pollable = providers?.list.filter(canPoll) ?? [];
+  const listedProviders = (providers?.list ?? []).filter((spec) => !isDecisionProvider(spec));
+  const subscriptions = listedProviders.filter(isSubscriptionProvider);
+  const cloudPlatforms = listedProviders.filter(isCloudPlatformProvider);
+  const apiProviders = listedProviders.filter((spec) => !isSubscriptionProvider(spec) && !isCloudPlatformProvider(spec));
+  const pollable = [...cloudPlatforms, ...apiProviders].filter(canPoll);
 
   const refreshAll = async () => {
     if (batchRunning.current || inFlight.current.size > 0) return;
@@ -171,12 +255,16 @@ export function ProvidersSection({
     }
   };
 
-  const visible = (providers?.list ?? [])
-    .filter((spec) =>
-      `${spec.displayName} ${spec.baseUrl}`
-        .toLocaleLowerCase()
-        .includes(search.trim().toLocaleLowerCase()),
-    )
+  const query = search.trim().toLocaleLowerCase();
+  const matchesQuery = (spec: ProviderSpec) =>
+    isSubscriptionProvider(spec)
+      ? spec.displayName.toLocaleLowerCase().includes(query)
+      : `${spec.displayName} ${spec.baseUrl}`.toLocaleLowerCase().includes(query);
+
+  const visibleSubscriptions = subscriptions.filter(matchesQuery);
+  const visibleCloudPlatforms = cloudPlatforms.filter(matchesQuery);
+  const visible = apiProviders
+    .filter(matchesQuery)
     .sort(
       (a, b) =>
         STATUS_ORDER[statusOf(a)] - STATUS_ORDER[statusOf(b)] ||
@@ -237,6 +325,70 @@ export function ProvidersSection({
               clearLabel={t("set.clear_search")}
             />
           </div>
+          {visibleSubscriptions.length > 0 && (
+            <SettingsSection
+              title={`${t("prov.group_subscriptions")} · ${visibleSubscriptions.length}`}
+            >
+              <div className="providers-list">
+                {visibleSubscriptions.map((spec) => (
+                  <ProviderRow
+                    key={spec.id}
+                    spec={spec}
+                    source={sourceOf(spec)}
+                    poll={providers.polls[spec.id]}
+                    status={statusOf(spec)}
+                    pollError={pollErrors[spec.id]}
+                    now={now}
+                    muted={false}
+                    current={currentProvider === spec.id}
+                    locked={refreshing || asking.has(spec.id)}
+                    subscription={subscriptionRowInfo(chatgptStatus)}
+                    onOpen={() => setOpenedId(spec.id)}
+                    onAsk={() => void askRow(spec)}
+                    onEdit={(focusKey = false) =>
+                      setEditing({ draft: draftFromSpec(spec), isNew: false, focusKey })
+                    }
+                    onDelete={() =>
+                      void remove(spec.id).then((ok) => {
+                        if (ok) onChanged();
+                      })
+                    }
+                  />
+                ))}
+              </div>
+            </SettingsSection>
+          )}
+          {visibleCloudPlatforms.length > 0 && (
+            <SettingsSection title={`${t("prov.group_cloud_platforms")} · ${visibleCloudPlatforms.length}`}>
+              <div className="providers-list">
+                {visibleCloudPlatforms.map((spec) => (
+                  <ProviderRow
+                    key={spec.id}
+                    spec={spec}
+                    source={sourceOf(spec)}
+                    poll={providers.polls[spec.id]}
+                    status={statusOf(spec)}
+                    pollError={pollErrors[spec.id]}
+                    now={now}
+                    muted={!canPoll(spec)}
+                    compact={false}
+                    current={false}
+                    locked={refreshing || asking.has(spec.id)}
+                    onOpen={() => setOpenedId(spec.id)}
+                    onAsk={() => void askRow(spec)}
+                    onEdit={(focusKey = false) =>
+                      setEditing({ draft: draftFromSpec(spec), isNew: false, focusKey })
+                    }
+                    onDelete={() =>
+                      void remove(spec.id).then((ok) => {
+                        if (ok) onChanged();
+                      })
+                    }
+                  />
+                ))}
+              </div>
+            </SettingsSection>
+          )}
           {groups
             .filter((group) => group.list.length > 0)
             .map((group) => (
@@ -272,7 +424,7 @@ export function ProvidersSection({
                 </div>
               </SettingsSection>
             ))}
-          {visible.length === 0 && (
+          {visible.length === 0 && visibleSubscriptions.length === 0 && visibleCloudPlatforms.length === 0 && (
             <p className="set-empty" role="status">
               {t("prov.search_empty")}
             </p>

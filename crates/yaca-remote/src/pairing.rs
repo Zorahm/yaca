@@ -7,7 +7,7 @@
 
 use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use qrcode::render::{svg, unicode};
 use qrcode::QrCode;
@@ -29,7 +29,7 @@ const SCHEME: &str = "yaca://pair";
 
 struct Active {
     code: String,
-    expires: SystemTime,
+    expires_mono: Instant,
 }
 
 /// The host's current pairing code, if any. Only one exists at a time.
@@ -61,9 +61,10 @@ impl Pairing {
                 self.ttl
             ))
         })?;
+        let expires_mono = Instant::now() + self.ttl;
         *self.lock() = Some(Active {
             code: code.clone(),
-            expires,
+            expires_mono,
         });
         Ok((code, expires))
     }
@@ -76,7 +77,7 @@ impl Pairing {
         let Some(current) = active.as_ref() else {
             return false;
         };
-        if SystemTime::now() >= current.expires {
+        if Instant::now() >= current.expires_mono {
             *active = None;
             return false;
         }

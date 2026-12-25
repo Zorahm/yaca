@@ -38,6 +38,8 @@ pub(crate) fn permission_kind_name(kind: &PermissionKind) -> &'static str {
         PermissionKind::FetchUrl => "fetchUrl",
         PermissionKind::McpWrite => "mcpWrite",
         PermissionKind::ComputerUse => "computerUse",
+        PermissionKind::SandboxNetwork => "sandboxNetwork",
+        PermissionKind::SandboxGitPush => "sandboxGitPush",
     }
 }
 
@@ -48,6 +50,7 @@ pub(crate) fn scope_key_name(scope: &ScopeKey) -> &'static str {
         ScopeKey::CommandPrefix { .. } => "commandPrefix",
         ScopeKey::Domain { .. } => "domain",
         ScopeKey::McpServer { .. } => "mcpServer",
+        ScopeKey::SandboxGitBranch { .. } => "sandboxGitBranch",
     }
 }
 

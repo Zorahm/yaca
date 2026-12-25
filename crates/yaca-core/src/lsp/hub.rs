@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -36,6 +37,7 @@ pub(super) struct Inner {
     publishing: Mutex<()>,
     pub(super) servers: Mutex<BTreeMap<String, Server>>,
     pub(super) managed: Option<(PathBuf, PathBuf)>,
+    next_attempt: AtomicU64,
 }
 
 pub(super) struct Server {
@@ -111,6 +113,7 @@ impl Lsp {
             listeners: Mutex::default(),
             publishing: Mutex::default(),
             managed,
+            next_attempt: AtomicU64::new(1),
         });
         if listed {
             inner.announce();
@@ -209,10 +212,15 @@ impl Lsp {
             _ = cancel.cancelled() => return Err(LspError::Cancelled),
         };
 
-        // Whoever held the lock before may have started it.
+        // Whoever held the lock before may have started it or removed/replaced it.
         let (spec, attempt, stopped) = {
             let mut servers = self.0.servers.lock().unwrap();
-            let server = servers.get_mut(name).expect("checked above");
+            let Some(server) = servers.get_mut(name) else {
+                return Err(LspError::Transport(format!("no server \"{name}\"")));
+            };
+            if !Arc::ptr_eq(&server.starting, &lock) {
+                return Err(LspError::Cancelled);
+            }
             match &server.state {
                 State::Ready(client) => return Ok(client.clone()),
                 State::Failed(reason) if server.spec.invalid.is_some() => {
@@ -230,7 +238,7 @@ impl Lsp {
                     "server \"{name}\" is disabled"
                 )));
             }
-            server.attempt += 1;
+            server.attempt = self.0.next_attempt();
             server.cancel = CancellationToken::new();
             server.state = State::Starting;
             (server.spec.clone(), server.attempt, server.cancel.clone())
@@ -251,14 +259,19 @@ impl Lsp {
         match outcome {
             Ok(client) => {
                 let client = Arc::new(client);
-                {
+                let stale = {
                     let mut servers = self.0.servers.lock().unwrap();
-                    if let Some(server) = servers.get_mut(name) {
-                        if server.attempt != attempt {
-                            return Err(LspError::Cancelled);
+                    match servers.get_mut(name) {
+                        Some(server) if server.attempt == attempt => {
+                            server.state = State::Ready(client.clone());
+                            false
                         }
-                        server.state = State::Ready(client.clone());
+                        _ => true,
                     }
+                };
+                if stale {
+                    client.stop();
+                    return Err(LspError::Cancelled);
                 }
                 self.0.announce();
 
@@ -312,7 +325,8 @@ impl Lsp {
             // Dropping the client drops its process (`kill_on_drop`). A new
             // attempt number keeps the old process's close notice from
             // marking the new one failed.
-            server.attempt += 1;
+            server.cancel.cancel();
+            server.attempt = self.0.next_attempt();
             if let State::Ready(client) = &server.state {
                 client.stop();
             }
@@ -326,6 +340,70 @@ impl Lsp {
         });
     }
 
+    /// Synchronizes plugin-provided LSP servers (`plugin:*`) into a running
+    /// hub so newly enabled or disabled plugins take effect in new chats
+    /// without restarting untouched servers.
+    pub fn sync_plugin_servers(&self, plugin_specs: Vec<ServerSpec>) {
+        let mut incoming: BTreeMap<String, ServerSpec> = plugin_specs
+            .into_iter()
+            .filter(|s| s.name.starts_with("plugin:"))
+            .map(|s| (s.name.clone(), s))
+            .collect();
+        let mut changed = false;
+        {
+            let mut servers = self.0.servers.lock().unwrap();
+            let stale: Vec<String> = servers
+                .keys()
+                .filter(|name| name.starts_with("plugin:") && !incoming.contains_key(*name))
+                .cloned()
+                .collect();
+            for name in stale {
+                if let Some(old) = servers.remove(&name) {
+                    old.cancel.cancel();
+                    if let State::Ready(client) = &old.state {
+                        client.stop();
+                    }
+                    changed = true;
+                }
+            }
+            for (name, spec) in incoming.split_off("") {
+                let replace = match servers.get(&name) {
+                    Some(existing) => existing.spec != spec,
+                    None => true,
+                };
+                if replace {
+                    let starting = if let Some(old) = servers.remove(&name) {
+                        old.cancel.cancel();
+                        if let State::Ready(client) = &old.state {
+                            client.stop();
+                        }
+                        old.starting
+                    } else {
+                        Arc::default()
+                    };
+                    let state = match &spec.invalid {
+                        Some(reason) => State::Failed(reason.clone()),
+                        None => State::Idle,
+                    };
+                    servers.insert(
+                        name,
+                        Server {
+                            spec,
+                            state,
+                            starting,
+                            attempt: self.0.next_attempt(),
+                            cancel: CancellationToken::new(),
+                        },
+                    );
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.0.announce();
+        }
+    }
+
     /// The client of a server that is already up, without starting anything.
     pub(crate) fn ready(&self, name: &str) -> Option<Arc<Client>> {
         match &self.0.servers.lock().unwrap().get(name)?.state {
@@ -336,6 +414,10 @@ impl Lsp {
 }
 
 impl Inner {
+    pub(super) fn next_attempt(&self) -> u64 {
+        self.next_attempt.fetch_add(1, Ordering::Relaxed)
+    }
+
     fn failed(&self, name: &str, attempt: u64, reason: String) {
         {
             let mut servers = self.servers.lock().unwrap();

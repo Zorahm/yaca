@@ -14,7 +14,6 @@ use std::collections::HashSet;
 use crate::intent::Intent;
 use crate::mcp::TOOL_PREFIX;
 use crate::message::{ContentBlock, Message};
-use crate::profile::Profile;
 use crate::provider::ToolSchema;
 use crate::usage::{ContextBreakdown, UsageSnapshot};
 
@@ -39,8 +38,7 @@ struct Weights {
 
 pub(super) struct RequestHead {
     intent: Intent,
-    profile: Profile,
-    loaded_len: usize,
+    model: String,
     pub(super) system: String,
     pub(super) tools: Vec<ToolSchema>,
     pub(super) fingerprint: Fingerprint,
@@ -49,33 +47,32 @@ pub(super) struct RequestHead {
 
 impl Worker {
     /// The session context is fixed after startup. A refreshed registry and
-    /// its MCP notes invalidate this slot together in `take_mcp`, and activating
-    /// deferred tools via `ToolSearch` grows `loaded_len`.
-    pub(super) fn head(&mut self, intent: Intent, profile: Profile) -> &RequestHead {
-        let loaded_len = self.loaded_tools.lock().unwrap().len();
+    /// its MCP notes invalidate this slot together in `take_mcp`.
+    pub(super) fn head(&mut self, intent: Intent) -> &RequestHead {
+        let model = self.shared.state.lock().unwrap().model.clone();
         if self.request_head.as_ref().is_none_or(|head| {
-            (head.intent, head.profile, head.loaded_len) != (intent, profile, loaded_len)
+            head.intent != intent || head.model != model
         }) {
-            self.request_head = Some(self.build_head(intent, profile));
+            self.request_head = Some(self.build_head(intent, model));
         }
         // The slot was either current or filled above.
         self.request_head.as_ref().unwrap()
     }
 
-    fn build_head(&self, intent: Intent, profile: Profile) -> RequestHead {
-        let loaded = self.loaded_tools.lock().unwrap().clone();
-        let mut caps = prompt::PromptCapabilities::from_registry_with_defer(
+    fn build_head(&self, intent: Intent, model: String) -> RequestHead {
+        let mut caps = prompt::PromptCapabilities::from_registry(
             &self.registry,
             intent,
-            profile,
             self.shared.sandbox,
-            self.shared.defer_tools,
         );
+        if let Some(runtime) = &self.shared.sandbox_runtime {
+            caps.sandbox_shell = Some(prompt::SandboxShellKind::from_shell(runtime.shell()));
+            caps.sandbox_network = Some(runtime.network_mode());
+        }
         caps.headless = self.shared.headless;
         let system = prompt::build_lead(&prompt::LeadPrompt {
             project_root: self.ws.root(),
             intent,
-            profile,
             shell: self.shared.shell,
             caps,
             co_author_commits: self.shared.co_author_commits,
@@ -86,15 +83,12 @@ impl Worker {
             memory: self.memory.as_deref(),
             mcp_notes: self.mcp_notes.as_deref(),
         });
-        let tools =
-            self.registry
-                .schemas_for(intent, profile, &loaded, self.shared.defer_tools);
-        let fingerprint = binding::fingerprint(&system, &tools);
+        let tools = self.registry.schemas(intent);
+        let fingerprint = binding::fingerprint(&model, &system, &tools);
         let weights = self.head_weights(&system, &tools);
         RequestHead {
             intent,
-            profile,
-            loaded_len: loaded.len(),
+            model,
             system,
             tools,
             fingerprint,
@@ -106,11 +100,8 @@ impl Worker {
     pub(super) fn usage_snapshot(&mut self) -> UsageSnapshot {
         let context_max = self.context_max();
         let mut usage = self.usage.snapshot(context_max);
-        let (intent, profile) = {
-            let state = self.shared.state.lock().unwrap();
-            (state.mode.intent(), state.profile)
-        };
-        let mut weights = self.head(intent, profile).weights;
+        let intent = self.shared.state.lock().unwrap().mode.intent();
+        let mut weights = self.head(intent).weights;
         let (messages, hist_subagents, hist_decision) = history_weights(&self.history);
         weights.messages = messages;
         weights.subagents += hist_subagents;
@@ -178,7 +169,9 @@ fn history_weights(messages: &[Message]) -> (usize, usize, usize) {
     for message in messages {
         for block in &message.content {
             match block {
-                ContentBlock::ToolUse { id, name, input } => {
+                ContentBlock::ToolUse {
+                    id, name, input, ..
+                } => {
                     let size = input.to_string().chars().count();
                     if name == "Task" {
                         task_ids.insert(id.as_str());
@@ -308,11 +301,13 @@ mod tests {
                     id: "t1".into(),
                     name: "Task".into(),
                     input: serde_json::json!({"prompt": "find parsers"}),
+                    thought_signature: None,
                 },
                 ContentBlock::ToolUse {
                     id: "d1".into(),
                     name: "Decision".into(),
                     input: serde_json::json!({"question": "safe?"}),
+                    thought_signature: None,
                 },
             ]),
             Message::tool_results(vec![

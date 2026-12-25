@@ -11,7 +11,7 @@
  * beside the plus was one slip of the pointer away from it every day.
  */
 
-import { CaretDown, CaretRight, FolderMinus, FolderSimpleDashed, Gear, Plus } from "@phosphor-icons/react";
+import { CaretDown, CaretRight, FolderMinus, Gear, Plus, PushPin, PushPinSlash } from "@phosphor-icons/react";
 import { ContextMenu } from "radix-ui";
 
 import { t } from "../../i18n";
@@ -24,6 +24,7 @@ export function ProjectGroup({
   project,
   entry,
   onEdit,
+  onTogglePin,
   chats,
   activeId,
   query,
@@ -34,10 +35,12 @@ export function ProjectGroup({
   onForget,
   onOpen,
   onClose,
+  onRenameChat,
 }: {
   project: string;
   entry: import("../../core/client").ProjectEntry;
   onEdit: () => void;
+  onTogglePin: () => void;
   /** Chats of this project open in the window right now. */
   chats: Chat[];
   activeId: SessionId | null;
@@ -49,10 +52,12 @@ export function ProjectGroup({
   onForget: () => void;
   onOpen: (id: SessionId) => void;
   onClose: (id: SessionId) => void;
+  onRenameChat?: (id: SessionId, title: string) => void;
 }) {
   // Dropping a project with chats in it would leave them running with no row
   // to come back to. The item is switched off and says why.
   const busy = chats.length > 0;
+  const pinLabel = t(entry.pinned ? "side.unpin_project" : "side.pin_project");
 
   return (
     <section className="side-group">
@@ -84,7 +89,17 @@ export function ProjectGroup({
             </button>
             <button
               type="button"
-              className="side-project-act"
+              className="side-project-act side-project-pin"
+              data-pinned={entry.pinned || undefined}
+              onClick={onTogglePin}
+              title={pinLabel}
+              aria-label={pinLabel}
+            >
+              <PushPin size={13} weight={entry.pinned ? "fill" : "regular"} />
+            </button>
+            <button
+              type="button"
+              className="side-project-act side-project-new"
               aria-label={t("side.new_here")}
               title={t("side.new_here")}
               onClick={onNewChat}
@@ -98,6 +113,10 @@ export function ProjectGroup({
             <ContextMenu.Item className="pop-item" onSelect={onNewChat}>
               <Plus size={14} />
               {t("side.new_here")}
+            </ContextMenu.Item>
+            <ContextMenu.Item className="pop-item" onSelect={onTogglePin}>
+              {entry.pinned ? <PushPinSlash size={14} /> : <PushPin size={14} />}
+              {pinLabel}
             </ContextMenu.Item>
             <ContextMenu.Item className="pop-item" onSelect={onEdit}><Gear size={14} />{t("project.edit")}</ContextMenu.Item>
             <div className="pop-sep" />
@@ -119,14 +138,15 @@ export function ProjectGroup({
           reload={reload}
           onOpen={onOpen}
           onClose={onClose}
+          onRenameChat={onRenameChat}
         />
       )}
     </section>
   );
 }
 
-/** Built-in group for Code chats started in the service folder without a project. */
-export function NoProjectGroup({
+/** Standalone section for Code chats started in the service folder without a project. */
+export function NoProjectSection({
   project,
   chats,
   activeId,
@@ -137,6 +157,7 @@ export function NoProjectGroup({
   onNewChat,
   onOpen,
   onClose,
+  onRenameChat,
 }: {
   project: string;
   chats: Chat[];
@@ -148,33 +169,31 @@ export function NoProjectGroup({
   onNewChat: () => void;
   onOpen: (id: SessionId) => void;
   onClose: (id: SessionId) => void;
+  onRenameChat?: (id: SessionId, title: string) => void;
 }) {
   return (
-    <section className="side-group">
-      <div className="side-project">
+    <section className="side-section side-noproject">
+      <div className="side-label side-projects-heading">
         <button
           type="button"
-          className="side-row side-project-main side-noproject-main"
+          className="side-section-toggle"
           onClick={onToggle}
           aria-expanded={expanded}
         >
-          <span className="side-icon" aria-hidden="true">
-            {expanded ? <CaretDown size={12} /> : <CaretRight size={12} />}
+          <span>{t("project.none")}</span>
+          <span className="side-section-caret" aria-hidden="true">
+            {expanded ? <CaretDown size={10} /> : <CaretRight size={10} />}
           </span>
-          <span className="side-icon" aria-hidden="true">
-            <FolderSimpleDashed size={13} />
-          </span>
-          <span className="side-project-name">{t("project.none")}</span>
         </button>
 
         <button
           type="button"
           className="side-project-act"
-          aria-label={t("side.new_here")}
-          title={t("side.new_here")}
+          aria-label={t("side.new_no_project")}
+          title={t("side.new_no_project")}
           onClick={onNewChat}
         >
-          <Plus size={13} />
+          <Plus size={14} />
         </button>
       </div>
 
@@ -185,8 +204,11 @@ export function NoProjectGroup({
           activeId={activeId}
           query={query}
           reload={reload}
+          flat
+          hideEmpty
           onOpen={onOpen}
           onClose={onClose}
+          onRenameChat={onRenameChat}
         />
       )}
     </section>

@@ -25,12 +25,12 @@
 {"type":"setAutoCompact","on":false}
 {"type":"revertHunk","path":"src/greet.rs","hunkIndex":0}
 {"type":"updateTodos","items":[{"content":"Read src/greet.rs","status":"pending"},{"content":"Change the greeting","status":"inProgress"},{"content":"Run the tests","status":"completed"}]}
+{"type":"setContract","contract":{"goal":"Update greeting","scope":["src/**"],"never":["src/auth/**"],"constraints":[],"checks":[{"command":"cargo test"}],"criteria":[]}}
+{"type":"setContract","contract":null}
 {"type":"setMode","mode":"plan"}
 {"type":"setMode","mode":"manual"}
 {"type":"setMode","mode":"auto"}
 {"type":"setMode","mode":"edits"}
-{"type":"setProfile","profile":"code"}
-{"type":"setProfile","profile":"chat"}
 {"type":"setEffort","effort":"auto"}
 {"type":"setEffort","effort":"none"}
 {"type":"setEffort","effort":"minimal"}

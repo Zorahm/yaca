@@ -26,7 +26,6 @@ export const demoState: SessionState = {
   provider: "anthropic",
   model: "claude-opus-5",
   mode: "manual",
-  profile: "code",
   effort: "extra",
   busy: false,
   bypass: false,
@@ -610,6 +609,7 @@ export const demoScript: AgentEvent[] = [
         decision: { tokens: { input: 500, output: 20, cacheWrite: 0, cacheRead: 0 }, costUsd: 0.01 },
         other: { tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 }, costUsd: 0 },
       },
+      subscriptionCovered: false,
     },
   },
 ];

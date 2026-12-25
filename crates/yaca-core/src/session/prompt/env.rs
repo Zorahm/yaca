@@ -9,7 +9,6 @@ use std::path::Path;
 
 use crate::isolation::Isolation;
 use crate::process::shell::Shell;
-use crate::profile::Profile;
 
 /// Which shell the `Bash` tool runs commands through.
 ///
@@ -66,10 +65,11 @@ pub(crate) fn shell_fact(shell: Shell) -> &'static str {
 /// Session-fixed environment facts rendered inside `<environment>`.
 pub(super) struct Environment<'a> {
     pub(super) project_root: &'a Path,
-    pub(super) profile: Profile,
     pub(super) shell: Shell,
     pub(super) has_bash: bool,
     pub(super) sandbox: bool,
+    pub(super) sandbox_shell: Option<super::SandboxShellKind>,
+    pub(super) sandbox_network: Option<yaca_sandbox::NetworkMode>,
     pub(super) headless: bool,
     pub(super) additional_roots: &'a [String],
     pub(super) isolation: Option<&'a Isolation>,
@@ -77,47 +77,53 @@ pub(super) struct Environment<'a> {
 
 /// Appends the `<environment>` section.
 pub(super) fn push_environment(s: &mut String, env: &Environment<'_>) {
-    let chat = env.profile == Profile::Chat;
     s.push_str("<environment>\n");
     s.push_str(&format!(
-        "{}: {}. Use it as the default base for relative paths.\n",
-        if chat {
-            "The person's folder"
-        } else {
-            "Project root"
-        },
+        "Project root: {}. Use it as the default base for relative paths.\n",
         shown(env.project_root)
     ));
 
     if env.has_bash {
-        s.push_str(shell_fact(env.shell));
+        match env.sandbox_shell {
+            Some(super::SandboxShellKind::Cmd) => {
+                s.push_str(
+                    "Commands run non-interactively (stdin is closed, no TTY) inside the OS \
+                     sandbox via Windows cmd.exe (/D /S /C), not PowerShell and not a POSIX \
+                     shell. Write cmd.exe syntax (e.g. `dir`, `type`, `%VAR%`, `&&`).\n",
+                );
+            }
+            Some(super::SandboxShellKind::PwshMsi) => {
+                s.push_str(
+                    "Commands run non-interactively (stdin is closed, no TTY) inside the OS \
+                     sandbox via PowerShell 7 (MSI pwsh.exe). Write PowerShell syntax; `&&` \
+                     and `||` work.\n",
+                );
+            }
+            Some(super::SandboxShellKind::GitBash) => {
+                s.push_str(
+                    "Commands run non-interactively (stdin is closed, no TTY) inside the OS \
+                     sandbox via Git Bash (`bash -c`).\n",
+                );
+            }
+            Some(super::SandboxShellKind::UnixShell) | None => s.push_str(shell_fact(env.shell)),
+        }
     }
 
-    if chat {
-        s.push_str(
-            "Keep all work inside this chat's folder. Files the user attaches are copied \
-             into this folder automatically (under `attachments/`). If the user refers to \
-             an external file path without attaching it, ask them to attach it—file tools \
-             cannot reach paths outside this folder, and do not use shell commands to read \
-             or modify external files directly.",
-        );
-        if env.has_bash {
-            s.push_str(if env.sandbox {
-                " Shell commands run inside an OS sandbox restricting writes to this folder \
-                 and temporary directories.\n"
-            } else {
-                " The shell is not a sandbox.\n"
-            });
-        } else {
-            s.push('\n');
-        }
-    } else if env.has_bash {
+    if env.has_bash {
         if env.sandbox {
-            s.push_str(
+            let net_note = match env.sandbox_network {
+                Some(yaca_sandbox::NetworkMode::AllowlistProxy) => {
+                    "Outbound network access is restricted to the host allowlist egress proxy."
+                }
+                _ => "Outbound network and DNS are disabled (Offline mode).",
+            };
+            s.push_str(&format!(
                 "Shell commands run inside an OS sandbox: writes are restricted to the \
-                 session's workspace folders and temporary directories, and sensitive home \
-                 credential directories are hidden.\n",
-            );
+                 session's workspace folders and isolated slot temp/cache directories, \
+                 protected paths (.yaca, .git/hooks, .git/config) are read-only, host \
+                 credential directories are inaccessible, and secrets are stripped from env. \
+                 {net_note}\n"
+            ));
         } else {
             s.push_str(
                 "The project is a starting directory, not a shell sandbox. File tools and Bash \

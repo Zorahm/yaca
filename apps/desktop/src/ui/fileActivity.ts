@@ -5,14 +5,30 @@ type FileAction = "read" | "modified" | "created" | "deleted";
 
 const fileTools: Partial<Record<string, FileAction>> = {
   Read: "read",
+  ReadImage: "read",
   Edit: "modified",
   NotebookEdit: "modified",
   Write: "created",
   Delete: "deleted",
 };
 
+export function inputPath(row: ActionRow): string | null {
+  if (typeof row.input !== "object" || row.input === null) return null;
+  const obj = row.input as Record<string, unknown>;
+  for (const key of ["path", "file", "file_path"]) {
+    const value = obj[key];
+    if (typeof value === "string" && value.trim() !== "") return value.trim();
+  }
+  return null;
+}
+
 export function activityPath(row: ActionRow): string | null {
-  return row.fact?.path ?? (Object.prototype.hasOwnProperty.call(fileTools, row.tool) ? row.target : null);
+  if (row.fact) return row.fact.path;
+  if (!Object.prototype.hasOwnProperty.call(fileTools, row.tool)) return null;
+  if ((row.tool === "Read" || row.tool === "ReadImage") && row.meta?.pictures?.length) {
+    return row.meta.pictures[0];
+  }
+  return (row.target && row.target.trim() !== "" ? row.target : null) ?? inputPath(row);
 }
 
 export function pathKey(path: string): string {

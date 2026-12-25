@@ -16,7 +16,73 @@ use yaca_core::provider::registry::{self, Providers};
 use yaca_core::provider::{self, Provider};
 use yaca_core::router::{self, ROUTER_ID};
 use yaca_core::secrets;
-use yaca_core::{Effort, Mode, Profile, SessionConfig};
+use yaca_core::{ComputerUseMode, CuaDriverConfig, Effort, Mode, SessionConfig};
+
+/// Resolved Computer Use flags shared between one-shot `yaca` and `yaca serve`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ComputerUseChoice {
+    pub enabled: bool,
+    pub mode: ComputerUseMode,
+    pub cua_driver: CuaDriverConfig,
+}
+
+/// CLI flags configuring Computer Use mode and `cua-driver` options.
+#[derive(clap::Args, Debug, Clone, Default)]
+pub struct ComputerUseFlags {
+    /// Enable OS-level Computer Use tools (screenshots, accessibility tree,
+    /// mouse/keyboard emulation, and window management).
+    #[arg(long)]
+    pub computer_use: bool,
+
+    /// Computer Use backend: `native` (built-in) or `cua-driver` (CUA Driver MCP server).
+    /// Implies `--computer-use`.
+    #[arg(long, value_name = "MODE")]
+    pub computer_use_mode: Option<ComputerUseMode>,
+
+    /// Explicit path to the `cua-driver` executable when using `--computer-use-mode cua-driver`.
+    #[arg(long, value_name = "PATH")]
+    pub cua_driver_path: Option<String>,
+
+    /// Disable `cua-driver`'s synthetic agent cursor overlay (`--no-overlay`).
+    #[arg(long)]
+    pub cua_no_overlay: bool,
+
+    /// Enable extended `cua-driver` MCP tools (`CUA_DRIVER_EXTRA_TOOLS=1`).
+    #[arg(long)]
+    pub cua_extra_tools: bool,
+}
+
+impl ComputerUseFlags {
+    pub fn resolve(&self) -> Result<ComputerUseChoice> {
+        let binary_path = self
+            .cua_driver_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(str::to_string);
+        let has_cua_flags = binary_path.is_some() || self.cua_no_overlay || self.cua_extra_tools;
+        if has_cua_flags && self.computer_use_mode == Some(ComputerUseMode::Native) {
+            anyhow::bail!(
+                "--cua-driver-path, --cua-no-overlay, and --cua-extra-tools require --computer-use-mode cua-driver"
+            );
+        }
+        let mode = match self.computer_use_mode {
+            Some(mode) => mode,
+            None if has_cua_flags => ComputerUseMode::CuaDriver,
+            None => ComputerUseMode::Native,
+        };
+        let enabled = self.computer_use || self.computer_use_mode.is_some() || has_cua_flags;
+        Ok(ComputerUseChoice {
+            enabled,
+            mode,
+            cua_driver: CuaDriverConfig {
+                binary_path,
+                overlay: !self.cua_no_overlay,
+                extra_tools: self.cua_extra_tools,
+            },
+        })
+    }
+}
 
 /// What the caller chooses on top of the project's settings. A field left at its
 /// empty value leaves the project, or the recorded chat, in charge.
@@ -27,8 +93,6 @@ pub struct Choice {
     pub model: String,
     /// `None` keeps the project's mode.
     pub mode: Option<Mode>,
-    /// `None` keeps the project's profile: code, or documents.
-    pub profile: Option<Profile>,
     /// `None` keeps the project's effort.
     pub effort: Option<Effort>,
     /// A recorded chat to continue. Needs `journal`, which is set for it.
@@ -44,14 +108,16 @@ pub struct Choice {
     pub auto_compact: bool,
     /// Enable OS-level process sandboxing for shell commands.
     pub sandbox: bool,
-    /// Enable OS-level Computer Use tools (screenshots, input emulation, windows).
-    pub computer_use: bool,
+    /// Network mode for sandboxed shell commands.
+    pub sandbox_network: yaca_core::NetworkMode,
+    /// Computer Use enablement, backend mode, and `cua-driver` configuration.
+    pub computer_use: ComputerUseChoice,
     /// Optional CLI budget override (`--max-cost`, `--max-tokens`).
     pub budget: Option<yaca_core::settings::BudgetSettings>,
+    /// Optional initial task contract (`--contract`, `--scope`, `--never`, `--done-when`).
+    pub contract: Option<yaca_core::TaskContract>,
     /// Whether shadow checkpoints are enabled for this session.
     pub checkpoints: bool,
-    /// Whether non-core and MCP tool schemas are deferred behind `ToolSearch`.
-    pub defer_tools: bool,
     /// Whether running background processes should outlive session drop.
     pub keep_background_processes: bool,
     /// Whether the session is a non-interactive one-shot CLI run.
@@ -60,6 +126,8 @@ pub struct Choice {
     pub no_lsp: bool,
     /// Skip installing bundled document skills into the user skills directory.
     pub no_bundled_skills: bool,
+    /// Enable local keyless web search (`WebSearch`).
+    pub web_search: bool,
 }
 
 /// The config and the provider a chat in `project` starts with. The error is
@@ -96,18 +164,23 @@ pub fn session_config(
     }
     config.user_agents = yaca_core::agents::user_dirs(&config_dir);
     config.plugins = yaca_core::plugin::PluginSources::standard(&config_dir)
+        .with_project(Some(project.to_path_buf()))
         .load()
         .enabled();
     config.mcp_approvals = Some(config_dir.clone());
     config.project_approvals = Some(config_dir.clone());
     config.auto_compact = choose.auto_compact;
-    config.defer_tools = choose.defer_tools;
     config.checkpoints = choose.checkpoints;
     config.keep_background_processes = choose.keep_background_processes;
     config.headless = choose.headless;
     config.sandbox = choose.sandbox;
-    config.computer_use = choose.computer_use;
+    config.sandbox_network = choose.sandbox_network;
+    config.computer_use = choose.computer_use.enabled;
+    config.computer_use_mode = choose.computer_use.mode;
+    config.cua_driver = choose.computer_use.cua_driver;
+    config.web_search_enabled = choose.web_search;
     config.budget = choose.budget;
+    config.contract = choose.contract;
     // The window's chats folder, so that a session recorded here is listed
     // there, and one held there can be resumed here.
     if choose.journal || choose.resume.is_some() {
@@ -124,24 +197,24 @@ pub fn session_config(
     if let Some(mode) = choose.mode {
         config.mode = mode;
     }
-    if let Some(profile) = choose.profile {
-        config.profile = profile;
-    }
     if let Some(effort) = choose.effort {
         config.effort = effort;
     }
-    // The small model the `Decision` tool asks, when the Decision provider or
-    // the router has one: the same rule the window applies, from the same place.
+    // The small model the `Decision` tool and Auto reviewer ask, configured
+    // via `decision.json`, `routing.json`, or the Decision provider preset.
+    config.decision_config = yaca_core::decision::load(&config_dir)?;
     config.decision = router::attach::decision_setup(&config_dir, &providers);
     config.decision_pricing = config
         .decision
         .as_ref()
         .and_then(|setup| router::attach::setup_pricing(&providers, setup));
+    config.verify_settings = yaca_core::runtime_verify::settings::load(&config_dir)?;
     let provider = if config.provider == ROUTER_ID {
         router::attach::attach(&config_dir, &providers, &mut config)?
     } else {
         resolve_provider(&providers, &mut config)?
     };
+    let provider = provider::fallback::attach(&config_dir, &providers, &mut config, provider);
     Ok((config, provider))
 }
 

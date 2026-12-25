@@ -57,7 +57,7 @@ const EVENTS: &[&str] = &[
 /// The first three features are the ones wry turns off by default; passing
 /// our own arguments replaces its, so they are repeated.
 const BROWSER_ARGS: &str =
-    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion \
+    "--disable-features=msWebOOUI,msPdfOOUI,CalculateNativeWinOcclusion \
      --disable-background-timer-throttling --disable-renderer-backgrounding \
      --disable-backgrounding-occluded-windows";
 
@@ -164,6 +164,16 @@ impl WebView2 {
         .map_err(|e| format!("the browser could not be opened: {e}"))?;
 
         let cdp = Cdp::new(webview.clone());
+        struct CloseOnDrop(Option<Webview>);
+        impl Drop for CloseOnDrop {
+            fn drop(&mut self) {
+                if let Some(wv) = self.0.take() {
+                    let _ = wv.close();
+                }
+            }
+        }
+        let mut close_guard = CloseOnDrop(Some(webview.clone()));
+
         cdp.subscribe(EVENTS, tx.clone())?;
         chrome::watch(&webview, tx)?;
         let shared = Arc::new(Shared {
@@ -188,14 +198,14 @@ impl WebView2 {
         }
         let tree = cdp.call("Page.getFrameTree", json!({})).await?;
         if let Some(id) = tree["frameTree"]["frame"]["id"].as_str() {
-            *shared.main_frame.lock().unwrap() = id.to_string();
+            *shared.main_frame.lock().unwrap_or_else(|e| e.into_inner()) = id.to_string();
         }
-        if let Err(error) = cdp.call("Fetch.enable", json!({ "patterns": [
-            { "resourceType": "Document" },
-        ] })).await {
-            let _ = webview.close();
-            return Err(error);
-        }
+        cdp.call(
+            "Fetch.enable",
+            json!({ "patterns": [{ "resourceType": "Document" }] }),
+        )
+        .await?;
+        close_guard.0 = None;
         Ok(Arc::new(WebView2 {
             webview,
             cdp,
@@ -204,10 +214,15 @@ impl WebView2 {
     }
 
     async fn world(&self) -> Result<i64> {
-        if let Some(id) = *self.shared.world.lock().unwrap() {
+        if let Some(id) = *self.shared.world.lock().unwrap_or_else(|e| e.into_inner()) {
             return Ok(id);
         }
-        let frame = self.shared.main_frame.lock().unwrap().clone();
+        let frame = self
+            .shared
+            .main_frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let made = self
             .cdp
             .call(
@@ -226,7 +241,7 @@ impl WebView2 {
             )
             .await?;
         thrown(&loaded)?;
-        *self.shared.world.lock().unwrap() = Some(id);
+        *self.shared.world.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
         Ok(id)
     }
 
@@ -297,7 +312,7 @@ fn png_size(png: &[u8]) -> (u32, u32) {
 #[async_trait]
 impl Engine for WebView2 {
     async fn navigate(&self, url: &str, limit: Duration) -> Result<Load> {
-        if tauri::Url::parse(url).is_ok_and(|url| !super::allowed(&url)) {
+        if !tauri::Url::parse(url).is_ok_and(|url| super::allowed(&url)) {
             events::fail(&self.shared, url, PageError::Policy);
             return Err("the address is blocked by browser policy".into());
         }
@@ -421,7 +436,7 @@ impl Engine for WebView2 {
             match answer {
                 // The document changed under the call, and its world with it.
                 Err(why) if attempt == 0 && why.contains("context") => {
-                    *self.shared.world.lock().unwrap() = None;
+                    *self.shared.world.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 }
                 Err(why) => return Err(why),
                 Ok(answer) => {
@@ -635,7 +650,11 @@ impl Engine for WebView2 {
     }
 
     fn location(&self) -> Location {
-        self.shared.location.lock().unwrap().clone()
+        self.shared
+            .location
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn logs(&self) -> &Logs {
@@ -644,7 +663,11 @@ impl Engine for WebView2 {
 
     fn zoom(&self, percent: u32) -> Result<()> {
         self.webview.set_zoom(f64::from(percent) / 100.0).map_err(|e| e.to_string())?;
-        self.shared.location.lock().unwrap().zoom = percent;
+        self.shared
+            .location
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .zoom = percent;
         self.shared.changed();
         Ok(())
     }
@@ -654,7 +677,11 @@ impl Engine for WebView2 {
     }
 
     fn open_devtools(&self) {
-        self.webview.open_devtools();
+        let _ = self.webview.with_webview(|platform| unsafe {
+            if let Ok(core) = platform.controller().CoreWebView2() {
+                let _ = core.OpenDevToolsWindow();
+            }
+        });
     }
 
     fn close(&self) {

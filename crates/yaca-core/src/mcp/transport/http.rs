@@ -304,6 +304,7 @@ impl Transport for Http {
 /// The stream the server speaks first on. Reopened when the server closes it,
 /// given up on when the server refuses it.
 async fn listen(link: Arc<Link>, alive: CancellationToken) {
+    let mut refreshed_401 = false;
     loop {
         let token = link.current_token().await;
         let opened = tokio::select! {
@@ -315,10 +316,22 @@ async fn listen(link: Arc<Link>, alive: CancellationToken) {
         };
         match opened {
             Ok(response) if response.status().is_success() && is_event_stream(&response) => {
+                refreshed_401 = false;
                 tokio::select! {
                     _ = alive.cancelled() => return,
                     _ = link.pump(response, None) => {}
                 }
+            }
+            Ok(response)
+                if response.status() == reqwest::StatusCode::UNAUTHORIZED
+                    && !refreshed_401
+                    && link.oauth.is_some() =>
+            {
+                refreshed_401 = true;
+                if link.refresh_after_401(token.as_deref()).await.is_some() {
+                    continue;
+                }
+                return;
             }
             // 405 and anything else: this server has no such stream.
             Ok(_) => return,

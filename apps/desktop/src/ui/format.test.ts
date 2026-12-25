@@ -26,6 +26,13 @@ describe("path from the project root", () => {
     expect(relativeTo("D:\\Kod\\", "D:\\Kod\\README.md")).toBe("README.md");
   });
 
+  it("ignores the Windows verbatim prefix on the root", () => {
+    expect(relativeTo("\\\\?\\D:\\Kod", "D:\\Kod\\src\\App.tsx")).toBe("src/App.tsx");
+    expect(relativeTo("\\\\?\\D:\\Kod", "C:\\Users\\Z\\Downloads\\file.pdf")).toBe(
+      "C:/Users/Z/Downloads/file.pdf",
+    );
+  });
+
   it("leaves a foreign path absolute", () => {
     // Lying about where a file lives is worse than showing it at length.
     expect(relativeTo("D:\\Kod", "C:\\Temp\\note.md")).toBe("C:/Temp/note.md");

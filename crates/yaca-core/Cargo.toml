@@ -11,10 +11,15 @@ rust-version.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 blake3.workspace = true
+bytes.workspace = true
 encoding_rs.workspace = true
 futures-util.workspace = true
 globset.workspace = true
 htmd.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 ignore.workspace = true
 image.workspace = true
 keyring.workspace = true
@@ -29,10 +34,13 @@ similar.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
+tokio-tungstenite.workspace = true
 tokio-util.workspace = true
+toml.workspace = true
 tracing.workspace = true
 ts-rs.workspace = true
 uuid.workspace = true
+yaca-sandbox.workspace = true
 yaml-rust2.workspace = true
 zip.workspace = true
 
@@ -54,4 +62,4 @@ windows = { version = "0.61", features = [
 windows-sys.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "fs", "time", "io-util", "net", "process"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "fs", "time", "io-util", "net", "process", "test-util"] }

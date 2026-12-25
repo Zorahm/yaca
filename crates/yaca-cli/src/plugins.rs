@@ -4,12 +4,17 @@
 //! installed, what Claude Code installed — so a plugin turned off here is off
 //! there too.
 
+use std::path::Path;
+
 use anyhow::{anyhow, bail, Result};
 use clap::Subcommand;
 use yaca_core::plugin::install::marketplace::MarketplaceOrigin;
 use yaca_core::plugin::install::{CatalogEntry, Installer};
-use yaca_core::plugin::{self, PluginFormat, PluginOrigin, PluginSources, PluginSummary};
+use yaca_core::plugin::{
+    self, PluginFormat, PluginOrigin, PluginScope, PluginSources, PluginSummary,
+};
 use yaca_core::provider::registry;
+use yaca_core::skills::install::SkillInstallScope;
 
 #[derive(Subcommand, Debug)]
 pub enum Action {
@@ -23,9 +28,36 @@ pub enum Action {
         marketplace: String,
         query: Option<String>,
     },
-    /// Install `plugin@marketplace`, or a plugin from a folder, `owner/repo`
-    /// or a git address. Installed plugins are on.
-    Install { target: String },
+    /// Search across all fetched marketplaces.
+    Discover { query: Option<String> },
+    /// Inspect any repository, URL, folder, `plugin@marketplace`, or pasted command
+    /// (`npx skills add ...`, `/plugin ...`) and print staged review JSON.
+    Inspect { input: String },
+    /// Confirm installing a staged plugin from `inspect`.
+    ConfirmPlugin {
+        token: String,
+        #[arg(long, default_value = "user")]
+        scope: String,
+        #[arg(long)]
+        add_marketplace: bool,
+    },
+    /// Confirm adding a staged marketplace from `inspect`.
+    ConfirmMarketplace { token: String },
+    /// Confirm installing staged skills from `inspect`.
+    ConfirmSkills {
+        token: String,
+        #[arg(long = "skill")]
+        skills: Vec<String>,
+        #[arg(long, default_value = "user")]
+        scope: String,
+    },
+    /// Install `plugin@marketplace`, or a plugin from a folder, `owner/repo`,
+    /// git URL, or single-plugin marketplace repository. Installed plugins are on.
+    Install {
+        target: String,
+        #[arg(long, default_value = "user")]
+        scope: String,
+    },
     /// Fetch an installed plugin again, or all of them.
     Update { id: Option<String> },
     /// Remove a plugin Yaca installed. Its PLUGIN_DATA is kept.
@@ -33,7 +65,11 @@ pub enum Action {
     /// Stage a catalog plugin and print its executable components for review.
     Preview { id: String },
     /// Install exactly the package staged by `preview`.
-    Confirm { token: String },
+    Confirm {
+        token: String,
+        #[arg(long, default_value = "user")]
+        scope: String,
+    },
     /// Discard a staged package without installing it.
     Cancel { token: String },
     /// Choose one discovered installation of a plugin by its reported path.
@@ -49,33 +85,88 @@ pub enum Action {
 #[derive(Subcommand, Debug)]
 pub enum Market {
     List,
-    /// A folder, `owner/repo` on GitHub, or a git address.
-    Add {
-        source: String,
-    },
-    Remove {
-        name: String,
-    },
+    /// A folder, `owner/repo` on GitHub, a git address, or a `marketplace.json` URL.
+    Add { source: String },
+    Remove { name: String },
     /// Fetch one marketplace again, or all that were fetched before.
-    Update {
-        name: Option<String>,
-    },
+    Update { name: Option<String> },
 }
 
-pub fn run(action: Option<Action>, enable: Option<String>, disable: Option<String>) -> Result<()> {
+fn parse_scope(raw: &str) -> Result<PluginScope> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "user" | "global" => Ok(PluginScope::User),
+        "project" | "local" => Ok(PluginScope::Project),
+        other => bail!("unknown scope \"{other}\" (expected user or project)"),
+    }
+}
+
+fn parse_skill_scope(raw: &str) -> Result<SkillInstallScope> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "user" | "global" => Ok(SkillInstallScope::User),
+        "project" | "local" => Ok(SkillInstallScope::Project),
+        other => bail!("unknown scope \"{other}\" (expected user or project)"),
+    }
+}
+
+pub fn run(
+    project: &Path,
+    action: Option<Action>,
+    enable: Option<String>,
+    disable: Option<String>,
+) -> Result<()> {
     let config_dir = registry::config_dir()?;
     let installer = Installer::standard(&config_dir);
+    let project_opt = Some(project);
     match action {
         None => {}
-        Some(Action::Preview { id }) => {
+        Some(Action::Inspect { input }) => {
             println!(
                 "{}",
-                serde_json::to_string_pretty(&installer.preview(&id)?)?
+                serde_json::to_string_pretty(&installer.inspect(&input, project_opt)?)?
             );
             return Ok(());
         }
-        Some(Action::Confirm { token }) => {
-            print_plugin(&installer.install_preview(&token)?);
+        Some(Action::ConfirmPlugin {
+            token,
+            scope,
+            add_marketplace,
+        }) => {
+            let scope = parse_scope(&scope)?;
+            print_plugin(&installer.confirm_plugin(&token, scope, project_opt, add_marketplace)?);
+            return Ok(());
+        }
+        Some(Action::ConfirmMarketplace { token }) => {
+            let m = installer.confirm_marketplace(&token)?;
+            println!("Added {}: plugins {}", m.name, m.plugins.unwrap_or(0));
+            return Ok(());
+        }
+        Some(Action::ConfirmSkills {
+            token,
+            skills,
+            scope,
+        }) => {
+            let scope = parse_skill_scope(&scope)?;
+            let outcome = installer.confirm_skills(&token, &skills, scope, project_opt)?;
+            for s in &outcome.installed {
+                println!("Installed skill {} → {}", s.name, s.path);
+            }
+            return Ok(());
+        }
+        Some(Action::Discover { query }) => {
+            let entries = installer.discover_catalog(project_opt);
+            print_catalog(&entries, query.as_deref());
+            return Ok(());
+        }
+        Some(Action::Preview { id }) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&installer.preview_for_project(&id, project_opt)?)?
+            );
+            return Ok(());
+        }
+        Some(Action::Confirm { token, scope }) => {
+            let scope = parse_scope(&scope)?;
+            print_plugin(&installer.install_preview_with_scope(&token, scope, project_opt)?);
             return Ok(());
         }
         Some(Action::Cancel { token }) => {
@@ -83,19 +174,20 @@ pub fn run(action: Option<Action>, enable: Option<String>, disable: Option<Strin
             return Ok(());
         }
         Some(Action::Prefer { name, path }) => {
-            plugin::prefer_copy(&config_dir, &name, &path)?;
+            plugin::prefer_copy_in(&config_dir, project_opt, &name, &path)?;
         }
         Some(Action::IgnoreDuplicates { name, restore }) => {
             plugin::ignore_duplicates(&config_dir, &name, !restore)?;
         }
-        Some(Action::Marketplace { action }) => return market(&installer, action),
+        Some(Action::Marketplace { action }) => return market(&installer, project_opt, action),
         Some(Action::Browse { marketplace, query }) => {
-            let entries = installer.catalog(&marketplace)?;
+            let entries = installer.catalog_for_project(&marketplace, project_opt)?;
             print_catalog(&entries, query.as_deref());
             return Ok(());
         }
-        Some(Action::Install { target }) => {
-            let summary = install(&installer, &target)?;
+        Some(Action::Install { target, scope }) => {
+            let scope = parse_scope(&scope)?;
+            let summary = install(&installer, &target, scope, project_opt)?;
             println!("Installed and enabled:");
             print_plugin(&summary);
             return Ok(());
@@ -108,12 +200,19 @@ pub fn run(action: Option<Action>, enable: Option<String>, disable: Option<Strin
             if outcomes.is_empty() {
                 println!("Nothing was installed through Yaca.");
             }
+            let mut failures = 0usize;
             for (id, outcome) in outcomes {
                 match outcome {
                     Ok(o) if o.changed => println!("{id}: {} → {}", o.from, o.to),
                     Ok(_) => println!("{id}: no changes"),
-                    Err(e) => println!("{id}: {e}"),
+                    Err(e) => {
+                        eprintln!("{id}: {e}");
+                        failures += 1;
+                    }
                 }
+            }
+            if failures > 0 {
+                bail!("{failures} plugin update(s) failed");
             }
             return Ok(());
         }
@@ -124,13 +223,13 @@ pub fn run(action: Option<Action>, enable: Option<String>, disable: Option<Strin
         }
     }
 
-    let sources = PluginSources::standard(&config_dir);
+    let sources = PluginSources::standard(&config_dir).with_project(Some(project.to_path_buf()));
     for (id, on) in [(enable, true), (disable, false)] {
         if let Some(id) = id {
             if sources.load().get(&id).is_none() {
                 bail!("no plugin {id}; list them with yaca plugins");
             }
-            plugin::set_enabled(&config_dir, &id, on)?;
+            plugin::set_enabled_in(&config_dir, Some(project), &id, on)?;
         }
     }
 
@@ -152,25 +251,34 @@ pub fn run(action: Option<Action>, enable: Option<String>, disable: Option<Strin
 
 /// `plugin@marketplace` when the part after `@` is a marketplace on the list;
 /// anything else is an address (`git@github.com:…` has an `@` too).
-fn install(installer: &Installer, target: &str) -> Result<PluginSummary> {
-    let is_entry = target
-        .rsplit_once('@')
-        .is_some_and(|(_, m)| installer.marketplaces().iter().any(|k| k.name == m));
+fn install(
+    installer: &Installer,
+    target: &str,
+    scope: PluginScope,
+    project: Option<&Path>,
+) -> Result<PluginSummary> {
+    let is_entry = target.rsplit_once('@').is_some_and(|(_, m)| {
+        installer
+            .marketplaces_for_project(project)
+            .iter()
+            .any(|k| k.name == m)
+    });
     let summary = if is_entry {
-        installer.install(target)
+        installer.install_scoped(target, scope, project)
     } else {
-        installer.install_from(target)
+        installer.install_from_scoped(target, scope, project)
     };
     summary.map_err(|e| anyhow!(e))
 }
 
-fn market(installer: &Installer, action: Market) -> Result<()> {
+fn market(installer: &Installer, project: Option<&Path>, action: Market) -> Result<()> {
     match action {
         Market::List => {
-            for m in installer.marketplaces() {
+            for m in installer.marketplaces_for_project(project) {
                 let origin = match m.origin {
                     MarketplaceOrigin::Builtin => "built-in",
                     MarketplaceOrigin::ClaudeCode => "from Claude Code",
+                    MarketplaceOrigin::Project => "project",
                     MarketplaceOrigin::Own => "yours",
                 };
                 let state = match (m.fetched, m.plugins, &m.error) {
@@ -186,24 +294,31 @@ fn market(installer: &Installer, action: Market) -> Result<()> {
             println!("Added {}: plugins {}", m.name, m.plugins.unwrap_or(0));
         }
         Market::Remove { name } => {
-            installer.remove_marketplace(&name)?;
+            installer.remove_marketplace_for_project(&name, project)?;
             println!("Removed {name}.");
         }
         Market::Update { name } => {
             let names: Vec<String> = match name {
                 Some(n) => vec![n],
                 None => installer
-                    .marketplaces()
+                    .marketplaces_for_project(project)
                     .into_iter()
                     .filter(|m| m.fetched)
                     .map(|m| m.name)
                     .collect(),
             };
+            let mut failures = 0usize;
             for name in names {
-                match installer.refresh_marketplace(&name) {
+                match installer.refresh_marketplace_for_project(&name, project) {
                     Ok(m) => println!("{}: plugins {}", m.name, m.plugins.unwrap_or(0)),
-                    Err(e) => println!("{name}: {e}"),
+                    Err(e) => {
+                        eprintln!("{name}: {e}");
+                        failures += 1;
+                    }
                 }
+            }
+            if failures > 0 {
+                bail!("{failures} marketplace update(s) failed");
             }
         }
     }
@@ -220,6 +335,11 @@ fn print_catalog(entries: &[CatalogEntry], query: Option<&str>) {
                     .unwrap_or("")
                     .to_lowercase()
                     .contains(q)
+                || e.category
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(q)
         })
     };
     for e in entries.iter().filter(|e| matches(e)) {
@@ -228,7 +348,12 @@ fn print_catalog(entries: &[CatalogEntry], query: Option<&str>) {
             (None, Some(why)) => format!(" [{why}]"),
             _ => String::new(),
         };
-        println!("{}{state}", e.id);
+        let cat = e
+            .category
+            .as_deref()
+            .map(|c| format!(" ({c})"))
+            .unwrap_or_default();
+        println!("{}{cat}{state}", e.id);
         if let Some(d) = &e.description {
             println!("  {d}");
         }
@@ -242,6 +367,10 @@ fn print_plugin(p: &PluginSummary) {
         PluginOrigin::Marketplace => "installed by Yaca",
         PluginOrigin::ClaudeCode => "Claude Code",
     };
+    let scope = match p.scope {
+        PluginScope::User => "user",
+        PluginScope::Project => "project",
+    };
     let format = match p.format {
         PluginFormat::Claude => "Claude format",
         PluginFormat::AgentPlugins => "Agent Plugins",
@@ -251,14 +380,17 @@ fn print_plugin(p: &PluginSummary) {
         .as_deref()
         .map(|v| format!(" {v}"))
         .unwrap_or_default();
-    println!("[{state}] {}{version} ({origin}, {format})", p.id);
+    println!("[{state}] {}{version} ({origin}, {scope}, {format})", p.id);
     if let Some(d) = &p.description {
         println!("  {d}");
     }
     println!(
-        "  skills {}, commands {}, MCP servers {}, hooks {}",
-        p.skills, p.commands, p.mcp_servers, p.hooks
+        "  skills {}, agents {}, commands {}, MCP servers {}, LSP servers {}, hooks {}",
+        p.skills, p.agents, p.commands, p.mcp_servers, p.lsp_servers, p.hooks
     );
+    if let Some(src) = &p.source {
+        println!("  source: {src}");
+    }
     println!("  {}", p.path);
     for note in &p.notes {
         println!("  warning: {note}");

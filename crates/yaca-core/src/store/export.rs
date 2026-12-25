@@ -73,9 +73,12 @@ pub fn markdown(meta: &SessionMeta, records: &[Record]) -> String {
             // The user message that carries the prompt is already above it,
             // and the ones carrying tool results are folded into the calls.
             Record::Message { .. } => {}
-            // Bookkeeping for the model's reasoning, subagent snapshots and manual renames,
+            // Bookkeeping for the model's reasoning, subagent snapshots and manual edits,
             // none of which belong in the main message transcript.
-            Record::Prefix { .. } | Record::Renamed { .. } | Record::Subagent { .. } => {}
+            Record::Prefix { .. }
+            | Record::Renamed { .. }
+            | Record::Pinned { .. }
+            | Record::Subagent { .. } => {}
         }
     }
 
@@ -90,7 +93,9 @@ fn assistant(blocks: &[ContentBlock], results: &HashMap<&str, &ContentBlock>) ->
                 out.push_str(text.trim());
                 out.push_str("\n\n");
             }
-            ContentBlock::ToolUse { id, name, input } => {
+            ContentBlock::ToolUse {
+                id, name, input, ..
+            } => {
                 out.push_str(&format!("**{}** {}\n\n", name, arguments(input)));
                 if let Some(ContentBlock::ToolResult {
                     content, is_error, ..
@@ -201,6 +206,7 @@ mod tests {
                         id: "call_1".into(),
                         name: "Read".into(),
                         input: serde_json::json!({ "path": "src/a.rs" }),
+                        thought_signature: None,
                     },
                 ]),
             },
@@ -245,6 +251,7 @@ mod tests {
                 id: "call_2".into(),
                 name: "Bash".into(),
                 input: serde_json::json!({ "command": "cargo build" }),
+                thought_signature: None,
             }]),
         });
         records.push(Record::Message {

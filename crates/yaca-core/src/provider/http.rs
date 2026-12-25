@@ -78,7 +78,7 @@ pub(super) async fn check_status(
         .headers()
         .get("retry-after")
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok());
+        .and_then(|v| v.trim().parse::<u64>().ok());
     // Not `unwrap_or_default`: a silently swallowed cause turns into
     // an empty error block that gives the human nothing to decide on.
     let text = match resp.text().await {
@@ -128,14 +128,17 @@ pub(super) fn extract_api_message(body: &str) -> String {
     {
         return message;
     }
-    let raw: String = body.trim().chars().take(400).collect();
-    if raw.is_empty() {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
         // A cut-off response does happen. An empty line in the error block (§5.10)
         // does not happen: the human would have nothing to read.
-        "the provider sent no details".into()
-    } else {
-        raw
+        return "the provider sent no details".into();
     }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("<!doctype html") || lower.starts_with("<html") {
+        return "the endpoint returned an HTML error page".into();
+    }
+    trimmed.chars().take(400).collect()
 }
 
 /// Parsing of one form of stream.
@@ -238,6 +241,8 @@ mod tests {
             base_url: "https://gate.example.com".into(),
             headers: BTreeMap::new(),
             models: vec![],
+            openrouter_routing: None,
+            priority_paygo: false,
         }
     }
 
@@ -271,5 +276,24 @@ mod tests {
             header_map(&s, Some("k")),
             Err(ProviderError::Config(_))
         ));
+    }
+
+    #[test]
+    fn empty_authorization_override_removes_default_case_insensitively() {
+        let mut s = spec(Protocol::OpenAi);
+        s.headers.insert("Authorization".into(), String::new());
+        s.headers.insert("x-goog-api-key".into(), "{key}".into());
+        let map = header_map(&s, Some("secret")).unwrap();
+        assert!(map.get("authorization").is_none());
+        assert_eq!(map["x-goog-api-key"], "secret");
+    }
+
+    #[test]
+    fn html_error_pages_are_summarized_instead_of_dumped() {
+        let body = "<!DOCTYPE html><html lang=en><title>Error 404 (Not Found)</title></html>";
+        assert_eq!(
+            extract_api_message(body),
+            "the endpoint returned an HTML error page"
+        );
     }
 }

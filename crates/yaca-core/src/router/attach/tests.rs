@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::provider::registry::{Protocol, ProviderSpec};
+use crate::provider::registry::{Protocol, ProviderSpec, DECISION_ID};
 use crate::router::config::{DecisionModel, ModelRef, RoutingConfig};
 use crate::testutil::TempDir;
 use crate::usage::unknown_model;
@@ -16,6 +16,8 @@ fn providers() -> Providers {
             base_url: "https://gate.example.com".into(),
             headers: BTreeMap::new(),
             models: vec![unknown_model("fast"), unknown_model("big")],
+            openrouter_routing: None,
+        priority_paygo: false,
         }],
     }
 }
@@ -131,6 +133,8 @@ fn with_decision(models: &[&str]) -> Providers {
         base_url: "http://localhost:11434".into(),
         headers: BTreeMap::from([("authorization".to_string(), String::new())]),
         models: models.iter().map(|m| unknown_model(m)).collect(),
+        openrouter_routing: None,
+        priority_paygo: false,
     });
     all
 }
@@ -201,4 +205,35 @@ fn a_broken_routing_file_does_not_take_the_tool_down() {
         .expect("the Decision provider still answers");
 
     assert_eq!(setup.model, "qwen3:1.7b");
+}
+
+#[test]
+fn explicit_decision_config_wins_and_disabled_turns_setup_off() {
+    let dir = TempDir::new();
+    file::save(dir.path(), &config()).unwrap();
+
+    crate::decision::save(
+        dir.path(),
+        &crate::decision::DecisionConfig {
+            model: Some(ModelRef {
+                provider: DECISION_ID.into(),
+                model: "jev-2b".into(),
+            }),
+            ..crate::decision::DecisionConfig::default()
+        },
+    )
+    .unwrap();
+    let setup = decision_setup_with(dir.path(), &with_decision(&["qwen3:1.7b", "jev-2b"]), offline)
+        .expect("explicit model resolves");
+    assert_eq!(setup.model, "jev-2b");
+
+    crate::decision::save(
+        dir.path(),
+        &crate::decision::DecisionConfig {
+            enabled: false,
+            ..crate::decision::DecisionConfig::default()
+        },
+    )
+    .unwrap();
+    assert!(decision_setup_with(dir.path(), &with_decision(&["qwen3:1.7b"]), offline).is_none());
 }

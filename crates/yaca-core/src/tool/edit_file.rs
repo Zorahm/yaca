@@ -100,9 +100,6 @@ impl Tool for EditFile {
         &[Intent::Agent]
     }
 
-    fn deferred(&self) -> bool {
-        false
-    }
 
     fn target(&self, input: &Value) -> Option<String> {
         input["path"].as_str().map(str::to_owned)

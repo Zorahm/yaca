@@ -320,19 +320,43 @@ fn cwd(root: &Path, raw: &str) -> Result<String, String> {
         return Err(format!("cwd «{raw}» is not one of the allowed forms"));
     };
     let rest = rest.trim_start_matches('/');
+    if rest.contains('\\') || rest.contains('\0') {
+        return Err("cwd contains invalid path characters".into());
+    }
+    let rel = Path::new(rest);
+    if rel.is_absolute()
+        || !rel
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
+    {
+        return Err("cwd points outside the plugin".into());
+    }
+    let clean: Vec<String> = rel
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(seg) => Some(seg.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
     if var == "${PLUGIN_ROOT}" {
-        // A directory that does not exist yet cannot be checked through links;
-        // the lexical check still stops `..`.
-        let path = root.join(rest);
-        if rest.split('/').any(|p| p == "..") || (path.exists() && contained(root, &path).is_none())
-        {
+        // Walk back to the deepest existing ancestor so a symlinked parent
+        // cannot escape the plugin even when the final subdirectory is new.
+        let candidate = root.join(clean.iter().collect::<std::path::PathBuf>());
+        let mut check = candidate.as_path();
+        while !check.exists() {
+            let Some(parent) = check.parent() else {
+                return Err("cwd points outside the plugin".into());
+            };
+            check = parent;
+        }
+        if contained(root, check).is_none() {
             return Err("cwd points outside the plugin".into());
         }
     }
-    Ok(if rest.is_empty() {
+    Ok(if clean.is_empty() {
         var.to_string()
     } else {
-        format!("{var}/{rest}")
+        format!("{var}/{}", clean.join("/"))
     })
 }
 

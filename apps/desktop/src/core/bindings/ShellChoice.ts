@@ -3,7 +3,8 @@
 /**
  * The human's choice of shell for commands (§10).
  *
- * There is one to make only on Windows; elsewhere it is `/bin/sh` whatever
- * this says. Spelled the way the settings file keeps it.
+ * There is one to make only on Windows; on Unix `detect_unix_shell()` picks
+ * `/bin/bash`, `/usr/bin/bash`, or `/bin/sh` regardless of this setting.
+ * Spelled the way the settings file keeps it.
  */
 export type ShellChoice = "auto" | "pwsh" | "windowsPowerShell";

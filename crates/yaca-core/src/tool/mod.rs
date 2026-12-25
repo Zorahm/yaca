@@ -33,7 +33,6 @@ pub mod notebook;
 pub(crate) mod page;
 pub(crate) mod pdf;
 pub mod read_file;
-pub mod read_image;
 pub mod rename;
 pub(crate) mod robots;
 pub mod search_message;
@@ -43,7 +42,7 @@ pub mod set_title;
 pub mod skill;
 pub mod task;
 pub mod todo_write;
-pub mod tool_search;
+pub mod verify;
 pub mod web_fetch;
 pub mod web_search;
 pub mod write_file;
@@ -68,7 +67,6 @@ use crate::permission::PermissionNeed;
 use crate::picture::Picture;
 use crate::process::shell::Shell;
 use crate::process::Processes;
-use crate::profile::Profile;
 use crate::provider::ToolSchema;
 use crate::session::questions::Questions;
 use crate::session::subagent::Subagents;
@@ -143,13 +141,13 @@ pub struct ToolCtx {
     pub shell: Shell,
     /// Whether OS-level process sandboxing is enabled for shell commands.
     pub sandbox: bool,
+    /// Active deterministic `yaca-sandbox` runtime when `sandbox` is `true`.
+    pub sandbox_runtime: Option<Arc<crate::process::sandbox::SessionSandbox>>,
     /// Whether permission bypass is active in this session (e.g. headless
     /// `--permissions allow` runs). Tools use this to avoid silently hiding
     /// project secret files from search/glob when the user explicitly bypassed
     /// permission prompts.
     pub bypass: bool,
-    /// State for `ToolSearch` to inspect deferred tools and activate them.
-    pub tool_search: Option<tool_search::ToolSearchCatalog>,
     /// The session's language servers. `None` only where there is no session
     /// behind the call, which is unit tests.
     pub lsp: Option<Lsp>,
@@ -175,6 +173,15 @@ pub struct ToolCtx {
     pub skills: Arc<crate::skills::SkillRoots>,
     /// Authoritative session task list shared with the UI (`TodoWrite`).
     pub todos: Arc<crate::session::todos::TodoStore>,
+    /// Per-turn web search deduplication cache so repeated identical queries
+    /// within one turn return cached hits instead of looping over the network.
+    pub search_cache: Option<Arc<web_search::TurnSearchCache>>,
+    /// Active task contract (`scope` / `never`), when one is set on the session.
+    pub(crate) contract: Option<Arc<crate::contract::CompiledContract>>,
+    /// Test-only switch permitting loopback/private mock HTTP servers in unit
+    /// tests while keeping production SSRF defenses unconditionally active.
+    #[cfg(test)]
+    pub(crate) allow_private_net: bool,
 }
 
 impl ToolCtx {
@@ -343,23 +350,6 @@ pub trait Tool: Send + Sync {
 
     fn intents(&self) -> &'static [Intent];
 
-    /// The kinds of work this tool is offered for (§7.1). Both by default: a
-    /// tool that only means something in a codebase — a language server, a
-    /// notebook cell — says so here, and a chat about documents simply does not
-    /// see it. A tool left out is not merely hidden from the list: a call the
-    /// model makes up gets "unknown tool", like a tool the mode leaves out.
-    fn profiles(&self) -> &'static [Profile] {
-        Profile::ALL
-    }
-
-    /// Whether this tool's schema is deferred behind [`tool_search::ToolSearch`]
-    /// until requested by the model. Core file/shell tools override this to
-    /// `false`; secondary and MCP tools default to `true` so baseline requests
-    /// stay lean while keeping every capability discoverable on demand.
-    fn deferred(&self) -> bool {
-        true
-    }
-
     /// Whether a call may run at the same time as its neighbours in one batch (§5.4).
     ///
     /// The model calls tools in a batch precisely so that they run together, and five
@@ -393,6 +383,18 @@ pub trait Tool: Send + Sync {
     /// building the feed, processes and cancel token for it would mean building
     /// a context that nobody uses.
     fn permission(&self, _ws: &Workspace, _input: &Value) -> Option<PermissionNeed> {
+        None
+    }
+
+    /// Standing-refusal check for calls where `permission()` returns `None`
+    /// (e.g. read-only `Bash` or `BashRestart`), so `DenyAlways` refusals still
+    /// hold without prompting on allowed calls.
+    fn refusal_need(
+        &self,
+        _ws: &Workspace,
+        _processes: &Processes,
+        _input: &Value,
+    ) -> Option<PermissionNeed> {
         None
     }
 
@@ -470,13 +472,16 @@ impl ToolRegistry {
         "ComputerObserve",
         "ComputerAct",
         "ComputerWindow",
+        "verify_process",
+        "verify_browser",
+        "verify_http",
+        "verify_exec",
     ];
 
     /// The core's full set.
     pub fn standard() -> Self {
         Self::new(vec![
             Arc::new(read_file::ReadFile),
-            Arc::new(read_image::ReadImage),
             Arc::new(glob::Glob),
             Arc::new(grep::Grep::new()),
             Arc::new(web_fetch::WebFetch),
@@ -502,7 +507,6 @@ impl ToolRegistry {
             Arc::new(bash_control::BashKill),
             Arc::new(bash_control::BashRestart),
             Arc::new(task::Task),
-            Arc::new(tool_search::ToolSearch),
         ])
     }
 
@@ -523,6 +527,44 @@ impl ToolRegistry {
     pub(crate) fn with_web_fetch_summary(mut self) -> Self {
         self.tools
             .insert("WebFetch".into(), Arc::new(web_fetch::SummarizingWebFetch));
+        self
+    }
+
+    /// Configures or disables `WebSearch` according to effective session settings.
+    pub(crate) fn configure_web_search(
+        mut self,
+        settings: crate::settings::WebSearchSettings,
+    ) -> Self {
+        if settings.enabled {
+            self.tools.insert(
+                "WebSearch".into(),
+                Arc::new(web_search::WebSearch::with_settings(settings)),
+            );
+        } else {
+            self.tools.remove("WebSearch");
+        }
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_web_search(
+        mut self,
+        base: &str,
+        settings: crate::settings::WebSearchSettings,
+    ) -> Self {
+        let engine = Arc::new(web_search::engines::DuckDuckGoEngine::with_bases(
+            format!("{base}/html/"),
+            format!("{base}/lite/"),
+        ));
+        self.tools.insert(
+            "WebSearch".into(),
+            Arc::new(web_search::WebSearch::with_custom(
+                settings,
+                vec![engine],
+                web_search::http::SearchHttp::for_test(true),
+                std::time::Duration::from_millis(20),
+            )),
+        );
         self
     }
 
@@ -548,15 +590,10 @@ impl ToolRegistry {
     }
 
     /// The same registry with only the tools `keep` says yes to: a named
-    /// agent's `tools`. Keeps `ToolSearch` automatically whenever any retained
-    /// tool is deferred so the narrowed agent can still load it.
+    /// agent's `tools`.
     pub fn only(&self, keep: impl Fn(&str) -> bool) -> Self {
         let mut all = self.clone();
-        all.tools.retain(|name, _| name == "ToolSearch" || keep(name));
-        let has_any_deferred = all.tools.values().any(|t| t.deferred());
-        if !has_any_deferred {
-            all.tools.remove("ToolSearch");
-        }
+        all.tools.retain(|name, _| keep(name));
         all
     }
 
@@ -566,10 +603,10 @@ impl ToolRegistry {
     /// Plan mode, and a `write_file` it made up must get "unknown tool",
     /// not a permission request. Asking about an action that does not exist
     /// in this mode is an interface lying about the state (§0).
-    pub fn get(&self, name: &str, intent: Intent, profile: Profile) -> Option<Arc<dyn Tool>> {
+    pub fn get(&self, name: &str, intent: Intent) -> Option<Arc<dyn Tool>> {
         self.tools
             .get(name)
-            .filter(|t| intent.allows(t.intents()) && t.profiles().contains(&profile))
+            .filter(|t| intent.allows(t.intents()))
             .cloned()
     }
 
@@ -617,94 +654,16 @@ impl ToolRegistry {
         }
     }
 
-    /// Deferred tools available in `(intent, profile)`, in deterministic name order.
-    pub fn deferred_tools(&self, intent: Intent, profile: Profile) -> Vec<Arc<dyn Tool>> {
-        self.tools
-            .values()
-            .filter(|t| t.deferred() && intent.allows(t.intents()) && t.profiles().contains(&profile))
-            .cloned()
-            .collect()
-    }
-
-    /// Whether at least one deferred tool is available in `(intent, profile)`.
-    pub fn has_deferred(&self, intent: Intent, profile: Profile) -> bool {
-        self.tools
-            .values()
-            .any(|t| t.deferred() && intent.allows(t.intents()) && t.profiles().contains(&profile))
-    }
-
-    /// All non-meta schemas for the request to the model (eager mode).
+    /// All schemas for the request to the model.
     ///
     /// The order is deterministic (`BTreeMap`): the schemas go first in the request,
     /// and shuffling the list would reset the prompt cache on every turn.
-    pub fn schemas(&self, intent: Intent, profile: Profile) -> Vec<ToolSchema> {
+    pub fn schemas(&self, intent: Intent) -> Vec<ToolSchema> {
         self.tools
             .values()
-            .filter(|t| {
-                t.name() != "ToolSearch"
-                    && intent.allows(t.intents())
-                    && t.profiles().contains(&profile)
-            })
+            .filter(|t| intent.allows(t.intents()))
             .map(|t| Self::schema_of(t.as_ref()))
             .collect()
-    }
-
-    /// Schemas for the request to the model, honoring deferred loading when
-    /// `defer_tools` is enabled.
-    ///
-    /// When `defer_tools` is true and at least one deferred tool exists for
-    /// `(intent, profile)`:
-    /// 1. Core tools (`!deferred`) come first in deterministic `BTreeMap` order.
-    /// 2. `ToolSearch` follows with a static catalog of every deferred tool
-    ///    available in `(intent, profile)`.
-    /// 3. Previously activated deferred tools in `loaded` are appended in
-    ///    activation order so prefix caches stay intact as tools are loaded.
-    pub fn schemas_for(
-        &self,
-        intent: Intent,
-        profile: Profile,
-        loaded: &[String],
-        defer_tools: bool,
-    ) -> Vec<ToolSchema> {
-        if !defer_tools {
-            return self.schemas(intent, profile);
-        }
-
-        let deferred = self.deferred_tools(intent, profile);
-        let mut out: Vec<ToolSchema> = self
-            .tools
-            .values()
-            .filter(|t| {
-                !t.deferred()
-                    && t.name() != "ToolSearch"
-                    && intent.allows(t.intents())
-                    && t.profiles().contains(&profile)
-            })
-            .map(|t| Self::schema_of(t.as_ref()))
-            .collect();
-
-        if deferred.is_empty() {
-            return out;
-        }
-
-        if let Some(search) = self.tools.get("ToolSearch") {
-            let mut schema = Self::schema_of(search.as_ref());
-            schema.description = tool_search::ToolSearch::description_for(&deferred);
-            out.push(schema);
-        }
-
-        for name in loaded {
-            if let Some(tool) = self.tools.get(name) {
-                if tool.deferred()
-                    && intent.allows(tool.intents())
-                    && tool.profiles().contains(&profile)
-                {
-                    out.push(Self::schema_of(tool.as_ref()));
-                }
-            }
-        }
-
-        out
     }
 }
 
@@ -786,8 +745,8 @@ pub(crate) mod tests_support {
             vision: true,
             shell: crate::process::shell::Shell::default(),
             sandbox: false,
+            sandbox_runtime: None,
             bypass: false,
-            tool_search: None,
             respect_robots: true,
             web_fetch_model: None,
             aside_ledger: None,
@@ -798,6 +757,9 @@ pub(crate) mod tests_support {
             lsp: None,
             skills: Arc::new(crate::skills::SkillRoots::new(ws.home(), Vec::new())),
             todos,
+            search_cache: None,
+            contract: None,
+            allow_private_net: false,
         };
         (ctx, ws)
     }

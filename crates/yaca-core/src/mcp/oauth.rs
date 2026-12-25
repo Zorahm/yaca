@@ -23,18 +23,26 @@
 //! beyond what the 401 asks for.
 
 use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use futures_util::StreamExt;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+use crate::tool::net::{is_blocked_hostname, is_blocked_ip};
+
+const MAX_OAUTH_BODY_BYTES: usize = 512 * 1024;
+const CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long a lookup during the login may take.
 const LOOKUP: Duration = Duration::from_secs(20);
@@ -120,12 +128,70 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn client() -> reqwest::Client {
+#[derive(Debug)]
+struct OAuthResolver {
+    allow_loopback: bool,
+}
+
+impl Resolve for OAuthResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let allow_loopback = self.allow_loopback;
+        Box::pin(async move {
+            let host = name.as_str().trim_start_matches('[').trim_end_matches(']');
+            let bare = host.trim_end_matches('.');
+            let loopback_name = bare.eq_ignore_ascii_case("localhost");
+            if (!allow_loopback && is_blocked_hostname(bare))
+                || (allow_loopback && !loopback_name && is_blocked_hostname(bare))
+            {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("blocked private or local OAuth host: {bare}"),
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            if let Ok(ip) = bare.parse::<IpAddr>() {
+                let allowed = (allow_loopback && ip.is_loopback()) || !is_blocked_ip(ip);
+                if !allowed {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!("blocked private or local OAuth address: {ip}"),
+                    )) as Box<dyn std::error::Error + Send + Sync>);
+                }
+                let addrs: Addrs = Box::new(std::iter::once(SocketAddr::new(ip, 0)));
+                return Ok(addrs);
+            }
+            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((bare, 0))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+                .collect();
+            let filtered: Vec<SocketAddr> = resolved
+                .into_iter()
+                .filter(|addr| {
+                    let ip = addr.ip();
+                    if allow_loopback && (loopback_name || ip.is_loopback()) {
+                        ip.is_loopback() || !is_blocked_ip(ip)
+                    } else {
+                        !is_blocked_ip(ip)
+                    }
+                })
+                .collect();
+            if filtered.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("blocked private or local OAuth address for {bare}"),
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let addrs: Addrs = Box::new(filtered.into_iter());
+            Ok(addrs)
+        })
+    }
+}
+
+fn client(allow_loopback: bool) -> reqwest::Client {
     reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(std::sync::Arc::new(OAuthResolver { allow_loopback }))
         .connect_timeout(Duration::from_secs(15))
         .timeout(LOOKUP)
-        // The redirects a login takes are the browser's; a lookup that
-        // redirects is followed like any other.
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }
@@ -133,7 +199,7 @@ fn client() -> reqwest::Client {
 pub(crate) fn is_fresh(grant: &Grant) -> bool {
     grant
         .expires_at
-        .is_none_or(|at| now() + EXPIRY_MARGIN_SECS < at)
+        .is_none_or(|at| now().saturating_add(EXPIRY_MARGIN_SECS) < at)
 }
 
 /// An access token for `url` that can be sent now, refreshed first when it
@@ -160,6 +226,7 @@ pub(crate) async fn refresh_grant(store: &TokenStore, url: &str) -> Option<Grant
 
 async fn refresh_loaded(store: &TokenStore, url: &str, grant: Grant) -> Option<Grant> {
     let refresh = grant.refresh_token.clone()?;
+    let allow_loopback = Url::parse(url).ok().is_some_and(|u| is_loopback_url(&u));
     let mut form = vec![
         ("grant_type", "refresh_token".to_string()),
         ("refresh_token", refresh),
@@ -169,10 +236,12 @@ async fn refresh_loaded(store: &TokenStore, url: &str, grant: Grant) -> Option<G
     if let Some(secret) = &grant.client_secret {
         form.push(("client_secret", secret.clone()));
     }
-    let answer = token_request(&grant.token_endpoint, &form).await.ok()?;
+    let answer = token_request(&grant.token_endpoint, &form, allow_loopback)
+        .await
+        .ok()?;
     let renewed = Grant {
         refresh_token: answer.refresh_token.or(grant.refresh_token),
-        expires_at: answer.expires_in.map(|s| now() + s),
+        expires_at: answer.expires_in.map(|s| now().saturating_add(s)),
         access_token: answer.access_token,
         ..grant
     };
@@ -189,8 +258,34 @@ struct TokenAnswer {
     expires_in: Option<u64>,
 }
 
-async fn token_request(endpoint: &str, form: &[(&str, String)]) -> Result<TokenAnswer, String> {
-    let response = client()
+async fn read_capped_text(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, String> {
+    if let Some(len) = response.content_length() {
+        if usize::try_from(len).unwrap_or(usize::MAX) > max_bytes {
+            return Err(format!("OAuth response exceeds {max_bytes} bytes"));
+        }
+    }
+    let mut stream = response.bytes_stream();
+    let mut buf = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("reading OAuth response: {e}"))?;
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("OAuth response exceeds {max_bytes} bytes"));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf).map_err(|_| "OAuth response is not valid UTF-8".into())
+}
+
+async fn token_request(
+    endpoint: &str,
+    form: &[(&str, String)],
+    allow_loopback: bool,
+) -> Result<TokenAnswer, String> {
+    validate_endpoint_for_server(endpoint, allow_loopback)?;
+    let response = client(allow_loopback)
         .post(endpoint)
         .header("Accept", "application/json")
         .form(form)
@@ -198,7 +293,9 @@ async fn token_request(endpoint: &str, form: &[(&str, String)]) -> Result<TokenA
         .await
         .map_err(|e| format!("token endpoint: {e}"))?;
     let status = response.status();
-    let body = response.text().await.unwrap_or_default();
+    let body = read_capped_text(response, MAX_OAUTH_BODY_BYTES)
+        .await
+        .unwrap_or_default();
     if !status.is_success() {
         return Err(format!(
             "token endpoint answered {}: {}",
@@ -251,7 +348,8 @@ pub async fn start(
         "the server's authorization server offers no client registration, so Yaca cannot log in to it"
             .to_string()
     })?;
-    let (client_id, client_secret) = register_client(&register, &redirect).await?;
+    let allow_loopback = is_loopback_url(&server);
+    let (client_id, client_secret) = register_client(&register, &redirect, allow_loopback).await?;
 
     let verifier = format!("{}{}", random_hex(), random_hex());
     let state = random_hex();
@@ -264,6 +362,7 @@ pub async fn start(
         &state,
         server_url,
         scope.as_deref(),
+        allow_loopback,
     )?;
 
     let resource = server_url.to_string();
@@ -282,13 +381,13 @@ pub async fn start(
         if let Some(secret) = &client_secret {
             form.push(("client_secret", secret.clone()));
         }
-        let answer = token_request(&token_endpoint, &form).await?;
+        let answer = token_request(&token_endpoint, &form, allow_loopback).await?;
         store.save(
             &url,
             &Grant {
                 access_token: answer.access_token,
                 refresh_token: answer.refresh_token,
-                expires_at: answer.expires_in.map(|s| now() + s),
+                expires_at: answer.expires_in.map(|s| now().saturating_add(s)),
                 token_endpoint,
                 client_id,
                 client_secret,
@@ -302,43 +401,77 @@ pub async fn start(
     })
 }
 
+fn is_loopback_url(url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let bare = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    bare.eq_ignore_ascii_case("localhost") || bare.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn validate_endpoint_for_server(raw: &str, allow_loopback: bool) -> Result<Url, String> {
+    let url = Url::parse(raw).map_err(|e| format!("invalid OAuth address: {e}"))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("refused OAuth URL with embedded credentials".into());
+    }
+    let loopback = is_loopback_url(&url);
+    match url.scheme() {
+        "https" => {}
+        "http" if loopback && allow_loopback => {}
+        other => {
+            return Err(format!(
+                "refused OAuth URL with disallowed scheme `{other}`"
+            ));
+        }
+    }
+    let Some(host) = url.host_str() else {
+        return Err("refused OAuth URL without host".into());
+    };
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if !allow_loopback && loopback {
+        return Err("refused remote OAuth metadata pointing to loopback host".into());
+    }
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        if !(allow_loopback && ip.is_loopback()) && is_blocked_ip(ip) {
+            return Err(format!("refused private or local OAuth IP `{ip}`"));
+        }
+        return Ok(url);
+    }
+    if (!loopback || !allow_loopback) && is_blocked_hostname(bare) {
+        return Err(format!("refused private or local OAuth host `{bare}`"));
+    }
+    Ok(url)
+}
+
 /// Validates an OAuth endpoint or browser URL so custom/local schemes
 /// (`file://`, `smb://`, `javascript:`, etc.) can never be launched or contacted.
 /// Only `https` is accepted for remote hosts; `http` is allowed solely for loopback.
 pub fn validate_endpoint_url(raw: &str) -> Result<Url, String> {
-    let url = Url::parse(raw).map_err(|e| format!("invalid OAuth address: {e}"))?;
-    match url.scheme() {
-        "https" => Ok(url),
-        "http"
-            if matches!(
-                url.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
-                Some("localhost" | "127.0.0.1" | "[::1]")
-            ) =>
-        {
-            Ok(url)
-        }
-        other => Err(format!(
-            "refused OAuth URL with disallowed scheme `{other}`"
-        )),
-    }
+    validate_endpoint_for_server(raw, true)
 }
 
 /// Finds the endpoints: the resource's metadata, then its authorization
 /// server's, then the specification's defaults.
 pub(crate) async fn discover(server: &Url, challenge: Option<&str>) -> Result<Endpoints, String> {
-    let http = client();
+    let allow_loopback = is_loopback_url(server);
+    let http = client(allow_loopback);
     let metadata_url = challenge
         .and_then(|c| auth_param(c, "resource_metadata"))
-        .filter(|u| validate_endpoint_url(u).is_ok())
+        .filter(|u| validate_endpoint_for_server(u, allow_loopback).is_ok())
         .or_else(|| well_known(server, "oauth-protected-resource"));
     let mut issuer = None;
     if let Some(metadata_url) = metadata_url {
-        if let Some(doc) = get_json(&http, &metadata_url).await {
-            issuer = doc["authorization_servers"][0].as_str().map(str::to_string);
+        if validate_endpoint_for_server(&metadata_url, allow_loopback).is_ok() {
+            if let Some(doc) = get_json(&http, &metadata_url).await {
+                issuer = doc["authorization_servers"][0].as_str().map(str::to_string);
+            }
         }
     }
     let issuer = match issuer {
-        Some(issuer) => validate_endpoint_url(&issuer)
+        Some(issuer) => validate_endpoint_for_server(&issuer, allow_loopback)
             .map_err(|e| format!("authorization server address: {e}"))?,
         None => origin(server),
     };
@@ -347,16 +480,19 @@ pub(crate) async fn discover(server: &Url, challenge: Option<&str>) -> Result<En
         let Some(address) = well_known(&issuer, kind) else {
             continue;
         };
+        if validate_endpoint_for_server(&address, allow_loopback).is_err() {
+            continue;
+        }
         if let Some(doc) = get_json(&http, &address).await {
             let field = |key: &str| doc[key].as_str().map(str::to_string);
             if let (Some(authorize), Some(token)) =
                 (field("authorization_endpoint"), field("token_endpoint"))
             {
-                validate_endpoint_url(&authorize)?;
-                validate_endpoint_url(&token)?;
+                validate_endpoint_for_server(&authorize, allow_loopback)?;
+                validate_endpoint_for_server(&token, allow_loopback)?;
                 let register = match field("registration_endpoint") {
                     Some(reg) => {
-                        validate_endpoint_url(&reg)?;
+                        validate_endpoint_for_server(&reg, allow_loopback)?;
                         Some(reg)
                     }
                     None => None,
@@ -374,9 +510,9 @@ pub(crate) async fn discover(server: &Url, challenge: Option<&str>) -> Result<En
     let authorize = at("/authorize");
     let token = at("/token");
     let register = at("/register");
-    validate_endpoint_url(&authorize)?;
-    validate_endpoint_url(&token)?;
-    validate_endpoint_url(&register)?;
+    validate_endpoint_for_server(&authorize, allow_loopback)?;
+    validate_endpoint_for_server(&token, allow_loopback)?;
+    validate_endpoint_for_server(&register, allow_loopback)?;
     Ok(Endpoints {
         authorize,
         token,
@@ -411,15 +547,17 @@ async fn get_json(http: &reqwest::Client, url: &str) -> Option<Value> {
     if !response.status().is_success() {
         return None;
     }
-    response.json().await.ok()
+    let body = read_capped_text(response, MAX_OAUTH_BODY_BYTES).await.ok()?;
+    serde_json::from_str(&body).ok()
 }
 
 async fn register_client(
     endpoint: &str,
     redirect: &str,
+    allow_loopback: bool,
 ) -> Result<(String, Option<String>), String> {
-    validate_endpoint_url(endpoint)?;
-    let response = client()
+    validate_endpoint_for_server(endpoint, allow_loopback)?;
+    let response = client(allow_loopback)
         .post(endpoint)
         .json(&json!({
             "client_name": "Yaca",
@@ -432,7 +570,10 @@ async fn register_client(
         .await
         .map_err(|e| format!("client registration: {e}"))?;
     let status = response.status();
-    let body: Value = response.json().await.unwrap_or(Value::Null);
+    let text = read_capped_text(response, MAX_OAUTH_BODY_BYTES)
+        .await
+        .unwrap_or_default();
+    let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     if !status.is_success() {
         return Err(format!(
             "client registration answered {}: {body}",
@@ -454,8 +595,9 @@ fn authorize_url(
     state: &str,
     resource: &str,
     scope: Option<&str>,
+    allow_loopback: bool,
 ) -> Result<String, String> {
-    let mut url = validate_endpoint_url(endpoint)
+    let mut url = validate_endpoint_for_server(endpoint, allow_loopback)
         .map_err(|e| format!("authorization endpoint: {e}"))?;
     {
         let mut query = url.query_pairs_mut();
@@ -485,25 +627,88 @@ fn random_hex() -> String {
 
 /// One parameter of a `WWW-Authenticate: Bearer a="1", b="2"` header.
 pub(crate) fn auth_param(header: &str, name: &str) -> Option<String> {
-    let at = header.find(&format!("{name}="))?;
-    let rest = &header[at + name.len() + 1..];
-    let value = match rest.strip_prefix('"') {
-        Some(quoted) => &quoted[..quoted.find('"')?],
-        None => rest.split([',', ' ']).next()?,
-    };
-    (!value.is_empty()).then(|| value.to_string())
+    let mut rest = header.trim_start();
+    // Skip an optional auth scheme token (e.g. `Bearer ...`) when not immediately `key=`.
+    if let Some((word, after)) = rest.split_once(char::is_whitespace) {
+        if !word.contains('=') {
+            rest = after.trim_start();
+        }
+    }
+    while !rest.is_empty() {
+        rest = rest.trim_start_matches(|c: char| c == ',' || c.is_ascii_whitespace());
+        if rest.is_empty() {
+            break;
+        }
+        let eq = rest.find('=')?;
+        let key = rest[..eq].trim();
+        rest = rest[eq + 1..].trim_start();
+        let value = if let Some(after_quote) = rest.strip_prefix('"') {
+            let mut val = String::new();
+            let mut chars = after_quote.char_indices();
+            let mut closed_at = None;
+            while let Some((idx, ch)) = chars.next() {
+                if ch == '\\' {
+                    if let Some((_, esc)) = chars.next() {
+                        val.push(esc);
+                    }
+                } else if ch == '"' {
+                    closed_at = Some(idx + 1);
+                    break;
+                } else {
+                    val.push(ch);
+                }
+            }
+            let end = closed_at?;
+            rest = &after_quote[end..];
+            val
+        } else {
+            let end = rest
+                .find(|c: char| c == ',' || c.is_ascii_whitespace())
+                .unwrap_or(rest.len());
+            let val = rest[..end].to_string();
+            rest = &rest[end..];
+            val
+        };
+        if key.eq_ignore_ascii_case(name) {
+            return (!value.is_empty()).then_some(value);
+        }
+    }
+    None
 }
 
 /// Serves the redirect until the browser comes back with `state`, and
-/// returns the code. Anything else that knocks — a favicon, a stray tab — is
-/// answered and ignored.
+/// returns the code. Anything else that knocks — a favicon, a stray tab,
+/// or a mismatched state — is answered and ignored while waiting for the real
+/// callback.
 async fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String, String> {
     loop {
         let (mut socket, _) = listener.accept().await.map_err(|e| e.to_string())?;
         let mut buffer = vec![0u8; 8192];
-        let read = socket.read(&mut buffer).await.unwrap_or(0);
+        let read = match tokio::time::timeout(CALLBACK_READ_TIMEOUT, socket.read(&mut buffer)).await
+        {
+            Ok(Ok(n)) if n > 0 => n,
+            _ => continue,
+        };
         let request = String::from_utf8_lossy(&buffer[..read]);
-        let target = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+        let mut parts = request.lines().next().unwrap_or_default().split_whitespace();
+        let method = parts.next().unwrap_or_default();
+        let target = parts.next().unwrap_or_default();
+        if method != "GET" {
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            continue;
+        }
+        if !target.starts_with('/') {
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            continue;
+        }
         let Ok(url) = Url::parse(&format!("http://127.0.0.1{target}")) else {
             continue;
         };
@@ -520,9 +725,15 @@ async fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String, St
                 .find(|(k, _)| k == key)
                 .map(|(_, v)| v.into_owned())
         };
-        let outcome = if param("state").as_deref() != Some(state) {
-            Err("the login's answer came back with a different state".to_string())
-        } else if let Some(error) = param("error") {
+        if param("state").as_deref() != Some(state) {
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            continue;
+        }
+        let outcome = if let Some(error) = param("error") {
             let about = param("error_description").unwrap_or_default();
             Err(format!("the login was refused: {error} {about}")
                 .trim()
@@ -595,6 +806,7 @@ mod tests {
             "s1",
             "https://mcp.test/mcp",
             Some("read"),
+            true,
         )
         .unwrap();
         let parsed = Url::parse(&url).unwrap();
@@ -676,6 +888,7 @@ mod tests {
                     "s1",
                     "https://mcp.test/mcp",
                     None,
+                    true,
                 )
                 .is_err(),
                 "expected authorize_url error for {bad}"

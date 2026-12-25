@@ -152,15 +152,24 @@ fn read_dir(
         },
         None => None,
     };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+    let files: Vec<PathBuf> = if dir.is_file() {
+        if dir.extension().is_some_and(|e| e == "md") {
+            vec![dir.to_path_buf()]
+        } else {
+            Vec::new()
+        }
+    } else {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut list: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "md"))
+            .collect();
+        list.sort();
+        list
     };
-    let mut files: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "md"))
-        .collect();
-    files.sort();
     files
         .into_iter()
         .filter_map(|path| {
@@ -182,6 +191,24 @@ fn read_dir(
             Some(def)
         })
         .collect()
+}
+
+/// Names and descriptions of agents declared by a plugin, for settings and preview.
+pub(crate) fn plugin_agent_summaries(
+    paths: &[PathBuf],
+    plugin_root: &Path,
+    namespace: &str,
+) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    for path in paths {
+        for def in read_dir(path, AgentScope::Plugin, Some(namespace), Some(plugin_root)) {
+            if !found.iter().any(|(name, _)| *name == def.name) {
+                found.push((def.name, def.description));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
 }
 
 /// Reads one agent file. `None` for a file that is not one: no header, or no
@@ -250,6 +277,7 @@ pub fn allows(def: &AgentDef, tool: &str) -> bool {
     let names = crate::plugin::hooks::claude_names(tool);
     list.iter().any(|listed| {
         listed == tool
+            || crate::legacy::canonical_tool_name(listed) == tool
             || listed == "*"
             || names.contains(&listed.as_str())
             || (listed.starts_with(crate::mcp::TOOL_PREFIX)

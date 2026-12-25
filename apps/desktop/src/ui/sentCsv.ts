@@ -1,5 +1,5 @@
-/** RFC 4180 fields, including escaped quotes and embedded line breaks. */
-export function parseCsv(text: string): string[][] {
+/** RFC 4180 delimiter-separated fields (CSV/TSV), including escaped quotes and embedded line breaks. */
+export function parseCsv(text: string, delimiter = ","): string[][] {
   const rows: string[][] = [];
   let row: string[] = [], field = "", quoted = false;
   const input = text.replace(/^\uFEFF/, "");
@@ -10,7 +10,7 @@ export function parseCsv(text: string): string[][] {
       else if (ch === '"') quoted = false;
       else field += ch;
     } else if (ch === '"' && field.length === 0) quoted = true;
-    else if (ch === ',') { row.push(field); field = ""; }
+    else if (ch === delimiter) { row.push(field); field = ""; }
     else if (ch === '\n' || ch === '\r') {
       if (ch === '\r' && input[i + 1] === '\n') i++;
       row.push(field); rows.push(row); row = []; field = "";

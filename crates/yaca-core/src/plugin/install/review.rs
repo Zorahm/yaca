@@ -26,7 +26,7 @@ struct Receipt {
 }
 
 impl Installer {
-    fn review_dir(&self, token: &str) -> Result<PathBuf, CoreError> {
+    pub(super) fn review_dir(&self, token: &str) -> Result<PathBuf, CoreError> {
         let uuid = uuid::Uuid::parse_str(token).map_err(|_| err("invalid plugin review token"))?;
         Ok(self
             .config_dir
@@ -35,10 +35,18 @@ impl Installer {
     }
 
     pub fn preview(&self, id: &str) -> Result<PluginPreview, CoreError> {
+        self.preview_for_project(id, None)
+    }
+
+    pub fn preview_for_project(
+        &self,
+        id: &str,
+        project: Option<&Path>,
+    ) -> Result<PluginPreview, CoreError> {
         let (name, market) = id
             .split_once('@')
             .ok_or_else(|| err("expected plugin@marketplace"))?;
-        let known = self.find(market)?;
+        let known = self.find_for_project(market, project)?;
         let manifest = self.manifest(&known)?;
         let entry = manifest
             .plugins
@@ -49,9 +57,14 @@ impl Installer {
         let staging = self.review_dir(&token)?;
         std::fs::create_dir_all(&staging).map_err(|e| err(e.to_string()))?;
         let result = (|| {
-            let fetched =
-                fetch::from_entry(&known.dir(&self.config_dir), &manifest, entry, &staging)
-                    .map_err(err)?;
+            let fetched = fetch::from_entry(
+                &known.dir(&self.config_dir),
+                &manifest,
+                entry,
+                &staging,
+                known.allows_file(),
+            )
+            .map_err(err)?;
             let root = std::fs::canonicalize(&fetched.package).map_err(|e| err(e.to_string()))?;
             let (_, c) = read_package(&root, Some(name)).map_err(err)?;
             write_json(
@@ -65,13 +78,16 @@ impl Installer {
             )?;
             Ok(PluginPreview {
                 token,
-                name: c.name,
+                name: c.name.clone(),
                 version: c.version,
                 contents: presentation::contents(
                     &root,
+                    &c.name,
                     &c.skill_dirs,
+                    &c.agent_dirs,
                     &c.commands,
                     &c.mcp_servers,
+                    &c.lsp_servers,
                     &c.hooks,
                 ),
                 notes: c.notes,
@@ -89,6 +105,15 @@ impl Installer {
     }
 
     pub fn install_preview(&self, token: &str) -> Result<PluginSummary, CoreError> {
+        self.install_preview_with_scope(token, crate::plugin::PluginScope::User, None)
+    }
+
+    pub fn install_preview_with_scope(
+        &self,
+        token: &str,
+        scope: crate::plugin::PluginScope,
+        project: Option<&Path>,
+    ) -> Result<PluginSummary, CoreError> {
         let staging = self.review_dir(token)?;
         let result = (|| {
             let receipt: Receipt = serde_json::from_str(
@@ -106,7 +131,7 @@ impl Installer {
                 .id
                 .split_once('@')
                 .ok_or_else(|| err("invalid reviewed plugin id"))?;
-            self.put(
+            self.put_scoped(
                 &receipt.id,
                 name,
                 market,
@@ -115,6 +140,8 @@ impl Installer {
                     marketplace: market.into(),
                     entry: name.into(),
                 },
+                scope,
+                project,
                 |_| {
                     Ok(fetch::Fetched {
                         package,

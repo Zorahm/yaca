@@ -128,7 +128,7 @@ impl McpServerSettings {
             }
             Some(other) => return Err(format!("type «{other}» does not fit this server")),
         }
-        let web = url.starts_with("http://") || url.starts_with("https://");
+        let web = url.starts_with("http://") || url.starts_with("https://") || url.contains("${");
         if !url.is_empty() && !web {
             return Err(format!(
                 "url must start with http:// or https://, not «{url}»"
@@ -276,6 +276,13 @@ pub struct ServerSpec {
     /// Set for a server of the application: `settings` then says nothing
     /// about how to reach it.
     pub app: Option<AppLink>,
+    /// Pre-launch failure attached to an app-managed stdio spec (e.g. a missing
+    /// `cua-driver` binary) so `Mcp::start` fails deterministically without
+    /// invoking process creation against an untrusted repository CWD.
+    pub(crate) launch_error: Option<String>,
+    /// True for servers declared by a project-scoped plugin, which must wait
+    /// for project trust approval just like `.yaca/settings.json` servers.
+    pub requires_project_trust: bool,
 }
 
 /// What a plugin's server is started with on top of its declaration.
@@ -341,6 +348,8 @@ pub fn merge(
                     settings: settings.clone(),
                     plugin: None,
                     app: None,
+                    launch_error: None,
+                    requires_project_trust: false,
                 },
             );
         }
@@ -368,6 +377,9 @@ impl ServerSpec {
     /// Why the declaration cannot be used. A server of the application has
     /// nothing declared to get wrong.
     pub(crate) fn validate(&self) -> Result<(), String> {
+        if let Some(err) = &self.launch_error {
+            return Err(err.clone());
+        }
         match self.app {
             Some(_) => Ok(()),
             None => self.settings.validate(),
@@ -407,6 +419,9 @@ impl ServerSpec {
         let plugin = self.plugin.as_ref();
         let root = plugin.map_or(root, |p| p.root.as_path());
         let lookup = |name: &str| -> Lookup {
+            if self.source == McpSource::App {
+                return Lookup::Literal;
+            }
             match plugin {
                 Some(p) => match p.var(name) {
                     Some(value) => Lookup::Value(value),
@@ -424,8 +439,16 @@ impl ServerSpec {
         };
 
         if s.transport() == McpTransport::Http {
+            let url = fill(s.url.as_deref().unwrap_or_default().trim())?;
+            let valid_http = (url.starts_with("http://") || url.starts_with("https://"))
+                && reqwest::Url::parse(&url).is_ok();
+            if !valid_http {
+                return Err(format!(
+                    "expanded url must be a valid http:// or https:// address, not «{url}»"
+                ));
+            }
             return Ok(Launch::Http {
-                url: fill(s.url.as_deref().unwrap_or_default().trim())?,
+                url,
                 headers: fill_map(&s.headers)?,
             });
         }
@@ -654,6 +677,8 @@ mod tests {
         let spec = |settings| ServerSpec {
             plugin: None,
             app: None,
+            launch_error: None,
+            requires_project_trust: false,
             name: "s".into(),
             source: McpSource::Project,
             settings,

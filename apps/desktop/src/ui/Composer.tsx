@@ -25,26 +25,25 @@
  */
 
 import { ArrowUp, CaretDown, Plus, Stop } from "@phosphor-icons/react";
-import { useEffect, useImperativeHandle, useRef, useState, type ClipboardEvent, type Ref } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ClipboardEvent, type Ref } from "react";
 import { createPortal } from "react-dom";
 
-import type {
-  Effort,
-  McpServerSummary,
-  Mode,
-  ModelInfo,
-  PluginSummary,
-  Profile,
-  ProjectEntry,
-  UsageSnapshot,
+import {
+  providers as providerRegistry,
+  type Effort,
+  type McpServerSummary,
+  type Mode,
+  type ModelInfo,
+  type PluginSummary,
+  type ProjectEntry,
+  type UsageSnapshot,
 } from "../core/client";
 import type { Feed } from "../core/feed";
 import type { QueuedMessage } from "../core/bindings/QueuedMessage";
 import { t } from "../i18n";
-import { EffortMenu } from "./EffortMenu";
-import { effectiveEffort, effortLevels } from "../core/reasoning";
 import { ModeMenu, MODE_KEY } from "./ModeMenu";
-import { ModelMenu } from "./ModelMenu";
+import { ModelSelector } from "./ModelSelector";
+import { chatModels, modelLabel } from "./modelSearch";
 import { ProjectMenu } from "./projects/ProjectMenu";
 import { MentionMenu, useMentions } from "./MentionMenu";
 import { withoutMention, type Mention } from "./mention";
@@ -63,17 +62,6 @@ export type ComposerActions = {
   send: (text: string, attachments: string[]) => void;
   stop: () => void;
   setMode: (mode: Mode) => void;
-  /**
-   * Code or documents (§7.1). Not a level of trust, so not one of the modes: a
-   * chat about a report still asks before writing or running anything.
-   */
-  setProfile: (profile: Profile) => void;
-  /**
-   * Bypassing permissions (§8) is a decision about a running session. Where there
-   * is no session, there is no action either, and the mode menu shows no row that
-   * has nowhere to attach.
-   */
-  setBypass?: (on: boolean) => void;
   setModel: (model: string, providerId?: string) => void;
   setEffort: (effort: Effort) => void;
   /**
@@ -86,9 +74,14 @@ export type ComposerActions = {
   newChat?: () => void;
   /** `/checkpoints` (§7.3, §1.1) — the points of this conversation, not of the project. */
   openCheckpoints?: () => void;
+  /** `/contract` — view or edit the active task contract (`scope`, `never`, `done_when`). */
+  openContract?: () => void;
+  /** `/verify [prompt] [--strict]` — launch Yaca Verify runtime verification. */
+  startVerify?: (prompt: string | null, strict: boolean) => void;
   /** `/mcp` (§7.3) — the servers of this conversation and the state of each. */
   openMcp?: () => void;
   openLsp?: () => void;
+  openPlugins?: () => void;
   /**
    * `＋` (§7.2): ask for files and return the paths from the project root.
    *
@@ -146,8 +139,6 @@ export type ComposerActions = {
 /** What the bottom row of §7.1 shows and switches. */
 export type ComposerSettings = {
   mode: Mode;
-  /** What the chat is for: code, or documents. */
-  profile: Profile;
   provider?: string;
   model: string;
   effort: Effort;
@@ -157,6 +148,7 @@ export type ComposerSettings = {
 
 export type ComposerDraft = {
   append: (text: string) => void;
+  attachFile: (path: string) => void;
 };
 
 export type ComposerProjectPicker = {
@@ -193,7 +185,7 @@ export function Composer({
   /** The last `@` search reply (§7.2); shown only if the query is the same. */
   found: Feed["found"];
   actions: ComposerActions;
-  /** Shown on the Home screen in Code mode so a project (or No Project) can be picked inline. */
+  /** Shown on the Home screen so a project (or No Project) can be picked inline. */
   projectPicker?: ComposerProjectPicker;
   /**
    * This chat's MCP servers, as the core last listed them. `null` — none to offer:
@@ -211,7 +203,7 @@ export function Composer({
 }) {
   const [text, setText] = useState(() => localStorage.getItem(draftKey) ?? "");
   const [menu, setMenu] = useState<
-    "attach" | "mode" | "project" | "model" | "effort" | "context" | null
+    "attach" | "mode" | "project" | "model" | "context" | null
   >(null);
 
   // The plugin list is read when the `＋` menu opens, not kept: the settings
@@ -238,7 +230,7 @@ export function Composer({
     if (menu === null) return;
     const close = (event: PointerEvent) => {
       const target = event.target;
-      if (target instanceof Element && target.closest(".menu, .menu-anchor")) return;
+      if (target instanceof Element && target.closest(".menu, .menu-anchor, .menu-models-pop, .menu-effort-sub")) return;
       setMenu(null);
     };
     document.addEventListener("pointerdown", close, true);
@@ -291,19 +283,13 @@ export function Composer({
   useImperativeHandle(ref, () => ({
     append: (context: string) => {
       setText((draft) => [draft.trimEnd(), context].filter(Boolean).join("\n\n"));
-      field.current?.focus();
+      field.current?.focus({ preventScroll: true });
+    },
+    attachFile: (path: string) => {
+      attach([path]);
+      field.current?.focus({ preventScroll: true });
     },
   }), []);
-
-  // What is known about the selected model: the name for the chip and whether it
-  // takes effort (§7.1). `undefined` — the model is not in the provider's list, and
-  // that is not the same as "does not take effort".
-  const activeModel =
-    models.find(
-      (m) =>
-        m.id === settings.model &&
-        (!settings.provider || !m.providerId || m.providerId === settings.provider),
-    ) ?? models.find((m) => m.id === settings.model);
 
   // The built-in commands §7.3 — only those that have an action on this screen: on
   // the home screen there is no conversation yet, so there is nothing to compact or
@@ -312,8 +298,11 @@ export function Composer({
   if (actions.compact) builtins.push("compact");
   if (actions.newChat) builtins.push("clear");
   if (actions.openCheckpoints) builtins.push("checkpoints");
+  if (actions.openContract) builtins.push("contract");
+  if (actions.startVerify) builtins.push("verify");
   if (actions.openMcp) builtins.push("mcp");
   if (actions.openLsp) builtins.push("lsp");
+  if (actions.openPlugins) builtins.push("plugins");
 
   const slash = menuFor(text, commands, builtins);
   const slashIndex = slash === null ? 0 : Math.min(slashAt, slash.length - 1);
@@ -344,11 +333,22 @@ export function Composer({
   }, [typing, refresh]);
 
   // Auto-height up to twelve lines, then an internal scroll (§7).
-  useEffect(() => {
+  // Hold the field wrapper's height while measuring `scrollHeight` so the
+  // temporary `height: auto` reset does not collapse the composer row and
+  // clamp the feed's scrollTop upward on every keystroke.
+  useLayoutEffect(() => {
     const node = field.current;
     if (!node) return;
+    const parent = node.parentElement;
+    const prevHeight = node.offsetHeight;
+    if (parent && prevHeight > 0) {
+      parent.style.minHeight = `${prevHeight}px`;
+    }
     node.style.height = "auto";
     node.style.height = `${node.scrollHeight}px`;
+    if (parent) {
+      parent.style.minHeight = "";
+    }
     const pending = pendingCaret.current;
     if (pending !== null) {
       pendingCaret.current = null;
@@ -375,8 +375,11 @@ export function Composer({
     if (builtin === "compact") actions.compact?.();
     if (builtin === "clear") actions.newChat?.();
     if (builtin === "checkpoints") actions.openCheckpoints?.();
+    if (builtin === "contract") actions.openContract?.();
+    if (builtin === "verify") actions.startVerify?.(null, false);
     if (builtin === "mcp") actions.openMcp?.();
     if (builtin === "lsp") actions.openLsp?.();
+    if (builtin === "plugins") actions.openPlugins?.();
     if (builtin === "model") setMenu("model");
     clear();
   }
@@ -428,7 +431,7 @@ export function Composer({
     setCaret(next.caret);
     pendingCaret.current = next.caret;
     setMenu(null);
-    node?.focus();
+    node?.focus({ preventScroll: true });
   }
 
   const servers = mcp ?? [];
@@ -438,6 +441,15 @@ export function Composer({
 
   function send() {
     if (disabled || !text.trim()) return;
+    const trimmed = text.trim();
+    if (actions.startVerify && /^\/verify(\s|$)/.test(trimmed)) {
+      const rest = trimmed.slice("/verify".length).trim();
+      const strict = /(^|\s)--strict(\s|$)/.test(rest);
+      const prompt = rest.replace(/(^|\s)--strict(?=\s|$)/g, " ").trim() || null;
+      actions.startVerify(prompt, strict);
+      clear();
+      return;
+    }
     // §7.3: a built-in command does not go to the model as text. A project command
     // does: the core expands it, and it is the core that holds the files.
     const builtin = builtinFor(text, builtins);
@@ -531,6 +543,10 @@ export function Composer({
                 // it, and Esc closes it without stopping the agent.
                 if (mentions.keyDown(e)) return;
 
+                if (e.key === "Escape" && !busy && slash === null) {
+                  e.currentTarget.blur();
+                }
+
                 // While a permission request hangs, the digits belong to it (§5.7), and
                 // the field stays live all the same.
                 if (e.key === "Enter" && !e.shiftKey) {
@@ -613,7 +629,7 @@ export function Composer({
           <div className="menu-anchor">
             <button
               type="button"
-              className={settings.bypass ? "chip chip-danger" : "chip"}
+              className={settings.bypass ? "chip chip-danger" : "chip chip-strong"}
               aria-haspopup="menu"
               aria-expanded={menu === "mode"}
               onClick={() => setMenu(menu === "mode" ? null : "mode")}
@@ -638,12 +654,12 @@ export function Composer({
               open={menu === "project"}
               onToggle={() => {
                 setMenu(menu === "project" ? null : "project");
-                if (menu === "project") field.current?.focus();
+                if (menu === "project") field.current?.focus({ preventScroll: true });
               }}
               onSelect={(path) => {
                 projectPicker.onSelect(path);
                 setMenu(null);
-                field.current?.focus();
+                field.current?.focus({ preventScroll: true });
               }}
               onCreate={() => {
                 setMenu(null);
@@ -652,53 +668,44 @@ export function Composer({
             />
           )}
 
-          {busy && !hasText && (
-            <span className="composer-working" role="status">
-              <span className="composer-working-dot pulse" aria-hidden="true" />
-              <span>{t("composer.working")}</span>
-            </span>
-          )}
-
           <div className="composer-gap" />
 
-          <ModelMenu
-            models={models}
-            active={activeModel}
-            model={settings.model}
-            provider={settings.provider}
+          <ModelSelector
+            models={chatModels(models)}
+            value={settings.model ? { model: settings.model, provider: settings.provider } : null}
+            effort={settings.effort}
+            onEffortChange={(effort) => {
+              actions.setEffort(effort);
+              setMenu(null);
+              field.current?.focus({ preventScroll: true });
+            }}
+            variant="chip"
+            showTriggerIcon
+            side="top"
+            align="end"
+            placeholder={t("composer.no_model")}
+            unavailableLabel={settings.model ? modelLabel({ displayName: settings.model }) : undefined}
             open={menu === "model"}
-            onToggle={() => {
-              setMenu(menu === "model" ? null : "model");
+            restoreFocus={false}
+            onOpenChange={(next) => {
+              setMenu(next ? "model" : null);
               // The menu's search field held the focus and is gone with it:
               // without this `Esc` would leave the keyboard nowhere.
-              if (menu === "model") field.current?.focus();
+              if (!next) field.current?.focus({ preventScroll: true });
             }}
-            onPick={(model) => {
+            onEnableModel={async (model) => {
+              await providerRegistry.enableModel(model.providerId, model.id);
+            }}
+            onChange={(model) => {
+              if (!model) return;
               actions.setModel(model.id, model.providerId);
               setMenu(null);
-              field.current?.focus();
+              field.current?.focus({ preventScroll: true });
             }}
           />
 
-          {effortLevels(activeModel).length > 0 && (
-            <EffortMenu
-              effort={effectiveEffort(activeModel, settings.effort)}
-              levels={effortLevels(activeModel)}
-              open={menu === "effort"}
-              onToggle={() => setMenu(menu === "effort" ? null : "effort")}
-              onPick={(effort) => {
-                actions.setEffort(effort);
-                setMenu(null);
-              }}
-            />
-          )}
-
-          {/* The ring opens into the context window (§7.1). Without a
-              session there is no window to open, and the ring is only a ring:
-              a button that opens nothing would lie about state (§0). */}
-          {usage === null ? (
-            <ContextRing usage={null} />
-          ) : (
+          {/* Show the context ring only once the session has recorded usage. */}
+          {usage !== null && usage.contextUsed > 0 && (
             <div className="menu-anchor">
               <button
                 type="button"
@@ -713,6 +720,11 @@ export function Composer({
               {menu === "context" && (
                 <ContextWindow
                   usage={usage}
+                  activeModel={models.find(
+                    (m) =>
+                      m.id === settings.model &&
+                      (!settings.provider || !m.providerId || m.providerId === settings.provider),
+                  )}
                   autoCompact={settings.autoCompact ?? true}
                   onToggleAutoCompact={actions.setAutoCompact}
                   onCompact={

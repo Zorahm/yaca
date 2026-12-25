@@ -10,6 +10,8 @@ fn spec(protocol: Protocol) -> ProviderSpec {
         base_url: "https://gate.example.com/".into(),
         headers: BTreeMap::new(),
         models: vec![],
+        openrouter_routing: None,
+        priority_paygo: false,
     }
 }
 
@@ -312,12 +314,15 @@ fn presets_are_all_there_by_id() {
         ids,
         [
             "openai",
+            "chatgpt",
             "anthropic",
             "google",
             "openrouter",
             "deepseek",
             "zai",
-            "decision"
+            "decision",
+            "google-vertex",
+            "yandex-ai-studio"
         ]
     );
     assert!(ids.iter().all(|id| is_preset(id)));
@@ -348,11 +353,14 @@ fn a_file_from_before_a_preset_existed_gains_it_at_the_end() {
         [
             "anthropic",
             "openai",
+            "chatgpt",
             "google",
             "openrouter",
             "deepseek",
             "zai",
-            "decision"
+            "decision",
+            "google-vertex",
+            "yandex-ai-studio"
         ]
     );
     assert_eq!(
@@ -408,11 +416,11 @@ fn an_address_that_names_its_version_is_not_given_another() {
 /// The place the router's small model lives. It is a ready entry, and it must
 /// not demand a key before it can be used: a local server never asks for one.
 #[test]
-fn the_decision_preset_is_a_keyless_openai_shaped_slot() {
+fn the_decision_preset_is_a_keyless_decision_protocol_slot() {
     let providers = Providers::default();
     let decision = providers.get(DECISION_ID).expect("the Decision preset");
 
-    assert_eq!(decision.protocol, Protocol::OpenAi);
+    assert_eq!(decision.protocol, Protocol::Decision);
     assert!(!decision.needs_key());
     // The protocol's `Bearer {key}` is overridden to nothing, so no credential
     // goes out — not even a half-filled `Bearer ` — which is how the rest of
@@ -421,10 +429,42 @@ fn the_decision_preset_is_a_keyless_openai_shaped_slot() {
         .headers_for(None)
         .iter()
         .all(|(name, value)| name != "authorization" || value.is_empty()));
+    assert!(decision
+        .headers_for(None)
+        .iter()
+        .any(|(name, value)| name == "accept" && value == "application/json"));
     assert!(is_preset(DECISION_ID));
     // The preset cannot be deleted: the next load would put it back.
     let mut providers = providers;
     assert!(providers.remove(DECISION_ID).is_err());
+}
+
+#[test]
+fn decision_protocol_providers_and_decision_models_are_skipped_by_default_chat_resolve() {
+    let mut custom_decision = spec(Protocol::Decision);
+    custom_decision.id = "jev-cloud".into();
+    custom_decision.models = vec![unknown_model("jev-2b")];
+
+    let mut mixed = spec(Protocol::OpenAi);
+    mixed.id = "ollama".into();
+    let mut mixed_decision = unknown_model("jev-local");
+    mixed_decision.decision = true;
+    mixed.models = vec![mixed_decision, unknown_model("qwen3-coder")];
+
+    let providers = Providers {
+        polls: Default::default(),
+        list: vec![custom_decision, mixed],
+    };
+
+    let (picked, model) = providers.resolve("", "").unwrap();
+    assert_eq!(picked.id, "ollama");
+    assert_eq!(model, "qwen3-coder");
+
+    // `all_models` stamps `decision = true` on every model from a Decision-protocol provider.
+    let all = providers.all_models();
+    assert!(all.iter().find(|m| m.id == "jev-2b").unwrap().decision);
+    assert!(all.iter().find(|m| m.id == "jev-local").unwrap().decision);
+    assert!(!all.iter().find(|m| m.id == "qwen3-coder").unwrap().decision);
 }
 
 #[test]
@@ -565,4 +605,38 @@ fn resolve_with_empty_provider_and_model_skips_all_disabled_providers() {
     let (picked, model) = providers.resolve("", "").unwrap();
     assert_eq!(picked.id, "second");
     assert_eq!(model, "on");
+}
+
+#[test]
+fn chatgpt_preset_is_keyless_and_flagged_as_subscription() {
+    let providers = Providers::default();
+    let chatgpt = providers.get(CHATGPT_ID).expect("the ChatGPT preset");
+    assert_eq!(chatgpt.protocol, Protocol::OpenAi);
+    assert!(chatgpt.is_chatgpt_subscription());
+    assert!(!chatgpt.needs_key());
+    assert!(is_preset(CHATGPT_ID));
+    assert!(!providers.get(OPENAI_ID).unwrap().is_chatgpt_subscription());
+}
+
+#[test]
+fn cloud_presets_keep_manual_vertex_entry_and_never_store_secrets() {
+    let dir = TempDir::new();
+    dir.write(
+        FILE,
+        r#"{"list":[{"id":"vertex","displayName":"Vertex","protocol":"openai",
+           "baseUrl":"https://aiplatform.googleapis.com/v1/projects/my-proj/locations/global/endpoints/openapi",
+           "headers":{"authorization":"","x-goog-api-key":"{key}"},"models":[]}]}"#,
+    );
+    let providers = Providers::load(dir.path()).unwrap();
+    assert_eq!(providers.list[0].id, "vertex");
+    let vertex = providers.get(GOOGLE_VERTEX_ID).expect("Google Vertex preset");
+    assert_eq!(vertex.protocol, Protocol::OpenAi);
+    assert!(vertex.needs_key());
+    assert!(!providers.get(GOOGLE_VERTEX_ID).unwrap().headers_for(Some("AIza-live")).iter().any(|(k, _)| k == "authorization"));
+    let yandex = providers.get(YANDEX_AI_STUDIO_ID).expect("Yandex AI Studio preset");
+    assert_eq!(yandex.protocol, Protocol::OpenAi);
+    assert!(yandex.needs_key());
+    let serialized = serde_json::to_string(&providers).unwrap();
+    assert!(!serialized.contains("AIza-live"));
+    assert!(serialized.contains("{key}"));
 }

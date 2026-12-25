@@ -31,6 +31,8 @@ export type Shortcuts = {
   togglePanel?: () => void;
   /** `⌘⇧B` — toggle the browser column open/closed. */
   toggleBrowser?: () => void;
+  /** `⌘⇧E` — toggle the workspace files column open/closed. */
+  toggleFiles?: () => void;
   /** `⌥←` / `⌥→` — the adjacent file in the file panel. */
   prevFile: () => void;
   nextFile: () => void;
@@ -79,6 +81,11 @@ export function useShortcuts(shortcuts: Shortcuts): void {
         if (upper === "B" && s.toggleBrowser) {
           event.preventDefault();
           s.toggleBrowser();
+          return;
+        }
+        if (upper === "E" && s.toggleFiles) {
+          event.preventDefault();
+          s.toggleFiles();
           return;
         }
       }

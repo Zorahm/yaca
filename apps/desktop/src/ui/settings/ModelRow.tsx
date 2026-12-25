@@ -1,33 +1,46 @@
 /** Read-only model summary and the expanded editor share the same effective values. */
 import { ArrowClockwise, Check, Copy, Eye, EyeSlash, PencilSimple, Question } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
+import type { OpenRouterRouting, Protocol } from "../../core/client";
 import { t } from "../../i18n";
+import { DecisionMark } from "../brand";
 import { tokens } from "../format";
 import { InlineConfirm } from "./Primitives";
 import {
   editCache,
   editContext,
+  editDecision,
   editMaxOutput,
   editPrice,
   extractDateAlias,
   formatPrice,
   formatTokens,
+  getEffectiveFieldSource,
+  getInferredPriceCatalog,
   getModelCapabilities,
   getModelPriceStatus,
+  trimVendorPrefix,
   hasEdits,
   isEdited,
   parsePriceInput,
   parseTokensInput,
   resetField,
   validContextSize,
+  type FieldSource,
   type ProviderModelItem,
 } from "./provider";
+import { OpenRouterEndpointsSection } from "./OpenRouterEndpointsSection";
 import { ReasoningEditor } from "./ReasoningEditor";
 
 export function ModelRow({
   model,
+  protocol = "openai",
+  isOpenRouterProvider = false,
+  openrouterRouting,
   isExpanded,
   isLocal,
+  subscription = false,
+  grouped = false,
   copiedId,
   onToggleExpand,
   onCopyId,
@@ -36,8 +49,13 @@ export function ModelRow({
   onDelete,
 }: {
   model: ProviderModelItem;
+  protocol?: Protocol;
+  isOpenRouterProvider?: boolean;
+  openrouterRouting?: OpenRouterRouting;
   isExpanded: boolean;
   isLocal: boolean;
+  subscription?: boolean;
+  grouped?: boolean;
   copiedId: string | null;
   onToggleExpand: () => void;
   onCopyId: (id: string, e: React.MouseEvent) => void;
@@ -50,15 +68,20 @@ export function ModelRow({
   const isEditedPrice = isEdited(model, "inputPrice") || isEdited(model, "outputPrice");
   const isEditedOutput = isEdited(model, "maxOutput");
   const isEditedEffort = isEdited(model, "supportsEffort") || isEdited(model, "reasoning");
+  const isEditedDecision = isEdited(model, "decision");
   const hasAnyOverride = hasEdits(model);
 
   const priceStatus = getModelPriceStatus(model, isLocal);
-  const capabilities = getModelCapabilities(model);
+  const inferredPriceCatalog = getInferredPriceCatalog(model);
+  const supportsChat = protocol !== "decision";
+  const capabilities = getModelCapabilities(model).filter((cap) => supportsChat || cap !== "reasoning");
+  if (!supportsChat && !capabilities.includes("decision")) {
+    capabilities.push("decision");
+  }
   const dateAlias = extractDateAlias(model.id);
   const contextIsGuess = model.contextSource === "default_guess" && !isEditedContext;
   const outputIsGuess = model.fetched?.maxOutput === undefined && !isEditedOutput;
 
-  const isFree = priceStatus.kind === "free";
   const isDeprecated =
     (model.expirationDate && new Date(model.expirationDate) < new Date()) ||
     model.id.includes(":deprecated");
@@ -85,8 +108,7 @@ export function ModelRow({
             onClick={onToggleExpand}
           >
             <div className="prov-model-title">
-              <span>{model.displayName}</span>
-              {isFree && <span className="badge-free">{t("prov.badge_free")}</span>}
+              <span>{grouped ? trimVendorPrefix(model.displayName, model.id) : model.displayName}</span>
               {isDeprecated && (
                 <span className="badge-deprecated">{t("prov.badge_deprecated")}</span>
               )}
@@ -134,7 +156,7 @@ export function ModelRow({
           ) : (
             <span className="prov-val-api">{tokens(model.contextMax)}</span>
           )}
-          {model.maxOutput > 0 && (
+          {supportsChat && model.maxOutput > 0 && (
             <span className={`prov-subline ${outputIsGuess ? "prov-val-default" : ""}`}>
               {t("prov.output_up_to", { n: tokens(model.maxOutput) })}
               {outputIsGuess && <> ({t("prov.default_short")})</>}
@@ -142,6 +164,7 @@ export function ModelRow({
           )}
         </div>
 
+        {!subscription && (
         <div className="prov-cell-pricing">
           {priceStatus.kind === "free" ? (
             <span className="prov-price-free">{t("prov.price_free")}</span>
@@ -152,7 +175,15 @@ export function ModelRow({
               — <span className="badge-warn">{t("prov.price_specify")}</span>
             </span>
           ) : (
-            <span className="prov-price-known">
+            <span
+              className={`prov-price-known${inferredPriceCatalog ? " prov-price-inferred" : ""}`}
+              title={
+                inferredPriceCatalog
+                  ? t("prov.price_inferred_tooltip", { catalog: inferredPriceCatalog })
+                  : undefined
+              }
+            >
+              {inferredPriceCatalog && "~"}
               {priceStatus.input === undefined ? "—" : "$" + formatPrice(priceStatus.input)} /{" "}
               {priceStatus.output === undefined ? "—" : "$" + formatPrice(priceStatus.output)}
               {(priceStatus.input === undefined || priceStatus.output === undefined) && (
@@ -166,17 +197,21 @@ export function ModelRow({
             </span>
           )}
         </div>
+        )}
 
         <div className="prov-cell-caps">
           {capabilities.map((cap) => (
-            <span key={cap} className="chip-cap">
+            <span key={cap} className={cap === "decision" ? "chip-cap chip-cap-decision" : "chip-cap"}>
+              {cap === "decision" && <DecisionMark size={11} />}
               {cap === "tools"
                 ? t("prov.cap_tools")
                 : cap === "vision"
                   ? t("prov.cap_vision")
                   : cap === "reasoning"
                     ? t("prov.cap_reasoning")
-                    : t("prov.cap_structured")}
+                    : cap === "decision"
+                      ? t("prov.cap_decision")
+                      : t("prov.cap_structured")}
             </span>
           ))}
         </div>
@@ -210,6 +245,8 @@ export function ModelRow({
             <FieldState
               edited={isEditedContext}
               canReset={!model.byHand}
+              source={getEffectiveFieldSource(model, "context")}
+              fetchedSource={model.fieldSources?.context}
               stated={
                 model.fetched?.contextMax !== undefined
                   ? formatTokens(model.fetched.contextMax)
@@ -218,33 +255,39 @@ export function ModelRow({
               onReset={() => onUpdate(resetField(model, "contextMax"))}
             />
 
-            <span className="prov-expanded-label">{t("prov.form_model_output")}</span>
-            <div className="prov-input-with-tag">
-              <NumberField
-                label={t("prov.form_model_output")}
-                value={model.maxOutput}
-                format={formatTokens}
-                parse={parseTokensField}
-                onCommit={(value) => onUpdate(editMaxOutput(model, value))}
-              />
-              <span className="prov-unit">{t("prov.tokens_unit")}</span>
-            </div>
-            <FieldState
-              edited={isEditedOutput}
-              canReset={!model.byHand}
-              stated={
-                model.fetched?.maxOutput !== undefined
-                  ? formatTokens(model.fetched.maxOutput)
-                  : undefined
-              }
-              onReset={() => onUpdate(resetField(model, "maxOutput"))}
-            />
+            {supportsChat && (
+              <>
+                <span className="prov-expanded-label">{t("prov.field_max_output")}</span>
+                <div className="prov-input-with-tag">
+                  <NumberField
+                    label={t("prov.field_max_output")}
+                    value={model.maxOutput}
+                    format={formatTokens}
+                    parse={parseTokensField}
+                    onCommit={(value) => onUpdate(editMaxOutput(model, value))}
+                  />
+                  <span className="prov-unit">{t("prov.tokens_unit")}</span>
+                </div>
+                <FieldState
+                  edited={isEditedOutput}
+                  canReset={!model.byHand}
+                  source={getEffectiveFieldSource(model, "maxOutput")}
+                  fetchedSource={model.fieldSources?.maxOutput}
+                  stated={
+                    model.fetched?.maxOutput !== undefined
+                      ? formatTokens(model.fetched.maxOutput)
+                      : undefined
+                  }
+                  onReset={() => onUpdate(resetField(model, "maxOutput"))}
+                />
+              </>
+            )}
 
-            <span className="prov-expanded-label">{t("prov.price_input")}</span>
+            <span className="prov-expanded-label">{t("prov.field_input")}</span>
             <div className="prov-input-with-tag">
               <span className="prov-symbol">$</span>
               <NumberField
-                label={t("prov.price_input")}
+                label={t("prov.field_input")}
                 value={model.pricing.input}
                 format={formatPrice}
                 parse={parsePriceInput}
@@ -255,6 +298,8 @@ export function ModelRow({
             <FieldState
               edited={isEdited(model, "inputPrice")}
               canReset={!model.byHand}
+              source={getEffectiveFieldSource(model, "inputPrice")}
+              fetchedSource={model.fieldSources?.inputPrice}
               stated={
                 (model.fetched?.inputPrice ?? model.fetched?.pricing?.input) !== undefined
                   ? "$" + formatPrice((model.fetched?.inputPrice ?? model.fetched?.pricing?.input)!)
@@ -263,11 +308,11 @@ export function ModelRow({
               onReset={() => onUpdate(resetField(model, "inputPrice"))}
             />
 
-            <span className="prov-expanded-label">{t("prov.price_output")}</span>
+            <span className="prov-expanded-label">{t("prov.field_output")}</span>
             <div className="prov-input-with-tag">
               <span className="prov-symbol">$</span>
               <NumberField
-                label={t("prov.price_output")}
+                label={t("prov.field_output")}
                 value={model.pricing.output}
                 format={formatPrice}
                 parse={parsePriceInput}
@@ -278,6 +323,8 @@ export function ModelRow({
             <FieldState
               edited={isEdited(model, "outputPrice")}
               canReset={!model.byHand}
+              source={getEffectiveFieldSource(model, "outputPrice")}
+              fetchedSource={model.fieldSources?.outputPrice}
               stated={
                 (model.fetched?.outputPrice ?? model.fetched?.pricing?.output) !== undefined
                   ? "$" + formatPrice((model.fetched?.outputPrice ?? model.fetched?.pricing?.output)!)
@@ -293,23 +340,61 @@ export function ModelRow({
                 ),
             )}
 
-            <span className="prov-expanded-label">{t("prov.effort_title")}</span>
-            <div className="prov-reasoning-fields">
-              <ReasoningEditor model={model} onUpdate={onUpdate} />
-              <FieldState
-                edited={isEditedEffort}
-                canReset={!model.byHand}
-                stated={
-                  model.fetched?.supportsEffort !== undefined
-                    ? model.fetched.supportsEffort
-                      ? t("prov.cap_reasoning")
-                      : "—"
-                    : undefined
-                }
-                onReset={() => onUpdate(resetField(resetField(model, "supportsEffort"), "reasoning"))}
-              />
-            </div>
+            {supportsChat && (
+              <>
+                <span className="prov-expanded-label prov-expanded-label-top">{t("prov.effort_title")}</span>
+                <div className="prov-reasoning-fields">
+                  <ReasoningEditor model={model} onUpdate={onUpdate} />
+                  <FieldState
+                    edited={isEditedEffort}
+                    canReset={!model.byHand}
+                    source={getEffectiveFieldSource(model, "reasoning")}
+                    fetchedSource={model.fieldSources?.reasoning}
+                    stated={
+                      model.fetched?.supportsEffort !== undefined
+                        ? model.fetched.supportsEffort
+                          ? t("prov.cap_reasoning")
+                          : "—"
+                        : undefined
+                    }
+                    onReset={() => onUpdate(resetField(resetField(model, "supportsEffort"), "reasoning"))}
+                  />
+                </div>
+
+                <span className="prov-expanded-label">{t("prov.field_decision")}</span>
+                <div className="prov-decision-fields">
+                  <label className="prov-check-label">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(model.decision)}
+                      onChange={(e) => onUpdate(editDecision(model, e.target.checked))}
+                    />
+                    <span>{t("prov.model_decision_toggle")}</span>
+                  </label>
+                  <FieldState
+                    edited={isEditedDecision}
+                    canReset={!model.byHand}
+                    stated={
+                      model.fetched?.decision !== undefined
+                        ? model.fetched.decision
+                          ? t("prov.cap_decision")
+                          : "—"
+                        : undefined
+                    }
+                    onReset={() => onUpdate(resetField(model, "decision"))}
+                  />
+                </div>
+              </>
+            )}
           </div>
+
+          {isOpenRouterProvider && supportsChat && (
+            <OpenRouterEndpointsSection
+              model={model}
+              globalRouting={openrouterRouting}
+              onUpdate={onUpdate}
+            />
+          )}
 
           <div className="prov-expanded-foot">
             <div className="set-inline-confirm">
@@ -352,12 +437,12 @@ function CacheField({
   return (
     <>
       <span className="prov-expanded-label">
-        {t(field === "cacheRead" ? "prov.cache_read" : "prov.cache_write")}
+        {t(field === "cacheRead" ? "prov.field_cache_read" : "prov.field_cache_write")}
       </span>
       <div className="prov-input-with-tag">
         <span className="prov-symbol">$</span>
         <NumberField
-          label={t(field === "cacheRead" ? "prov.cache_read" : "prov.cache_write")}
+          label={t(field === "cacheRead" ? "prov.field_cache_read" : "prov.field_cache_write")}
           value={value}
           format={formatPrice}
           parse={parsePriceInput}
@@ -368,6 +453,8 @@ function CacheField({
       <FieldState
         edited={isEdited(model, field)}
         canReset={!model.byHand}
+        source={getEffectiveFieldSource(model, field)}
+        fetchedSource={model.fieldSources?.[field]}
         stated={stated === undefined ? undefined : `$${formatPrice(stated)}`}
         onReset={() => onUpdate(resetField(model, field))}
       />
@@ -425,17 +512,36 @@ function NumberField({
 function FieldState({
   edited,
   canReset,
+  source,
+  fetchedSource,
   stated,
   onReset,
 }: {
   edited: boolean;
   canReset: boolean;
+  source?: FieldSource;
+  fetchedSource?: FieldSource;
   stated?: string;
   onReset: () => void;
 }) {
+  const displaySource = edited ? fetchedSource : source;
+  const isInferred = !edited && displaySource?.kind === "catalog_inferred";
+  const sourceLabel = (() => {
+    if (stated === undefined) return null;
+    if (displaySource?.kind === "catalog_inferred") {
+      return edited
+        ? t("prov.from_catalog", { catalog: displaySource.catalog, value: stated })
+        : t("prov.from_catalog_inferred", { catalog: displaySource.catalog, value: stated });
+    }
+    if (displaySource?.kind === "catalog_exact") {
+      return t("prov.from_catalog", { catalog: displaySource.catalog, value: stated });
+    }
+    return t("prov.from_api", { value: stated });
+  })();
+
   return (
-    <div className="prov-api-hint">
-      {stated !== undefined && <span>{t("prov.from_api", { value: stated })}</span>}
+    <div className={`prov-api-hint${isInferred ? " prov-api-hint-inferred" : ""}`}>
+      {sourceLabel !== null && <span>{sourceLabel}</span>}
       {edited && (
         <>
           <span className="badge-edited">{t("prov.edited")}</span>

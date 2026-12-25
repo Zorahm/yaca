@@ -64,6 +64,10 @@ pub enum Record {
     /// derived `.meta.json` sidecar and rebuilding keeps the human's title.
     #[serde(rename_all = "camelCase")]
     Renamed { title: String },
+    /// Pinned state toggled by the user. Appended to the journal so rebuilding
+    /// `.meta.json` preserves pinned sessions.
+    #[serde(rename_all = "camelCase")]
+    Pinned { pinned: bool },
     /// Snapshot of a persistent subagent conversation after a turn, so the lead
     /// agent can continue interacting with it even after reopening the session.
     #[serde(rename_all = "camelCase")]
@@ -88,7 +92,7 @@ impl Record {
             | Record::Reset { turn, .. }
             | Record::Prefix { turn, .. }
             | Record::Subagent { turn, .. } => Some(turn),
-            Record::Renamed { .. } => None,
+            Record::Renamed { .. } | Record::Pinned { .. } => None,
         }
     }
 }
@@ -182,6 +186,7 @@ pub fn messages(records: Vec<Record>) -> Vec<Message> {
             Record::Prompt { .. }
             | Record::Reset { .. }
             | Record::Renamed { .. }
+            | Record::Pinned { .. }
             | Record::Subagent { .. } => {}
         }
     }
@@ -248,20 +253,10 @@ pub fn subagents(records: &[Record]) -> Vec<SavedSubagent> {
 /// Everything up to and including `turn` — the cut "duplicate to point"
 /// makes (§9).
 pub fn through(records: Vec<Record>, turn: &TurnId) -> Vec<Record> {
-    let mut out = Vec::new();
-    let mut past = false;
-    for record in records {
-        if let Some(rec_turn) = record.turn() {
-            if past && rec_turn != turn {
-                break;
-            }
-            past = rec_turn == turn;
-        } else if past {
-            break;
-        }
-        out.push(record);
-    }
-    out
+    let Some(end) = records.iter().rposition(|r| r.turn() == Some(turn)) else {
+        return Vec::new();
+    };
+    records.into_iter().take(end + 1).collect()
 }
 
 #[cfg(test)]

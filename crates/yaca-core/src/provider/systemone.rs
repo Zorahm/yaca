@@ -17,10 +17,12 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use async_trait::async_trait;
 use serde_json::{json, Value};
 
 use super::http;
 use super::registry::ProviderSpec;
+use super::{Provider, ProviderRequest, ProviderStream};
 use crate::error::ProviderError;
 use crate::usage::TokenCounts;
 
@@ -131,13 +133,16 @@ impl SystemOne {
             .map_err(http::network_error)?;
         let resp = match http::check_status(resp, &self.spec, self.key.as_deref()).await {
             Ok(resp) => resp,
-            // A server without the route says so with one of these. A 400 is
-            // not among them: Ollama answers 400 for a model that is not a
+            // A chat server without the route says so with one of these. A 400
+            // is not among them: Ollama answers 400 for a model that is not a
             // decision model, and that is the server speaking the protocol.
+            // A provider explicitly configured with `Protocol::Decision` speaks
+            // only `/v1/systemone`, so 404/405/501 is a real endpoint error
+            // rather than a signal to fall back to chat completions.
             Err(ProviderError::Http {
                 status: 404 | 405 | 501,
                 ..
-            }) => {
+            }) if !self.spec.protocol.is_decision() => {
                 self.absent.store(true, Ordering::Relaxed);
                 return Ok(None);
             }
@@ -147,6 +152,35 @@ impl SystemOne {
             .await
             .map(Some)
             .map_err(|e| ProviderError::Protocol(e.without_url().to_string()))
+    }
+}
+
+/// Placeholder [`Provider`] for a [`Protocol::Decision`] provider.
+///
+/// A Decision-protocol provider speaks only `POST /v1/systemone` and never
+/// streams chat completions. Refusing here keeps typed-only servers from
+/// receiving bogus `/v1/chat/completions` requests.
+pub struct DecisionOnlyProvider {
+    id: String,
+}
+
+impl DecisionOnlyProvider {
+    pub fn new(spec: ProviderSpec) -> Self {
+        DecisionOnlyProvider { id: spec.id }
+    }
+}
+
+#[async_trait]
+impl Provider for DecisionOnlyProvider {
+    fn name(&self) -> &str {
+        &self.id
+    }
+
+    async fn stream(&self, _req: ProviderRequest) -> Result<ProviderStream, ProviderError> {
+        Err(ProviderError::Config(format!(
+            "provider «{}» uses the Decision (System One) protocol and does not support chat requests",
+            self.id
+        )))
     }
 }
 
@@ -174,6 +208,8 @@ mod tests {
             base_url: base_url.into(),
             headers: Default::default(),
             models: Vec::new(),
+            openrouter_routing: None,
+            priority_paygo: false,
         }
     }
 

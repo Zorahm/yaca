@@ -1,0 +1,30 @@
+.zoom-hud {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 9999;
+  padding: 6px 12px;
+  min-width: 56px;
+  text-align: center;
+  font-size: var(--text-ui);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  background: var(--surface-raised);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-m);
+  box-shadow: var(--shadow-pop);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.zoom-hud[data-show="on"] {
+  opacity: 1;
+  transition-duration: 0.08s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zoom-hud {
+    transition: none;
+  }
+}

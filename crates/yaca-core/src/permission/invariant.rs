@@ -141,20 +141,28 @@ pub fn of_path(root: &Path, path: &Path) -> Option<Invariant> {
     let real = real_path(path, MAX_LINKS);
     let lexical = components_below(root, path);
     let resolved = components_below(root, &real);
-    let both = [&lexical, &resolved];
+    let ext_lexical;
+    let ext_resolved;
+    let lexical_check = match lexical.as_deref() {
+        Some(parts) => Some(parts),
+        None => {
+            ext_lexical = all_components(path);
+            Some(ext_lexical.as_slice())
+        }
+    };
+    let resolved_check = match resolved.as_deref() {
+        Some(parts) => Some(parts),
+        None => {
+            ext_resolved = all_components(&real);
+            Some(ext_resolved.as_slice())
+        }
+    };
+    let both = [lexical_check, resolved_check];
 
-    if both
-        .iter()
-        .filter_map(|p| p.as_deref())
-        .any(is_git_config)
-    {
+    if both.into_iter().flatten().any(is_git_config) {
         return Some(Invariant::GitConfig);
     }
-    if both
-        .iter()
-        .filter_map(|p| p.as_deref())
-        .any(is_project_config)
-    {
+    if both.into_iter().flatten().any(is_project_config) {
         return Some(Invariant::ProjectConfig);
     }
     if super::secrets::check_path_components(path) || super::secrets::check_path_components(&real) {
@@ -164,7 +172,8 @@ pub fn of_path(root: &Path, path: &Path) -> Option<Invariant> {
 }
 
 /// Project configuration that can execute commands or elevate permissions:
-/// `.mcp.json`, `.yaca/settings.json`, or files under `.yaca/hooks/`,
+/// `.mcp.json`, `.yaca/settings.json`, `.yaca/plugins/`, `.claude/...`,
+/// `.claude-plugin/`, `.agents/skills/`, or files under `.yaca/hooks/`,
 /// `.yaca/commands/`, `.yaca/agents/`, `.yaca/skills/`.
 fn is_project_config(parts: &[String]) -> bool {
     let folded: Vec<String> = parts.iter().map(|p| fold_name(p)).collect();
@@ -173,9 +182,24 @@ fn is_project_config(parts: &[String]) -> bool {
     }
     if let Some(pos) = folded.iter().position(|p| p == ".yaca") {
         match folded.get(pos + 1).map(String::as_str) {
-            Some("settings.json") => return true,
-            Some("hooks" | "commands" | "agents" | "skills") => return true,
+            Some("settings.json" | "sandbox.toml") => return true,
+            Some("hooks" | "commands" | "agents" | "skills" | "plugins") => return true,
             _ => {}
+        }
+    }
+    if let Some(pos) = folded.iter().position(|p| p == ".claude") {
+        match folded.get(pos + 1).map(String::as_str) {
+            Some("settings.json" | "settings.local.json") => return true,
+            Some("hooks" | "commands" | "agents" | "skills" | "plugins") => return true,
+            _ => {}
+        }
+    }
+    if folded.iter().any(|p| p == ".claude-plugin") {
+        return true;
+    }
+    if let Some(pos) = folded.iter().position(|p| p == ".agents") {
+        if folded.get(pos + 1).map(String::as_str) == Some("skills") {
+            return true;
         }
     }
     false
@@ -198,12 +222,26 @@ fn fold_name(name: &str) -> String {
 
 /// The parts of `path` below `root`, or `None` when it is not below it.
 fn components_below(root: &Path, path: &Path) -> Option<Vec<String>> {
-    let rel = path.strip_prefix(root).ok()?;
+    let norm_root = crate::workspace::roots::in_root_form(root, root);
+    let norm_path = crate::workspace::roots::in_root_form(path, &norm_root);
+    let rel = norm_path.strip_prefix(&norm_root).ok()?;
     Some(
         rel.components()
-            .filter_map(|c| c.as_os_str().to_str().map(str::to_owned))
+            .filter_map(|c| match c {
+                std::path::Component::Normal(s) => s.to_str().map(str::to_owned),
+                _ => None,
+            })
             .collect(),
     )
+}
+
+fn all_components(path: &Path) -> Vec<String> {
+    path.components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => s.to_str().map(str::to_owned),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Where `path` really lands once the links on the way are followed. On
@@ -212,7 +250,7 @@ fn components_below(root: &Path, path: &Path) -> Option<Vec<String>> {
 /// does not get past the check either. A link that does not exist yet is
 /// followed by its text, as a write through it would be. Anything that cannot
 /// be resolved stays as it was spelled.
-fn real_path(path: &Path, links_left: u32) -> PathBuf {
+pub(crate) fn real_path(path: &Path, links_left: u32) -> PathBuf {
     // The parts below the first existing ancestor, innermost last.
     let mut rest: Vec<OsString> = Vec::new();
     let mut anchor = path.to_path_buf();

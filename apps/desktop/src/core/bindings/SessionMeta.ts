@@ -28,4 +28,8 @@ files: Array<string>,
 /**
  * The session this one was duplicated from (§9).
  */
-forkedFrom: SessionId | null, };
+forkedFrom: SessionId | null, 
+/**
+ * Kept at the top of the session list by the user.
+ */
+pinned: boolean, };

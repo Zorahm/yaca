@@ -307,6 +307,7 @@ pub struct HookOwner {
     pub name: String,
     pub root: PathBuf,
     pub data: PathBuf,
+    pub scope: super::PluginScope,
 }
 
 /// Where the call is being made from, for the hook's input.
@@ -339,6 +340,7 @@ impl Hooks {
                 name: plugin.name.clone(),
                 root: plugin.root.clone(),
                 data: plugin.data.clone(),
+                scope: plugin.scope,
             });
             entries.extend(plugin.hooks.iter().map(|h| (owner.clone(), h.clone())));
         }
@@ -346,7 +348,13 @@ impl Hooks {
     }
 
     pub fn has(&self, event: HookEvent) -> bool {
-        self.entries.iter().any(|(_, h)| h.event == event)
+        self.has_active(event, true)
+    }
+
+    pub fn has_active(&self, event: HookEvent, project_trusted: bool) -> bool {
+        self.entries.iter().any(|(owner, h)| {
+            h.event == event && (project_trusted || owner.scope != super::PluginScope::Project)
+        })
     }
 
     /// Runs the hooks of `event` that apply to `subject`, one after another in
@@ -359,6 +367,21 @@ impl Hooks {
         extra: Value,
         ctx: &Context<'_>,
         cancel: &CancellationToken,
+    ) -> Vec<Said> {
+        self.fire_active(event, subject, extra, ctx, cancel, true)
+            .await
+    }
+
+    /// Same as [`Hooks::fire`], withholding project-scoped plugin hooks while
+    /// `!project_trusted`.
+    pub async fn fire_active(
+        &self,
+        event: HookEvent,
+        subject: Subject<'_>,
+        extra: Value,
+        ctx: &Context<'_>,
+        cancel: &CancellationToken,
+        project_trusted: bool,
     ) -> Vec<Said> {
         let mut stdin = json!({
             "session_id": ctx.session_id,
@@ -373,11 +396,11 @@ impl Hooks {
         let stdin = stdin.to_string();
 
         let mut out = Vec::new();
-        for (owner, hook) in self
-            .entries
-            .iter()
-            .filter(|(_, h)| h.event == event && h.applies(&subject))
-        {
+        for (owner, hook) in self.entries.iter().filter(|(owner, h)| {
+            h.event == event
+                && (project_trusted || owner.scope != super::PluginScope::Project)
+                && h.applies(&subject)
+        }) {
             if cancel.is_cancelled() {
                 break;
             }

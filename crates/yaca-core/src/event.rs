@@ -11,8 +11,8 @@
 //! * [`AgentEvent::ToolCallRejected`] — §5.9: a tripped invariant is coloured
 //!   `--vermilion-ink`, not `--rust`, and it is not the same as a failed tool.
 //! * [`AgentEvent::TodosUpdated`] — §5.6: the task list is updated in place;
-//!   it cannot be derived from the `todo_write` result.
-//! * [`AgentEvent::PlanProposed`] — §7.1: leaving `Plan` through `exit_plan_mode`
+//!   it cannot be derived from the `TodoWrite` result.
+//! * [`AgentEvent::PlanProposed`] — §7.1: leaving `Plan` through `ExitPlanMode`
 //!   shows the plan and waits until the human picks a mode.
 //!
 //! [`AgentEvent::ToolCallDenied`] gained a `stopped` field: §5.5
@@ -92,12 +92,26 @@
 //!   turn stopped first (`reply: None`). A replayed journal without it would
 //!   draw a question nobody can answer any more.
 //!
+//! MCP elicitation adds two parallel events beyond §15 when an MCP server
+//! asks the human for structured form input or out-of-band confirmation:
+//!
+//! * [`AgentEvent::ElicitationRequested`] — the server's elicitation prompt
+//!   and schema or URL.
+//! * [`AgentEvent::ElicitationResolved`] — closed: submitted, declined, or
+//!   cancelled (`reply: None`).
+//!
 //! Plugins add [`AgentEvent::HookReported`]: what a plugin hook said at a moment
 //! that has no row of its own — the session's start, a message from the human,
 //! the end of a turn. A hook around a call speaks in that call's row, as the
 //! project's hooks do; these three have nowhere else to stand, and a hook that
 //! keeps a message from the model, or sends a turn back to work, must not do it
 //! out of sight.
+//!
+//! Task contracts add [`AgentEvent::ContractUpdated`]: the whole snapshot of
+//! the active task contract (`goal`, `scope`, `never`, `checks`, `criteria`)
+//! and the latest status of each `done_when` check, or `None` when cleared.
+//! [`AgentEvent::PlanProposed`] also carries an optional proposed contract so
+//! the human can inspect and activate it when approving a plan.
 //!
 //! The file panel (§6.4) adds one event beyond §15:
 //!
@@ -140,7 +154,9 @@
 //! and not what the file holds now.
 //!
 //! `Send` adds [`AgentEvent::FileSent`]: a durable delivery with MIME, size,
-//! digest and display metadata. File bodies stay out of the model context.
+//! digest, optional canonical/display paths, origin (`workspace` / `temp` /
+//! `external`), `mtime_ms`, executable flag, and batch grouping ID for
+//! multi-file calls. File bodies stay out of the model context.
 //!
 //! And the interface slice adds [`AgentEvent::UserMessage`]. §5.1 draws what
 //! the human said, and §9 reopens a session by replaying this journal: without
@@ -165,6 +181,26 @@
 //! marked on a call approved by `SystemOne` (`/v1/systemone`) so the feed can
 //! show a verification badge only when the dedicated Decision model checked it,
 //! and never for chat LLM fallbacks or standing rules.
+//!
+//! Deep web-research / tool-loop context budgeting adds
+//! [`AgentEvent::ContextBudgetReached`]: emitted when a turn nears the context
+//! ceiling during a tool loop and switches to a final tool-less synthesis step
+//! so the user receives a cited answer instead of an overflow error.
+//!
+//! `yaca-sandbox` adds no new `AgentEvent` variant and one optional field on
+//! [`SessionState`]: `sandbox_trust_pending` ([`crate::process::sandbox::SandboxTrustPending`]),
+//! surfaced when a project's untrusted `.yaca/sandbox.toml` is new or changed
+//! since the last host-trusted SHA-256 approval.
+//!
+//! Yaca Verify (`runtime_verify`) adds four events:
+//!
+//! * [`AgentEvent::VerifyStatusChanged`] — live active/round/strict state for
+//!   the side panel (snapshot, not journaled).
+//! * [`AgentEvent::VerifyPromptRequested`] — pre-flight remote DB URI or lazy
+//!   `chrome-headless-shell` download prompt requiring user action.
+//! * [`AgentEvent::VerifyPromptResolved`] — closes the prompt once answered or
+//!   aborted.
+//! * [`AgentEvent::VerifyReportReady`] — final journaled `VerifyReport` card.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -176,7 +212,6 @@ use crate::intent::{Effort, Mode};
 use crate::mcp::McpServerSummary;
 use crate::permission::PermissionRequest;
 use crate::process::{ProcessId, ProcessSummary};
-use crate::profile::Profile;
 use crate::question::{QuestionReply, QuestionRequest};
 use crate::usage::{TokenCounts, UsageSnapshot};
 
@@ -332,6 +367,13 @@ pub enum AgentEvent {
     #[serde(rename_all = "camelCase")]
     TodosUpdated { items: Vec<TodoItem> },
 
+    /// Whole snapshot of the active task contract and its `done_when` check
+    /// outcomes, or `None` when the contract was cleared.
+    #[serde(rename_all = "camelCase")]
+    ContractUpdated {
+        contract: Option<crate::contract::ContractState>,
+    },
+
     /// The model named the conversation (`SetTitle`). The title in the list and
     /// the top bar changes at once, not at the end of the turn. A name the human
     /// typed in wins over it, which the index decides, not the interface.
@@ -360,9 +402,15 @@ pub enum AgentEvent {
     /// A file delivered by `Send`, replayable without the original source.
     FileSent { file: crate::sent::SentFile },
 
-    /// `exit_plan_mode`: show the plan and wait until the human picks a mode (§7.1).
+    /// `ExitPlanMode`: show the plan (and optional proposed task contract)
+    /// and wait until the human picks a mode (§7.1).
     #[serde(rename_all = "camelCase")]
-    PlanProposed { plan: String },
+    PlanProposed {
+        plan: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        contract: Option<crate::contract::TaskContract>,
+    },
 
     /// The file changed in the working tree: the action row gets its counters, and
     /// its expansion shows the diff (§5.5.1).
@@ -491,6 +539,14 @@ pub enum AgentEvent {
     #[serde(rename_all = "camelCase")]
     SummaryEdited { summary: String },
 
+    /// The tool loop neared the context ceiling and switched to a final
+    /// tool-less synthesis step so the user receives a complete answer.
+    #[serde(rename_all = "camelCase")]
+    ContextBudgetReached {
+        used_tokens: u32,
+        limit_tokens: u32,
+    },
+
     /// What one subagent has spent since it was sent: a running total, not
     /// the last step, so the newest event for a `Task` row is the whole
     /// figure. Sent after each answer the subagent gets from the model.
@@ -543,6 +599,14 @@ pub enum AgentEvent {
         provider: String,
         model: String,
         matched: Vec<String>,
+    },
+
+    /// Actual upstream inference provider reported by a gateway (e.g. OpenRouter)
+    /// for the response in this turn.
+    #[serde(rename_all = "camelCase")]
+    InferenceProvider {
+        turn_id: TurnId,
+        provider: String,
     },
 
     /// Fills the state ring; `usage.breakdown` says what the occupied part consists
@@ -604,6 +668,32 @@ pub enum AgentEvent {
         text: String,
         blocked: bool,
     },
+
+    /// Live status snapshot of an active Yaca Verify session (not journaled).
+    #[serde(rename_all = "camelCase")]
+    VerifyStatusChanged {
+        active: bool,
+        session_id: Option<String>,
+        round: u8,
+        max_rounds: u8,
+        strict: bool,
+    },
+
+    /// Yaca Verify requires user confirmation (remote DB URI or lazy browser download).
+    #[serde(rename_all = "camelCase")]
+    VerifyPromptRequested {
+        request: crate::runtime_verify::VerifyPromptRequest,
+    },
+
+    /// Closes an open [`AgentEvent::VerifyPromptRequested`] block.
+    #[serde(rename_all = "camelCase")]
+    VerifyPromptResolved { request_id: RequestId },
+
+    /// Final journaled verification report emitted at the end of a Verify run.
+    #[serde(rename_all = "camelCase")]
+    VerifyReportReady {
+        report: crate::runtime_verify::VerifyReport,
+    },
 }
 
 impl AgentEvent {
@@ -649,6 +739,7 @@ impl AgentEvent {
             AgentEvent::ElicitationRequested { .. } => "elicitationRequested",
             AgentEvent::ElicitationResolved { .. } => "elicitationResolved",
             AgentEvent::TodosUpdated { .. } => "todosUpdated",
+            AgentEvent::ContractUpdated { .. } => "contractUpdated",
             AgentEvent::TitleSet { .. } => "titleSet",
             AgentEvent::TextShown { .. } => "textShown",
             AgentEvent::PlanProposed { .. } => "planProposed",
@@ -669,11 +760,13 @@ impl AgentEvent {
             AgentEvent::CheckpointRestored { .. } => "checkpointRestored",
             AgentEvent::ContextCompacted { .. } => "contextCompacted",
             AgentEvent::SummaryEdited { .. } => "summaryEdited",
+            AgentEvent::ContextBudgetReached { .. } => "contextBudgetReached",
             AgentEvent::SubagentUsage { .. } => "subagentUsage",
             AgentEvent::SubagentMessage { .. } => "subagentMessage",
             AgentEvent::SubagentTextDelta { .. } => "subagentTextDelta",
             AgentEvent::SubagentThinkingDelta { .. } => "subagentThinkingDelta",
             AgentEvent::RouteDecided { .. } => "routeDecided",
+            AgentEvent::InferenceProvider { .. } => "inferenceProvider",
             AgentEvent::UsageUpdated { .. } => "usageUpdated",
             AgentEvent::TurnFinished { .. } => "turnFinished",
             AgentEvent::TurnCancelled { .. } => "turnCancelled",
@@ -682,6 +775,10 @@ impl AgentEvent {
             AgentEvent::StateChanged { .. } => "stateChanged",
             AgentEvent::HookReported { .. } => "hookReported",
             AgentEvent::FileSent { .. } => "fileSent",
+            AgentEvent::VerifyStatusChanged { .. } => "verifyStatusChanged",
+            AgentEvent::VerifyPromptRequested { .. } => "verifyPromptRequested",
+            AgentEvent::VerifyPromptResolved { .. } => "verifyPromptResolved",
+            AgentEvent::VerifyReportReady { .. } => "verifyReportReady",
         }
     }
 }
@@ -861,11 +958,6 @@ pub struct SessionState {
     pub provider: String,
     pub model: String,
     pub mode: Mode,
-    /// What the chat is about: code, or documents (`profile`). Independent of
-    /// the mode, which is about trust. Absent from journals written before the
-    /// field existed, and reads as code.
-    #[serde(default)]
-    pub profile: Profile,
     pub effort: Effort,
     pub busy: bool,
     /// Permission bypass (§8). Not a fifth mode but a flag on top of the current one:
@@ -881,6 +973,11 @@ pub struct SessionState {
     #[serde(default)]
     #[ts(optional)]
     pub project_trust_pending: Option<crate::project_trust::ProjectTrustSummary>,
+    /// Set when `.yaca/sandbox.toml` is new or modified since the last TOFU
+    /// approval in host `workspaces/<sha256>/manifest.sha256`.
+    #[serde(default)]
+    #[ts(optional)]
+    pub sandbox_trust_pending: Option<crate::process::sandbox::SandboxTrustPending>,
     /// Whether automatic context compaction runs when the window nears full.
     #[serde(default = "default_auto_compact")]
     pub auto_compact: bool,

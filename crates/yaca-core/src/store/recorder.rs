@@ -81,6 +81,8 @@ impl Recorder {
                 | AgentEvent::FilesFound { .. }
                 | AgentEvent::McpUpdated { .. }
                 | AgentEvent::LspUpdated { .. }
+                | AgentEvent::ToolCallPreparing { .. }
+                | AgentEvent::VerifyStatusChanged { .. }
         ) {
             self.events.append(event);
         }
@@ -118,6 +120,20 @@ impl Recorder {
         let meta = {
             let mut meta = self.meta.lock().unwrap();
             meta.rename(title);
+            meta.clone()
+        };
+        self.save(&meta)
+    }
+
+    /// Pins or unpins a running session so its end-of-turn flush preserves the flag.
+    pub fn set_pinned(&self, pinned: bool) -> std::io::Result<()> {
+        if !self.events.path().exists() {
+            return Ok(());
+        }
+        self.messages.append(&Record::Pinned { pinned });
+        let meta = {
+            let mut meta = self.meta.lock().unwrap();
+            meta.set_pinned(pinned);
             meta.clone()
         };
         self.save(&meta)

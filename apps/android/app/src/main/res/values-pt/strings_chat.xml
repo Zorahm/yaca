@@ -131,6 +131,7 @@
     <string name="scope_command_prefix">Comandos que começam com %1$s</string>
     <string name="scope_domain">Tudo de %1$s</string>
     <string name="scope_mcp_server">Todas as chamadas para %1$s</string>
+    <string name="scope_sandbox_git_branch">Push para a branch %1$s</string>
     <string name="kind_run_command">Executar um comando</string>
     <string name="kind_delete_file">Excluir um arquivo</string>
     <string name="kind_delete_directory">Excluir uma pasta</string>
@@ -140,6 +141,8 @@
     <string name="kind_mcp_write">Alterar dados em um servidor de ferramentas</string>
     <string name="kind_read_file">Ler um arquivo protegido</string>
     <string name="kind_computer_use">Interagir com a área de trabalho</string>
+    <string name="kind_sandbox_network">Acessar a rede pelo sandbox</string>
+    <string name="kind_sandbox_git_push">Fazer push de branch pelo sandbox</string>
     <string name="invariant_git_commit">Commit no git. Sempre perguntado, nunca lembrado.</string>
     <string name="invariant_git_push">Enviar para um remoto. Sempre perguntado, nunca lembrado.</string>
     <string name="invariant_git_unresolved">O git tem conflitos não resolvidos. Sempre perguntado.</string>

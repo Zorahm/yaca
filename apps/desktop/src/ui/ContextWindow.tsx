@@ -6,10 +6,11 @@
  * by the size of each part's text, and the last line says so.
  */
 
-import type { UsageSnapshot } from "../core/client";
+import type { ModelInfo, UsageSnapshot } from "../core/client";
 import { t, type Key } from "../i18n";
 import { partsOf, shareOf, spendRowsOf, type PartKind, type SpendRowKind } from "./contextParts";
 import { money, percent, tokens } from "./format";
+import { getInferredPriceCatalog } from "./settings/provider";
 
 const LABEL: Record<PartKind, Key> = {
   messages: "ctx.messages",
@@ -36,17 +37,24 @@ const SPEND_LABEL: Record<SpendRowKind, Key> = {
 
 export function ContextWindow({
   usage,
+  activeModel,
   autoCompact = true,
   onToggleAutoCompact,
   onCompact,
 }: {
   usage: UsageSnapshot;
+  activeModel?: ModelInfo;
   autoCompact?: boolean;
   onToggleAutoCompact?: (on: boolean) => void;
   onCompact?: () => void;
 }) {
   const parts = partsOf(usage);
   const spendRows = spendRowsOf(usage);
+  const inferredCatalog = activeModel ? getInferredPriceCatalog(activeModel) : null;
+  const costPrefix = inferredCatalog ? "~" : "";
+  const costTooltip = inferredCatalog
+    ? t("prov.price_inferred_tooltip", { catalog: inferredCatalog })
+    : undefined;
   const max = usage.contextMax;
   const of = (n: number) => (max > 0 ? n / max : 0);
   const usedParts = parts.filter((part) => part.kind !== "reserved" && part.kind !== "free");
@@ -106,8 +114,10 @@ export function ContextWindow({
                 <span className="ctx-swatch" data-part={row.kind} />
                 <span className="ctx-label">{t(SPEND_LABEL[row.kind])}</span>
                 <span className="ctx-num">{tokens(row.tokens)}</span>
-                <span className="ctx-num ctx-share">
-                  {row.costUsd > 0 ? `$${money(row.costUsd)}` : "—"}
+                <span className="ctx-num ctx-share" title={row.kind === "main" ? costTooltip : undefined}>
+                  {row.costUsd > 0
+                    ? `${row.kind === "main" ? costPrefix : ""}$${money(row.costUsd)}`
+                    : "—"}
                 </span>
               </li>
             ))}
@@ -118,9 +128,15 @@ export function ContextWindow({
       <div className="ctx-foot">
         <div className="ctx-foot-meta">
           <span>{t("ctx.estimate")}</span>
-          {usage.costUsd > 0 && (
-            <span className="ctx-cost">{t("ctx.cost", { cost: money(usage.costUsd) })}</span>
-          )}
+          {usage.subscriptionCovered && usage.costUsd === 0 ? (
+            <span className="ctx-cost">{t("ctx.cost_subscription")}</span>
+          ) : usage.costUsd > 0 ? (
+            <span className="ctx-cost" title={costTooltip}>
+              {t(inferredCatalog ? "ctx.cost_inferred" : "ctx.cost", {
+                cost: money(usage.costUsd),
+              })}
+            </span>
+          ) : null}
         </div>
         {(onToggleAutoCompact || onCompact) && (
           <div className="ctx-foot-actions">

@@ -145,7 +145,7 @@ impl Tool for MoveFile {
         if let Some(lost) = unsaved::outside_checkpoint(ws, [from.as_path(), to.as_path()]) {
             need = need.unsaved(lost);
         }
-        Some(need.path(from))
+        Some(need.path(from).extra_path(to))
     }
 
     async fn run(&self, ctx: &ToolCtx, input: Value) -> Result<ToolOutput, ToolError> {
@@ -161,6 +161,11 @@ impl Tool for MoveFile {
 
         if !from.exists {
             return Err(ToolError::failed(format!("not found: {raw_from}")));
+        }
+        if from.abs.is_dir() {
+            return Err(ToolError::failed(format!(
+                "{raw_from} is a directory — Move only moves files"
+            )));
         }
         if to.exists {
             return Err(ToolError::failed(format!(

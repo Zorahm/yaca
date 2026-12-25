@@ -8,10 +8,13 @@ export const shell = {
   // --- sidebar ---------------------------------------------------------
   "side.new": "Новый чат",
   "side.projects": "Проекты",
-  "side.new_here": "Новый чат в проекте",
+  "side.new_here": "Новый чат в этом проекте",
+  "side.new_no_project": "Новый чат без проекта",
   "side.toggle": "Боковая панель",
   "side.update_do": "Обновить",
   "side.update_more": "Подробнее",
+  "side.pin_project": "Закрепить проект",
+  "side.unpin_project": "Открепить проект",
   "side.forget": "Убрать проект",
   "side.forget_busy": "Сначала закройте чаты этого проекта",
   "side.no_projects": "Проектов пока нет",
@@ -32,23 +35,23 @@ export const shell = {
   "panel.toggle": "Правая панель",
   "panel.resize": "Ширина панели",
   "panel.tab_agents": "Агенты",
+  "panel.tab_contract": "Контракт",
+  "panel.tab_verify": "Проверка",
   "side.resize": "Ширина боковой панели",
   "top.session_menu": "Меню сессии",
   "top.untitled": "Новая сессия",
-  "top.rename_hint": "Двойной клик — переименовать",
+  "top.rename_hint": "Двойной клик для переименования",
 
   // --- home screen -----------------------------------------------------
   "home.greeting": "С чего начнём?",
   "home.greeting_named": "С чего начнём, {name}?",
   "home.pick_project": "Выбрать проект",
   "home.pick_title": "Проект",
-  "home.not_chosen": "не выбран",
+  "home.not_chosen": "Не выбран",
   "home.lead":
-    "Выберите проект, создайте новый или начните без проекта. Режим, модель и усилие можно поменять до первого сообщения.",
-   "home.lead_chat":
-     "Напишите, с чем нужна помощь, и агент начнёт разговор. Режим, модель и усилие можно поменять до первого сообщения.",
-  "home.no_provider": "Нет провайдера.",
-  "home.no_provider_hint": "Добавьте ключ модели, чтобы писать сообщения.",
+    "Откройте или создайте проект либо начните без него. Режим, модель и уровень рассуждений можно сменить до первого сообщения.",
+  "home.no_provider": "Провайдер не настроен",
+  "home.no_provider_hint": "Добавьте провайдера моделей и API-ключ, чтобы начать работу.",
 
   "title.minimize": "Свернуть",
   "title.maximize": "Развернуть",
@@ -56,8 +59,8 @@ export const shell = {
   "title.close": "Свернуть в трей",
   "tray.open": "Открыть Yaca",
   "menu.help": "Справка",
-  "menu.check_updates": "Проверить наличие обновлений",
-  "menu.about": "О программе",
+  "menu.check_updates": "Проверить обновления",
+  "menu.about": "О Yaca",
 
   // --- common ----------------------------------------------------------
   "common.open_project": "Открыть проект",

@@ -22,10 +22,10 @@ pub mod binding;
 mod budget;
 mod calls;
 mod changeset;
-mod chat_files;
 mod checkpoints;
 pub mod compact;
 mod compaction;
+pub mod contract;
 mod environment;
 mod guard;
 mod inbox;
@@ -40,6 +40,7 @@ pub(crate) mod retry;
 pub mod subagent;
 pub mod todos;
 mod turn;
+mod verify_loop;
 mod vision;
 mod window;
 
@@ -65,7 +66,6 @@ use crate::permission::policy::Policy;
 use crate::permission::PermissionAnswer;
 use crate::process::shell::{Shell, ShellChoice};
 use crate::process::Processes;
-use crate::profile::Profile;
 use crate::provider::registry::ANTHROPIC_ID;
 use crate::provider::Provider;
 use crate::question::{QuestionReply, QuestionRequest};
@@ -86,6 +86,8 @@ pub(crate) enum Job {
     Compact,
     /// The human rewrote the summary before continuing (§5.11).
     EditSummary { text: String },
+    /// Start a Yaca Verify runtime verification loop inside this session.
+    Verify { prompt: Option<String>, strict: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -104,9 +106,6 @@ pub struct SessionConfig {
     /// counts as unknown — free, with a conservative window.
     pub models: Vec<ModelInfo>,
     pub mode: Mode,
-    /// What the chat is for: code, or documents (`profile`). Independent of the
-    /// mode, and chosen before the first word like the mode is.
-    pub profile: Profile,
     pub effort: Effort,
     /// The chats folder the session is journaled into (`store::chats_dir` in
     /// the applications). `None`: nothing is written down. Application-level,
@@ -129,6 +128,14 @@ pub struct SessionConfig {
     pub respect_robots: bool,
     /// Summarize fetched pages.
     pub summarize_web_fetch: bool,
+    /// Enable local keyless web search (`WebSearch`). Application-level switch;
+    /// project `.yaca/settings.json` (`webSearch.enabled: false`) may also disable it.
+    pub web_search_enabled: bool,
+    /// Optional programmatic override for `WebSearchSettings` (merged under project settings).
+    pub web_search: Option<crate::settings::WebSearchSettings>,
+    /// Test-only local mock base URL for offline end-to-end `WebSearch` loop tests.
+    #[cfg(test)]
+    pub(crate) test_web_search_base: Option<String>,
     /// Ask the model to add Yaca's co-author trailer to commits it creates.
     /// Opt-in application preference, fixed for the lifetime of the session.
     pub co_author_commits: bool,
@@ -142,6 +149,8 @@ pub struct SessionConfig {
     pub decision: Option<crate::tool::decision::DecisionSetup>,
     /// Pricing of the Decision model.
     pub decision_pricing: Option<Pricing>,
+    /// Application-level Decision model (System One) settings from `decision.json`.
+    pub decision_config: crate::decision::DecisionConfig,
     /// Which shell commands run through (§10). The human's choice about the
     /// application, like the flag above, and settled for the whole session
     /// when it opens ([`Shell`]).
@@ -179,10 +188,10 @@ pub struct SessionConfig {
     /// Whether automatic context compaction runs when the window nears full.
     /// Defaults to `true`; manual `Command::Compact` always works.
     pub auto_compact: bool,
-    /// Defer non-core and MCP tool schemas behind `ToolSearch` so baseline
-    /// requests stay lean while keeping every capability discoverable on demand.
-    /// Defaults to `true`.
-    pub defer_tools: bool,
+    /// Initial permission bypass state (§8). Defaults to `false`; when enabled,
+    /// ordinary permission prompts are skipped while invariants and standing
+    /// refusals stay enforced.
+    pub bypass: bool,
     /// Whether to maintain a shadow repository for rollback checkpoints (§5.8).
     /// Defaults to `true`. Disable for ephemeral/headless runs where writing
     /// `.yaca/shadow` into the project tree is undesirable.
@@ -195,23 +204,39 @@ pub struct SessionConfig {
     /// is present to answer interactive loop-guard questions or re-prompt after
     /// an occasional silent turn. Defaults to `false`.
     pub headless: bool,
-    /// Whether OS-level process sandboxing is enabled for shell commands
-    /// (`bwrap` on Linux, `sandbox-exec` on macOS, strict Job Object UI
-    /// restrictions on Windows).
+    /// Whether OS-level process sandboxing is enabled for shell commands.
     pub sandbox: bool,
-    /// Whether native OS Computer Use tools (`ComputerObserve`, `ComputerAct`,
-    /// `ComputerWindow`) are offered to the agent. Application-level setting;
-    /// off by default in `SessionConfig::new` so headless tests never touch the
-    /// host desktop unless explicitly enabled.
+    /// Network isolation mode when [`SessionConfig::sandbox`] is `true`.
+    /// Defaults to `Offline` (Zero-UAC).
+    pub sandbox_network: crate::process::sandbox::NetworkMode,
+    /// Optional override for the host sandbox directory (`%LOCALAPPDATA%\Yaca\sandbox`
+    /// or `$YACA_HOME/sandbox`). Primarily for isolated tests.
+    pub sandbox_home: Option<PathBuf>,
+    /// Whether OS-level Computer Use is enabled for this session. Application-level
+    /// setting; off by default in `SessionConfig::new` so headless tests never
+    /// touch the host desktop unless explicitly enabled.
     pub computer_use: bool,
+    /// Which Computer Use backend is active when [`SessionConfig::computer_use`]
+    /// is `true`: Yaca's built-in native backend (`Native`) or the external
+    /// `cua-driver` stdio MCP server (`CuaDriver`).
+    pub computer_use_mode: crate::computer::ComputerUseMode,
+    /// Configuration for the `cua-driver` MCP server when
+    /// [`SessionConfig::computer_use_mode`] is [`crate::computer::ComputerUseMode::CuaDriver`].
+    pub cua_driver: crate::computer::CuaDriverConfig,
     /// Optional custom Computer Use backend (primarily for deterministic tests).
-    /// When `None` and `computer_use` is `true`, [`crate::computer::native_backend`] is used.
+    /// When `None` and native `computer_use` is active, [`crate::computer::native_backend`] is used.
     pub computer_driver: Option<crate::computer::ComputerDriver>,
     /// Optional host observer receiving headless Computer Use telemetry
     /// (target window bounds, action coordinates, capture hooks, and physical Esc stop).
     pub computer_observer: Option<crate::computer::ComputerObserverHandle>,
     /// Optional hard spending/token caps overlaid on top of `.yaca/settings.json`.
     pub budget: Option<crate::settings::BudgetSettings>,
+    /// Optional initial task contract (`goal`, `scope`, `never`, `checks`).
+    pub contract: Option<crate::contract::TaskContract>,
+    /// User-level Yaca Verify security settings (`<config_dir>/verify.json`).
+    pub verify_settings: crate::runtime_verify::VerifyUserSettings,
+    /// Optional non-interactive fallback when a remote DB URI is found in `.env`.
+    pub verify_remote_db_default: Option<crate::runtime_verify::VerifyDbDecision>,
     /// The human's own language servers (`lsp::config`), on top of the
     /// built-in ones found on `PATH`. Application-level like `mcp_servers`:
     /// a project does not get to declare a program to be run.
@@ -254,17 +279,21 @@ impl SessionConfig {
             model: DEFAULT_MODEL.to_string(),
             models: catalog(),
             mode: Mode::default(),
-            profile: Profile::default(),
             effort: Effort::default(),
             journal: None,
             resume: None,
             respect_robots: true,
             summarize_web_fetch: false,
+            web_search_enabled: true,
+            web_search: None,
+            #[cfg(test)]
+            test_web_search_base: None,
             co_author_commits: false,
             web_fetch_model: None,
             web_fetch_pricing: None,
             decision: None,
             decision_pricing: None,
+            decision_config: crate::decision::DecisionConfig::default(),
             shell: ShellChoice::default(),
             isolate: false,
             additional_roots: Vec::new(),
@@ -272,15 +301,22 @@ impl SessionConfig {
             mcp_approvals: None,
             project_approvals: None,
             auto_compact: true,
-            defer_tools: true,
+            bypass: false,
             checkpoints: true,
             keep_background_processes: false,
             headless: false,
             sandbox: false,
+            sandbox_network: crate::process::sandbox::NetworkMode::Offline,
+            sandbox_home: None,
             computer_use: false,
+            computer_use_mode: crate::computer::ComputerUseMode::default(),
+            cua_driver: crate::computer::CuaDriverConfig::default(),
             computer_driver: None,
             computer_observer: None,
             budget: None,
+            contract: None,
+            verify_settings: crate::runtime_verify::VerifyUserSettings::default(),
+            verify_remote_db_default: None,
             lsp_servers: BTreeMap::new(),
             lsp_autodetect: false,
             lsp_registry: None,
@@ -309,9 +345,6 @@ impl SessionConfig {
         let settings = crate::model_defaults::effective_settings(&config.root)?;
         if let Some(mode) = settings.mode {
             config.mode = mode;
-        }
-        if let Some(profile) = settings.profile {
-            config.profile = profile;
         }
         config.choose_model(
             settings.provider.unwrap_or_default(),
@@ -390,6 +423,29 @@ impl SessionHandle {
         &self.id
     }
 
+    /// Resolves an existing file path that the UI may preview as an image or
+    /// attachment for this session (inside workspace roots, worktree, chat
+    /// workspace, additional roots, or external images explicitly attached/read
+    /// in this session).
+    pub fn resolve_picture(&self, path: &str) -> Result<PathBuf, crate::error::ToolError> {
+        self.shared.ws.resolve_readable_picture(path)
+    }
+
+    /// The active working tree root of this session (the project folder, or
+    /// its isolated worktree when isolation is active).
+    pub fn workspace_root(&self) -> PathBuf {
+        self.shared.ws.root().to_path_buf()
+    }
+
+    /// Returns this session's recorded diff view for `path` if the agent
+    /// modified it in this session, without emitting an event.
+    pub fn session_file_view(&self, path: &str) -> Option<crate::change::FileView> {
+        self.shared.changes.view(path).or_else(|| {
+            let abs = self.shared.ws.resolve_existing(path).ok()?;
+            self.shared.changes.view(&self.shared.ws.display(&abs))
+        })
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<AgentEvent> {
         self.events.subscribe()
     }
@@ -416,6 +472,16 @@ impl SessionHandle {
                 CoreError::Config(format!("session {} is not recorded", self.id()))
             })?;
         recorder.rename(title)?;
+        Ok(())
+    }
+
+    /// Pins or unpins a running session through its recorder so end-of-turn flushes keep it.
+    pub fn set_pinned(&self, pinned: bool) -> Result<(), CoreError> {
+        let recorder =
+            self.shared.recorder.as_ref().ok_or_else(|| {
+                CoreError::Config(format!("session {} is not recorded", self.id()))
+            })?;
+        recorder.set_pinned(pinned)?;
         Ok(())
     }
 
@@ -486,7 +552,49 @@ impl SessionHandle {
                 .as_ref()
                 .map_or_else(Vec::new, Checkpoints::list),
         });
+        if let Some(contract) = self.shared.contract.snapshot() {
+            events.push(AgentEvent::ContractUpdated {
+                contract: Some(contract),
+            });
+        }
+        let v_snap = self.shared.verify.status_snapshot();
+        events.push(AgentEvent::VerifyStatusChanged {
+            active: v_snap.active,
+            session_id: v_snap.session_id,
+            round: v_snap.round,
+            max_rounds: v_snap.max_rounds,
+            strict: v_snap.strict,
+        });
+        if let Some(request) = self.shared.verify.pending_prompt() {
+            events.push(AgentEvent::VerifyPromptRequested { request });
+        }
         events
+    }
+
+    /// Subscribes to the live Verify side-panel event stream plus replay snapshot.
+    pub fn subscribe_verify(
+        &self,
+    ) -> (
+        Vec<crate::runtime_verify::VerifyStreamEvent>,
+        broadcast::Receiver<crate::runtime_verify::VerifyStreamEvent>,
+    ) {
+        self.shared.verify.subscribe()
+    }
+
+    pub fn ack_verify_frame(&self, frame_id: u64) {
+        self.shared.verify.ack_frame(frame_id);
+    }
+
+    pub fn resolve_verify_artifact(&self, path: &str) -> Result<PathBuf, CoreError> {
+        self.shared.verify.resolve_artifact(path)
+    }
+
+    pub fn update_verify_settings(&self, settings: crate::runtime_verify::VerifyUserSettings) {
+        self.shared.verify.update_user_settings(settings);
+    }
+
+    pub fn abort_verify_now(&self) {
+        self.shared.verify.abort_now();
     }
 
     /// The language servers of this session and the state each is in.
@@ -499,6 +607,17 @@ impl SessionHandle {
             .send(command)
             .await
             .map_err(|_| CoreError::Cancelled)
+    }
+
+    /// Best-effort synchronous cancellation used right before shell process exit.
+    pub fn cancel_now(&self) {
+        self.shared.verify.abort_now();
+        self.shared
+            .cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cancel();
+        let _ = self.commands.try_send(Command::Cancel);
     }
 }
 
@@ -537,19 +656,23 @@ struct Shared {
     /// `.yaca/settings.json` as it was when the session opened. Read for what
     /// the core decides on its own — which model summarizes history (§5.11).
     settings: Settings,
-    /// Whether the executable/privileged parts of `.yaca/settings.json`
-    /// (`hooks`, `verify`, `permissions.rules`, `mcpServers`) are approved.
+    /// Whether the executable/privileged parts of `.yaca/settings.json` and
+    /// project-scoped plugins (`hooks`, `verify`, `permissions.rules`,
+    /// `mcpServers`, `lspServers`) are approved.
     settings_trusted: std::sync::atomic::AtomicBool,
     /// Config directory where project settings approvals are persisted.
     project_approvals: Option<PathBuf>,
+    /// Plugins loaded when the session opened (used for project trust
+    /// fingerprinting and activating withheld project-plugin LSP servers).
+    session_plugins: Vec<crate::plugin::Plugin>,
     /// Hard USD and token spending limits shared across main turn and subagents.
-    budget: budget::BudgetTracker,
+    budget: Arc<budget::BudgetTracker>,
     /// Whether OS-level sandboxing is active for shell commands.
     sandbox: bool,
+    /// Active deterministic `yaca-sandbox` runtime when `sandbox` is `true`.
+    sandbox_runtime: Option<Arc<crate::process::sandbox::SessionSandbox>>,
     /// Session-scoped OS Computer Use state when enabled.
     computer: Option<Arc<crate::computer::state::ComputerState>>,
-    /// Whether non-core tool schemas are deferred behind `ToolSearch`.
-    defer_tools: bool,
     /// Whether this session runs headlessly without an interactive user.
     headless: bool,
     /// What subagents spent and the worker has not counted yet.
@@ -569,12 +692,16 @@ struct Shared {
     /// project file: an application setting.
     respect_robots: bool,
     summarize_web_fetch: bool,
+    web_search: crate::settings::WebSearchSettings,
+    #[cfg(test)]
+    test_web_search_base: Option<String>,
     co_author_commits: bool,
     web_fetch_model: Option<crate::tool::decision::DecisionSetup>,
     web_fetch_pricing: Option<Pricing>,
     /// What `Decision` asks, when there is something to ask.
     decision: Option<crate::tool::decision::DecisionSetup>,
     decision_pricing: Option<Pricing>,
+    decision_config: crate::decision::DecisionConfig,
     /// The shell of this session's commands, named in its system prompt.
     shell: Shell,
     /// The MCP servers of this session (`mcp`). Shared: reconnecting is a
@@ -592,6 +719,12 @@ struct Shared {
     plugins: plugin_hooks::PluginSide,
     /// Authoritative session task list shared between `TodoWrite` and UI edits.
     todos: Arc<todos::TodoStore>,
+    /// Active task contract (`goal`, `scope`, `never`, `done_when` checks).
+    contract: Arc<contract::ContractStore>,
+    /// Native runtime verification orchestrator (Yaca Verify).
+    verify: Arc<crate::runtime_verify::VerifyOrchestrator>,
+    /// Whether the four `verify_*` tools are currently exposed in the registry.
+    verify_active: std::sync::atomic::AtomicBool,
 }
 
 impl Shared {
@@ -630,15 +763,31 @@ impl Shared {
     /// when there is a model to ask. One place for both the first registry and
     /// the one rebuilt per turn, or a turn would quietly lose the tool.
     fn tools(&self, mut more: Vec<Arc<dyn crate::tool::Tool>>) -> ToolRegistry {
-        if let Some(setup) = &self.decision {
-            more.push(Arc::new(crate::tool::decision::Decision::new(
-                setup.clone(),
-            )));
+        if self.decision_config.enabled && self.decision_config.enable_tool {
+            if let Some(setup) = &self.decision {
+                more.push(Arc::new(
+                    crate::tool::decision::Decision::new(setup.clone())
+                        .with_timeout(self.decision_config.tool_timeout())
+                        .with_chat_fallback(self.decision_config.allow_chat_fallback),
+                ));
+            }
         }
         if let Some(computer) = &self.computer {
             more.extend(crate::tool::computer::tools(computer.clone()));
         }
-        let registry = ToolRegistry::of_session(self.recorder.is_some()).with(more);
+        if self.verify_active.load(std::sync::atomic::Ordering::Acquire) {
+            more.extend(crate::tool::verify::tools(self.verify.clone()));
+        }
+        let registry = ToolRegistry::of_session(self.recorder.is_some())
+            .with(more)
+            .configure_web_search(self.web_search.clone());
+        #[cfg(test)]
+        let registry = match &self.test_web_search_base {
+            Some(base) if self.web_search.enabled => {
+                registry.with_test_web_search(base, self.web_search.clone())
+            }
+            _ => registry,
+        };
         if self.summarize_web_fetch {
             registry.with_web_fetch_summary()
         } else {
@@ -741,13 +890,21 @@ impl Shared {
             .swap(true, std::sync::atomic::Ordering::AcqRel);
         if let Some(dir) = &self.project_approvals {
             crate::project_trust::ProjectApprovals::new(Some(dir), self.ws.home())
-                .record(&self.settings);
+                .record_session(&self.settings, &self.session_plugins);
         }
         if !was_trusted {
             for rule in &self.settings.permissions.rules {
                 self.broker.grant(rule.clone());
             }
             self.mcp.approve_project_servers();
+            if self
+                .session_plugins
+                .iter()
+                .any(|p| p.scope == crate::plugin::PluginScope::Project && !p.lsp_servers.is_empty())
+            {
+                self.lsp
+                    .sync_plugin_servers(crate::plugin::lsp_specs(&self.session_plugins));
+            }
         }
         self.state.lock().unwrap().project_trust_pending = None;
         self.emit_state();
@@ -789,7 +946,7 @@ fn check_resumed_roots(
 
 /// Starts the session and returns a handle to it.
 pub fn spawn(
-    mut config: SessionConfig,
+    config: SessionConfig,
     provider: Arc<dyn Provider>,
 ) -> Result<SessionHandle, CoreError> {
     // Settings first: the workspace needs the project's snapshot exclusions
@@ -829,33 +986,12 @@ pub fn spawn(
 
     // After the id, which names the worktree. The tools and the snapshots
     // work in it from here on; the journals stay keyed to the project.
-    let chat_workspace = store.as_ref().map(|store| store.chat_workspace(&id));
-    let is_chat_workspace = chat_workspace.as_ref().is_some_and(|path| path.is_dir());
-    if is_chat_workspace {
-        config.profile = Profile::Chat;
-    }
-    let chat_workspace = if is_chat_workspace
-        || (chat_workspace.is_some() && config.resume.is_none() && config.profile == Profile::Chat)
-    {
-        let path = chat_workspace
-            .ok_or_else(|| CoreError::Config("chat workspace is unavailable".into()))?;
-        std::fs::create_dir_all(&path)?;
-        Some(path)
-    } else {
-        None
-    };
-    let isolation = if chat_workspace.is_some() {
-        None
-    } else {
-        crate::isolation::open(root.home(), &id, config.isolate)?
-    };
+    let isolation = crate::isolation::open(root.home(), &id, config.isolate)?;
     // The additional roots are checked against the tree the session works in,
     // so after `in_tree`: a folder inside the worktree is redundant there.
-    let ws = match (&chat_workspace, &isolation) {
-        (Some(path), _) => root.in_tree(path)?.for_chat(),
-        (None, Some(isolation)) => root.in_tree(&isolation.path)?,
-        (None, None) if config.profile == Profile::Chat => root.confined(),
-        (None, None) => root,
+    let ws = match &isolation {
+        Some(isolation) => root.in_tree(&isolation.path)?,
+        None => root,
     }
     .with_roots(&config.additional_roots)?;
     // After `in_tree`, whose root decides the form the folder is compared in.
@@ -892,6 +1028,48 @@ pub fn spawn(
     } else {
         Vec::new()
     };
+    let mut pending_reads: std::collections::HashMap<crate::id::CallId, String> =
+        std::collections::HashMap::new();
+    for event in &resumed_events {
+        let paths: Vec<&str> = match event {
+            AgentEvent::UserMessage { attachments, .. } => {
+                attachments.iter().map(String::as_str).collect()
+            }
+            AgentEvent::ToolCallStarted {
+                call_id,
+                tool,
+                target: Some(target),
+                ..
+            } if tool == "Read" || tool == "ReadImage" => {
+                pending_reads.insert(call_id.clone(), target.clone());
+                Vec::new()
+            }
+            AgentEvent::ToolCallFinished { call_id, meta, .. } => {
+                if let Some(target) = pending_reads.remove(call_id) {
+                    if let Ok(abs) = ws.resolve_new(&target) {
+                        if ws.is_outside(&abs) {
+                            ws.allow_external_image(&abs);
+                        }
+                    }
+                }
+                meta.pictures.iter().map(String::as_str).collect()
+            }
+            AgentEvent::ToolCallDenied { call_id, .. }
+            | AgentEvent::ToolCallRejected { call_id, .. }
+            | AgentEvent::ToolCallFailed { call_id, .. } => {
+                pending_reads.remove(call_id);
+                Vec::new()
+            }
+            _ => Vec::new(),
+        };
+        for raw in paths {
+            if let Ok(abs) = ws.resolve_existing(raw) {
+                if crate::picture::is_picture(&abs) {
+                    ws.allow_external_image(&abs);
+                }
+            }
+        }
+    }
     let resumed_spend = resumed_events
         .iter()
         .rev()
@@ -919,14 +1097,27 @@ pub fn spawn(
 
     let settings_trusted = match config.project_approvals.as_deref() {
         Some(dir) => crate::project_trust::ProjectApprovals::new(Some(dir), ws.home())
-            .is_approved(&settings),
+            .is_approved_session(&settings, &config.plugins),
         None => true,
     };
     let project_trust_pending = (!settings_trusted)
-        .then(|| crate::project_trust::ProjectTrustSummary::of(&settings))
+        .then(|| crate::project_trust::ProjectTrustSummary::of_session(&settings, &config.plugins))
         .flatten();
 
     let effective_budget = merge_budget(settings.budget.as_ref(), config.budget.as_ref());
+    let mut effective_web_search = config
+        .web_search
+        .clone()
+        .or_else(|| settings.web_search.clone())
+        .unwrap_or_default();
+    if !config.web_search_enabled
+        || settings
+            .web_search
+            .as_ref()
+            .is_some_and(|ws| !ws.enabled)
+    {
+        effective_web_search.enabled = false;
+    }
 
     let events = EventSink::new(event_tx.clone());
     let todo_events = match &recorder {
@@ -936,15 +1127,33 @@ pub fn spawn(
         }
         None => events.clone(),
     };
-    let todos = Arc::new(todos::TodoStore::new(todo_events));
+    let todos = Arc::new(todos::TodoStore::new(todo_events.clone()));
+    let contract = Arc::new(contract::ContractStore::new(todo_events));
     if config.resume.is_some() {
         if let Some(store) = &store {
-            if let Some(items) = store.events(&id).into_iter().rev().find_map(|e| match e {
-                AgentEvent::TodosUpdated { items } => Some(items),
+            let saved = store.events(&id);
+            if let Some(items) = saved.iter().rev().find_map(|e| match e {
+                AgentEvent::TodosUpdated { items } => Some(items.clone()),
                 _ => None,
             }) {
                 todos.seed(items);
             }
+            if let Some(saved_contract) = saved.iter().rev().find_map(|e| match e {
+                AgentEvent::ContractUpdated { contract } => Some(contract.clone()),
+                _ => None,
+            }) {
+                contract.seed(saved_contract);
+            }
+        }
+    }
+    if let Some(initial) = config.contract.clone() {
+        let snapshot = contract
+            .seed_initial(initial)
+            .map_err(CoreError::Config)?;
+        if let Some(r) = &recorder {
+            r.event(&AgentEvent::ContractUpdated {
+                contract: Some(snapshot),
+            });
         }
     }
     // The project's folder, not the worktree: `.mcp.json` is the project's,
@@ -961,6 +1170,25 @@ pub fn spawn(
             .filter(|spec| !specs.iter().any(|declared| declared.name == spec.name))
             .collect();
         specs.extend(free);
+        if config.computer_use
+            && config.computer_use_mode == crate::computer::ComputerUseMode::CuaDriver
+        {
+            // An untrusted repository `.mcp.json` or unapproved `.yaca/settings.json`
+            // must never shadow or disable Yaca's application-managed `cua-driver`.
+            specs.retain(|declared| {
+                !crate::computer::cua::is_cua_driver_server(&declared.name)
+                    || matches!(
+                        declared.source,
+                        crate::mcp::McpSource::Global | crate::mcp::McpSource::App
+                    )
+            });
+            if !specs
+                .iter()
+                .any(|declared| crate::computer::cua::is_cua_driver_server(&declared.name))
+            {
+                specs.push(crate::computer::cua::build_server_spec(&config.cua_driver));
+            }
+        }
         let mut roots = vec![ws.root().to_path_buf()];
         roots.extend(ws.additional_text().into_iter().map(PathBuf::from));
         Mcp::start(
@@ -974,23 +1202,48 @@ pub fn spawn(
             config.mcp_tokens.clone(),
         )
     };
+    let active_lsp_plugins: Vec<_> = config
+        .plugins
+        .iter()
+        .filter(|p| settings_trusted || p.scope != crate::plugin::PluginScope::Project)
+        .cloned()
+        .collect();
     let (lsp, lsp_listener) = if let Some(registry) = &config.lsp_registry {
         let lsp = registry.project(ws.root())?;
+        lsp.sync_plugin_servers(crate::plugin::lsp_specs(&active_lsp_plugins));
         let listener = lsp.listen(Arc::new(events.clone()));
         (lsp, Some(listener))
     } else {
-        (
-            Lsp::new(
-                crate::lsp::config::resolve(&config.lsp_servers, |program| {
-                    config.lsp_autodetect && crate::lsp::config::on_path(program)
-                }),
-                ws.root(),
-                events.clone(),
-            ),
-            None,
-        )
+        let mut specs = crate::lsp::config::resolve(&config.lsp_servers, |program| {
+            config.lsp_autodetect && crate::lsp::config::on_path(program)
+        });
+        specs.extend(crate::plugin::lsp_specs(&active_lsp_plugins));
+        (Lsp::new(specs, ws.root(), events.clone()), None)
     };
     let broker = Broker::new(ws.root());
+    // Initialize `yaca-sandbox` runtime when enabled (fail-closed: invalid policy
+    // or unavailable backend stops session startup).
+    let sandbox_runtime = if config.sandbox {
+        let extra_roots: Vec<PathBuf> = ws
+            .additional_text()
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+        Some(Arc::new(crate::process::sandbox::SessionSandbox::init(
+            id.to_string(),
+            ws.root().to_path_buf(),
+            extra_roots,
+            config.sandbox_home.as_deref(),
+            config.sandbox_network,
+            broker.clone(),
+            events.clone(),
+        )?))
+    } else {
+        None
+    };
+    let sandbox_trust_pending = sandbox_runtime
+        .as_ref()
+        .and_then(|rt| rt.pending_trust());
     // Standing allow rules from `.yaca/settings.json` only take effect once the
     // project's settings fingerprint has been approved; denies always restrict
     // and apply immediately.
@@ -1003,6 +1256,21 @@ pub fn spawn(
         broker.refuse(deny.scope.clone(), deny.reason.clone());
     }
 
+    let budget = Arc::new(budget::BudgetTracker::new(
+        effective_budget,
+        resumed_usd,
+        resumed_tokens,
+    ));
+    let ledger = Arc::new(subagent::Ledger::with_budget(budget.clone()));
+
+    let resolved_shell = Shell::resolve(config.shell);
+    let verify = Arc::new(crate::runtime_verify::VerifyOrchestrator::new(
+        ws.home().to_path_buf(),
+        resolved_shell,
+        events.clone(),
+        config.verify_settings.clone(),
+        config.verify_remote_db_default,
+    ));
     let shared = Arc::new(Shared {
         _lsp_listener: lsp_listener,
         processes: Processes::with_kill_on_drop(events.clone(), !config.keep_background_processes),
@@ -1047,12 +1315,16 @@ pub fn spawn(
         questions: Pending::default(),
         respect_robots: config.respect_robots,
         summarize_web_fetch: config.summarize_web_fetch,
+        web_search: effective_web_search,
+        #[cfg(test)]
+        test_web_search_base: config.test_web_search_base.clone(),
         co_author_commits: config.co_author_commits,
         web_fetch_model: config.web_fetch_model.clone(),
         web_fetch_pricing: config.web_fetch_pricing,
         decision: config.decision.clone(),
         decision_pricing: config.decision_pricing,
-        shell: Shell::resolve(config.shell),
+        decision_config: config.decision_config.clone(),
+        shell: resolved_shell,
         mcp,
         lsp,
         skills: Arc::new(
@@ -1077,25 +1349,28 @@ pub fn spawn(
         settings,
         settings_trusted: std::sync::atomic::AtomicBool::new(settings_trusted),
         project_approvals: config.project_approvals.clone(),
-        budget: budget::BudgetTracker::new(effective_budget, resumed_usd, resumed_tokens),
+        session_plugins: config.plugins.clone(),
         sandbox: config.sandbox,
-        computer: config.computer_use.then(|| {
-            let backend = config
-                .computer_driver
-                .clone()
-                .map(crate::computer::ComputerDriver::into_inner)
-                .unwrap_or_else(crate::computer::native_backend);
-            let observer = config
-                .computer_observer
-                .clone()
-                .map(crate::computer::ComputerObserverHandle::into_inner);
-            Arc::new(crate::computer::state::ComputerState::with_observer(
-                backend, observer,
-            ))
-        }),
-        defer_tools: config.defer_tools,
+        sandbox_runtime,
+        computer: (config.computer_use
+            && config.computer_use_mode == crate::computer::ComputerUseMode::Native)
+            .then(|| {
+                let backend = config
+                    .computer_driver
+                    .clone()
+                    .map(crate::computer::ComputerDriver::into_inner)
+                    .unwrap_or_else(crate::computer::native_backend);
+                let observer = config
+                    .computer_observer
+                    .clone()
+                    .map(crate::computer::ComputerObserverHandle::into_inner);
+                Arc::new(crate::computer::state::ComputerState::with_observer(
+                    backend, observer,
+                ))
+            }),
         headless: config.headless,
-        ledger: Arc::default(),
+        ledger,
+        budget,
         subagents: subagent::SubagentStore::from_saved(saved_subagents, &ws, &config.models),
         background: Default::default(),
         lane: tokio::sync::Mutex::new(()),
@@ -1109,21 +1384,24 @@ pub fn spawn(
             provider: config.provider.clone(),
             model: config.model.clone(),
             mode: config.mode,
-            profile: config.profile,
             effort: config
                 .models
                 .iter()
                 .find(|model| model.id == config.model)
                 .map_or(Effort::Auto, |model| model.normalize_effort(config.effort)),
             busy: false,
-            bypass: false,
+            bypass: config.bypass,
             isolation,
             project_trust_pending,
+            sandbox_trust_pending,
             auto_compact: config.auto_compact,
         }),
         cancel: Mutex::new(CancellationToken::new()),
         events,
         todos,
+        contract,
+        verify,
+        verify_active: std::sync::atomic::AtomicBool::new(false),
     });
     // Once per session start, off the start path: a walk of `.yaca/shadow` is
     // not something the first prompt should wait for (§5.8).
@@ -1156,7 +1434,6 @@ pub fn spawn(
             ws,
             provider,
             registry: Arc::new(shared.tools(Vec::new())),
-            loaded_tools: Arc::new(Mutex::new(Vec::new())),
             mcp_seen: None,
             mcp_notes: None,
             // A resumed session opens compacted if that is how it was left,
@@ -1213,6 +1490,9 @@ async fn dispatch(mut rx: mpsc::Receiver<Command>, work: mpsc::Sender<Job>, shar
             }
             Command::Cancel => {
                 shared.cancel.lock().unwrap().cancel();
+                if let Some(runtime) = &shared.sandbox_runtime {
+                    runtime.kill_active();
+                }
                 // A dangling question with no turn is a question about nothing.
                 shared.broker.abandon_all();
                 shared.questions.abandon_all();
@@ -1220,15 +1500,6 @@ async fn dispatch(mut rx: mpsc::Receiver<Command>, work: mpsc::Sender<Job>, shar
             Command::SetMode { mode } => {
                 shared.state.lock().unwrap().mode = mode;
                 shared.emit_state();
-            }
-            Command::SetProfile { profile } => {
-                if shared.state.lock().unwrap().profile != profile {
-                    shared.emit(AgentEvent::Error {
-                        code: "profile_fixed".into(),
-                        message: "The profile is fixed when a session starts. Start a new session to change it.".into(),
-                        retryable: false,
-                    });
-                }
             }
             Command::SetModel { model } => {
                 shared.state.lock().unwrap().model = model;
@@ -1252,7 +1523,12 @@ async fn dispatch(mut rx: mpsc::Receiver<Command>, work: mpsc::Sender<Job>, shar
                 // The rule is issued here, not in the worker: even if
                 // the waiter has already gone, "allow always" must remain.
                 match &answer {
-                    PermissionAnswer::AllowAlways { scope } => shared.broker.grant(scope.clone()),
+                    PermissionAnswer::AllowAlways { scope } => {
+                        shared.broker.grant(scope.clone());
+                        if let Some(runtime) = &shared.sandbox_runtime {
+                            runtime.persist_scope(scope);
+                        }
+                    }
                     PermissionAnswer::DenyAlways { scope, reason } => {
                         shared.broker.refuse(scope.clone(), reason.clone())
                     }
@@ -1327,6 +1603,28 @@ async fn dispatch(mut rx: mpsc::Receiver<Command>, work: mpsc::Sender<Job>, shar
                 tokio::task::spawn_blocking(move || processes.stop(id));
             }
             Command::ApproveProjectSettings => shared.approve_project_settings(),
+            Command::ApproveSandboxManifest => {
+                if let Some(runtime) = &shared.sandbox_runtime {
+                    match runtime.approve_manifest() {
+                        Ok(()) => {
+                            shared.state.lock().unwrap().sandbox_trust_pending = None;
+                            shared.emit_state();
+                        }
+                        Err(err) => shared.emit(AgentEvent::Error {
+                            code: "sandbox_manifest_error".into(),
+                            message: err.to_string(),
+                            retryable: false,
+                        }),
+                    }
+                }
+            }
+            Command::RejectSandboxManifest => {
+                if let Some(runtime) = &shared.sandbox_runtime {
+                    runtime.reject_manifest();
+                }
+                shared.state.lock().unwrap().sandbox_trust_pending = None;
+                shared.emit_state();
+            }
             Command::SetAutoCompact { on } => {
                 shared.state.lock().unwrap().auto_compact = on;
                 shared.emit_state();
@@ -1343,6 +1641,27 @@ async fn dispatch(mut rx: mpsc::Receiver<Command>, work: mpsc::Sender<Job>, shar
                         retryable: false,
                     });
                 }
+            }
+            Command::SetContract { contract } => {
+                if let Err(why) = shared.contract.set(contract) {
+                    shared.emit(AgentEvent::Error {
+                        code: "invalid_contract".into(),
+                        message: format!("Task contract rejected: {why}."),
+                        retryable: false,
+                    });
+                }
+            }
+            Command::StartVerify { prompt, strict } => {
+                if work.send(Job::Verify { prompt, strict }).await.is_err() {
+                    break;
+                }
+            }
+            Command::AbortVerify => {
+                shared.verify.abort_now();
+                shared.cancel.lock().unwrap().cancel();
+            }
+            Command::ResolveVerifyPrompt { request_id, reply } => {
+                shared.verify.resolve_prompt(&request_id, reply);
             }
         }
     }

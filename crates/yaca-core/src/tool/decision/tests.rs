@@ -130,7 +130,7 @@ fn it_is_offered_only_where_it_was_added() {
     assert!(with.names().any(|n| n == "Decision"));
     // Read-only: offered in Plan as well as Agent.
     assert!(with
-        .schemas(crate::intent::Intent::Plan, crate::profile::Profile::Code)
+        .schemas(crate::intent::Intent::Plan)
         .iter()
         .any(|s| s.name == "Decision"));
 }
@@ -200,6 +200,8 @@ async fn a_pending_typed_request_can_be_cancelled_or_time_out_without_chat_retry
                     base_url: format!("http://{}", listener.local_addr().unwrap()),
                     headers: Default::default(),
                     models: Vec::new(),
+                    openrouter_routing: None,
+                    priority_paygo: false,
                 },
                 None,
             ))),

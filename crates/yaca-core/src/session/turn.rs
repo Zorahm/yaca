@@ -44,6 +44,12 @@ const SILENT_TURN_RETRY: &str =
     "[Empty response] You ended your turn without text or tool calls. \
      Continue working on the task, or provide your final answer.";
 
+const CONTEXT_BUDGET_SYNTHESIS: &str =
+    "[Context budget reached] Context usage is near the model's window limit, \
+     so tools are disabled for this final step. Synthesize a complete, clear \
+     answer from the information already gathered and include source URLs \
+     for facts taken from web results.";
+
 /// Maximum automatic retries when a provider stream drops mid-response with a
 /// retryable transport/server error.
 const MAX_STREAM_RETRIES: u32 = 2;
@@ -61,6 +67,10 @@ enum End {
     OutOfSteps(u32),
     /// A configured USD or token budget cap was reached.
     BudgetExceeded(String),
+    /// Contract `done_when` checks still failed after the maximum auto-returns.
+    ContractFailed(String),
+    /// A Yaca Verify session completed with a deterministic verdict.
+    VerifyCompleted(crate::runtime_verify::VerifyStatus),
     /// The model answered with no text and no call: reasoning alone, or nothing.
     Silent(StopReason),
 }
@@ -71,9 +81,6 @@ pub(super) struct Worker {
     /// The core's tools and those of the MCP servers, as of the start of the
     /// turn ([`Worker::take_mcp`]).
     pub(super) registry: Arc<ToolRegistry>,
-    /// Deferred tool names activated via `ToolSearch` in this session, in
-    /// activation order so provider prefix caches remain valid.
-    pub(super) loaded_tools: Arc<std::sync::Mutex<Vec<String>>>,
     /// The state of the MCP servers `registry` was built from. `None` until
     /// the first turn.
     pub(super) mcp_seen: Option<u64>,
@@ -171,6 +178,27 @@ impl Worker {
                     self.start(token);
                     self.edit_summary(text);
                 }
+                Job::Verify { prompt, strict } => {
+                    self.start(token.clone());
+                    let opening = match self.start_verify_session(prompt, strict, &token).await {
+                        Ok((msg, _)) => Some(msg),
+                        Err(err) => {
+                            self.emit(AgentEvent::Error {
+                                code: "verify_start_failed".into(),
+                                message: err,
+                                retryable: false,
+                            });
+                            None
+                        }
+                    };
+                    if let Some(msg) = opening {
+                        self.run_turn_with_verify(msg, token, &mut inbox).await;
+                        self.save_isolated_work("Yaca Verify fixes".into()).await;
+                    } else {
+                        self.finish_verify_session(crate::runtime_verify::VerifyStatus::Aborted)
+                            .await;
+                    }
+                }
             }
 
             self.set_busy(false);
@@ -219,6 +247,67 @@ impl Worker {
         self.shared.emit(event);
     }
 
+    async fn run_turn_with_verify(
+        &mut self,
+        opening_text: String,
+        cancel: CancellationToken,
+        inbox: &mut Inbox,
+    ) {
+        use crate::runtime_verify::VerifyStatus;
+
+        let turn_id = TurnId::new();
+        let opening = Message::user_text(opening_text);
+        let end = self
+            .steps(&turn_id, String::new(), Vec::new(), &cancel, inbox, Some(opening))
+            .await;
+
+        self.shared.background.stop(&cancel).await;
+        self.settle_subagents();
+
+        let status = match &end {
+            End::VerifyCompleted(st) => *st,
+            End::Cancelled => VerifyStatus::Aborted,
+            End::Finished(_) => VerifyStatus::Passed,
+            End::Failed(_)
+            | End::OutOfSteps(_)
+            | End::BudgetExceeded(_)
+            | End::ContractFailed(_)
+            | End::Silent(_) => VerifyStatus::Failed,
+        };
+        // Emit VerifyReportReady and VerifyStatusChanged { active: false }
+        // strictly BEFORE TurnFinished / TurnCancelled so subscribers waiting
+        // for turn completion always observe the report first.
+        self.finish_verify_session(status).await;
+
+        match end {
+            End::VerifyCompleted(VerifyStatus::Aborted) | End::Cancelled => {
+                self.emit(AgentEvent::TurnCancelled {
+                    turn_id,
+                    at: TsMillis::now(),
+                });
+            }
+            End::VerifyCompleted(_) | End::Finished(_) => {
+                self.emit(AgentEvent::TurnFinished {
+                    turn_id,
+                    stop_reason: StopReason::EndTurn,
+                    at: TsMillis::now(),
+                });
+            }
+            End::Failed(err) => self.fail_turn(turn_id, err),
+            End::OutOfSteps(max_steps) => self.stop_at_ceiling(turn_id, max_steps),
+            End::BudgetExceeded(reason) => self.stop_at_budget(turn_id, reason),
+            End::ContractFailed(reason) => self.stop_at_contract_gate(turn_id, reason),
+            End::Silent(stop_reason) => self.stop_silent(turn_id, stop_reason),
+        }
+    }
+
+    pub(super) fn caller_for_verify(
+        &self,
+        search_cache: Arc<crate::tool::web_search::TurnSearchCache>,
+    ) -> Caller {
+        self.caller(search_cache)
+    }
+
     async fn run_turn(
         &mut self,
         text: String,
@@ -250,6 +339,12 @@ impl Worker {
             End::Failed(err) => self.fail_turn(turn_id, err),
             End::OutOfSteps(max_steps) => self.stop_at_ceiling(turn_id, max_steps),
             End::BudgetExceeded(reason) => self.stop_at_budget(turn_id, reason),
+            End::ContractFailed(reason) => self.stop_at_contract_gate(turn_id, reason),
+            End::VerifyCompleted(_) => self.emit(AgentEvent::TurnFinished {
+                turn_id,
+                stop_reason: StopReason::EndTurn,
+                at: TsMillis::now(),
+            }),
             End::Silent(stop_reason) => self.stop_silent(turn_id, stop_reason),
         }
     }
@@ -276,6 +371,9 @@ impl Worker {
             return End::Finished(StopReason::EndTurn);
         };
         // Ahead of what the human said: it is what happened before they spoke.
+        if let Some(note) = self.shared.contract.take_model_note() {
+            opening.content.insert(0, note);
+        }
         if let Some(note) = self.shared.todos.take_model_note() {
             opening.content.insert(0, note);
         }
@@ -314,12 +412,15 @@ impl Worker {
         let mut silent_retries = 0u32;
         let mut stream_retries = 0u32;
         let mut retry_note = None;
+        let mut synthesis_only = false;
+        let search_cache = Arc::new(crate::tool::web_search::TurnSearchCache::default());
         // Answers received in this turn, against the ceiling in the settings.
         // A request that was refused and sent again is one answer, not two.
         let max_steps = self.shared.settings.max_steps();
         let mut steps = 0u32;
         let mut repeats = RepeatGuard::default();
         let mut stop_returns = 0u32;
+        let mut contract_returns = 0u32;
         // The route last shown to the human in this turn (`show_route`). Local
         // to the turn, so the next message starts without one and shows its own.
         let mut shown_route: Option<RouteDecision> = None;
@@ -337,23 +438,46 @@ impl Worker {
             // Before every request, not only before the human's message: a
             // turn of many calls fills the window between its steps (§6.1.1).
             self.compact_if_full(turn_id, cancel).await;
+            if steps > 0 && !synthesis_only {
+                if let Some((used_tokens, limit_tokens)) =
+                    self.enforce_tool_context_budget(turn_id, cancel).await
+                {
+                    synthesis_only = true;
+                    retry_note = Some(CONTEXT_BUDGET_SYNTHESIS);
+                    self.emit(AgentEvent::ContextBudgetReached {
+                        used_tokens,
+                        limit_tokens,
+                    });
+                }
+            } else if synthesis_only && retry_note.is_none() {
+                retry_note = Some(CONTEXT_BUDGET_SYNTHESIS);
+            }
 
-            let request = self.build_request(turn_id, retry_note);
+            let request = self.build_request(turn_id, retry_note, !synthesis_only);
             let mut stream = match self.open_stream(request, cancel).await {
                 Ok(s) => s,
                 Err(_) if cancel.is_cancelled() => return End::Cancelled,
                 // The provider measured what the estimate did not. Compacted
                 // and sent again, once: refused again, what is left does not
                 // fit either, and the provider's words are the answer.
-                Err(err)
-                    if err.is_context_overflow()
-                        && !rescued
-                        && self.shared.state.lock().unwrap().auto_compact =>
-                {
+                Err(err) if err.is_context_overflow() && !rescued => {
                     rescued = true;
-                    if compact::plan(&self.history).is_some()
+                    if self.shared.state.lock().unwrap().auto_compact
+                        && compact::plan(&self.history).is_some()
                         && self.compact(cancel, Some(turn_id)).await
                     {
+                        continue;
+                    }
+                    if steps > 0 && !synthesis_only && self.has_tool_results() {
+                        self.emergency_trim_all_tool_results(turn_id);
+                        synthesis_only = true;
+                        retry_note = Some(CONTEXT_BUDGET_SYNTHESIS);
+                        self.emit(AgentEvent::ContextBudgetReached {
+                            used_tokens: self.context_needed(),
+                            limit_tokens: self
+                                .tool_budget_limit()
+                                .unwrap_or_else(|| self.context_max()),
+                        });
                         continue;
                     }
                     return End::Failed(err);
@@ -364,7 +488,7 @@ impl Worker {
             retry_note = None;
 
             let mut acc = Accumulator::new(turn_id.clone());
-            let caller = self.caller();
+            let caller = self.caller(search_cache.clone());
             let mut stream_err = None;
             loop {
                 tokio::select! {
@@ -422,10 +546,19 @@ impl Worker {
             steps += 1;
 
             let pricing = self.pricing_of(done.routed.as_ref());
-            self.usage.record(done.usage, pricing);
-            self.usage
-                .reconcile_cost_for(SpendKind::Main, done.usage, pricing, done.cost);
-            self.shared.budget.record(done.usage, pricing, done.cost);
+            let sub_covered = self.is_subscription_covered(done.routed.as_ref());
+            if sub_covered {
+                self.usage.record_subscription(done.usage);
+            } else {
+                self.usage.record(done.usage, pricing);
+                self.usage
+                    .reconcile_cost_for(SpendKind::Main, done.usage, pricing, done.cost);
+            }
+            self.shared.budget.record(
+                done.usage,
+                if sub_covered { Pricing::default() } else { pricing },
+                if sub_covered { Some(0.0) } else { done.cost },
+            );
             for &(counts, price, cost) in &done.aside_usage {
                 self.usage
                     .record_aside_for(SpendKind::Decision, counts, price);
@@ -449,6 +582,12 @@ impl Worker {
             self.measured = self.history.len();
             // After the answer is in the history: the figure counts it, and
             // the split of the figure (`window`) has to count it too.
+            if let Some(provider) = done.inference_provider {
+                self.emit(AgentEvent::InferenceProvider {
+                    turn_id: turn_id.clone(),
+                    provider,
+                });
+            }
             let usage = self.usage_snapshot();
             self.emit(AgentEvent::UsageUpdated { usage });
 
@@ -502,11 +641,80 @@ impl Worker {
                         }
                         return End::Silent(done.stop_reason);
                     }
+                    let intent = self.shared.state.lock().unwrap().mode.intent();
+                    if intent == crate::intent::Intent::Agent {
+                        match super::contract::run_checks(
+                            &self.shared.contract,
+                            self.ws.as_ref(),
+                            self.shared.shell,
+                            cancel,
+                        )
+                        .await
+                        {
+                            super::contract::GateOutcome::Passed => {}
+                            super::contract::GateOutcome::Cancelled => return End::Cancelled,
+                            super::contract::GateOutcome::Failed {
+                                for_model,
+                                for_human,
+                            } => {
+                                if contract_returns < super::contract::MAX_CONTRACT_RETURNS {
+                                    contract_returns += 1;
+                                    consecutive_output_retries = 0;
+                                    silent_retries = 0;
+                                    self.remember(turn_id, Message::user_text(for_model));
+                                    continue;
+                                }
+                                return End::ContractFailed(for_human);
+                            }
+                        }
+                    }
                     if let Some(back) = self.stop_hooks(&mut stop_returns, cancel).await {
                         consecutive_output_retries = 0;
                         silent_retries = 0;
                         self.remember(turn_id, back);
                         continue;
+                    }
+                    if self
+                        .shared
+                        .verify_active
+                        .load(std::sync::atomic::Ordering::Acquire)
+                    {
+                        use crate::runtime_verify::{RoundVerdict, VerifyStatus};
+                        match self.check_verify_round(None).await {
+                            RoundVerdict::NextRound { feedback, .. } => {
+                                consecutive_output_retries = 0;
+                                silent_retries = 0;
+                                self.remember(turn_id, Message::user_text(feedback));
+                                continue;
+                            }
+                            RoundVerdict::RunStrictVerifier => {
+                                match self.run_strict_verifier(turn_id, cancel).await {
+                                    Ok(()) => return End::VerifyCompleted(VerifyStatus::Passed),
+                                    Err(reason) => {
+                                        match self.check_verify_round(Some(reason)).await {
+                                            RoundVerdict::NextRound { feedback, .. } => {
+                                                consecutive_output_retries = 0;
+                                                silent_retries = 0;
+                                                self.remember(
+                                                    turn_id,
+                                                    Message::user_text(feedback),
+                                                );
+                                                continue;
+                                            }
+                                            RoundVerdict::Complete { status, .. } => {
+                                                return End::VerifyCompleted(status);
+                                            }
+                                            RoundVerdict::RunStrictVerifier => {
+                                                return End::VerifyCompleted(VerifyStatus::Failed);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            RoundVerdict::Complete { status, .. } => {
+                                return End::VerifyCompleted(status);
+                            }
+                        }
                     }
                     return End::Finished(done.stop_reason);
                 }
@@ -525,7 +733,10 @@ impl Worker {
             consecutive_output_retries = 0;
             silent_retries = 0;
 
-            let results = self.caller().run_batch(turn_id, &done.calls, cancel).await;
+            let results = self
+                .caller(search_cache.clone())
+                .run_batch(turn_id, &done.calls, cancel)
+                .await;
             self.settle_subagents();
             // All results in one message: splitting them across several —
             // would quietly teach the model not to call tools in parallel.
@@ -564,6 +775,9 @@ impl Worker {
                     message.content.push(note);
                 }
                 if let Some(note) = self.shared.todos.take_model_note() {
+                    message.content.push(note);
+                }
+                if let Some(note) = self.shared.contract.take_model_note() {
                     message.content.push(note);
                 }
                 for queued in inbox.messages(&self.shared.queue) {
@@ -607,6 +821,13 @@ impl Worker {
         let session = self.shared.state.lock().unwrap().model.clone();
         self.shared
             .pricing_of(routed, self.shared.model_info(&session).effective_pricing())
+    }
+
+    fn is_subscription_covered(&self, routed: Option<&(String, String)>) -> bool {
+        let provider_id = routed
+            .map(|(provider, _)| provider.as_str())
+            .or(self.shared.settings.provider.as_deref());
+        provider_id == Some(crate::provider::registry::CHATGPT_ID)
     }
 
     /// Background commands that ended on their own since the model last heard
@@ -735,13 +956,18 @@ impl Worker {
             };
             let name = self.ws.display(&path);
             if !picture::is_picture(&path) {
-                // §7.2: an attached file counts as read.
-                self.ws.mark_read(&path);
+                // §7.2: an attached file inside the workspace counts as read.
+                // External files are passed by path only without reading them
+                // into context, so the read-before-edit invariant still holds.
+                if !self.ws.is_outside(&path) {
+                    self.ws.mark_read(&path);
+                }
                 head.push_str(&format!("- {name}\n"));
                 continue;
             }
             // An attached image is the image itself, not a path to go and
             // open: the human put it in front of the model by attaching it.
+            self.ws.allow_external_image(&path);
             match tokio::task::spawn_blocking(move || picture::load(&path)).await {
                 Ok(Ok(picture)) => {
                     head.push_str(&format!("- {name} (image, shown below)\n"));
@@ -765,25 +991,18 @@ impl Worker {
 
     /// Where an attachment is.
     ///
-    /// Inside the project for a file, as for everything the agent reads
-    /// (§8). An image may be anywhere: a screenshot lives on the desktop or
-    /// in a temp folder, and the human pointing at it is the permission. The
-    /// boundary is still held for what the agent reads on its own —
-    /// `ReadImage` stays inside the project.
+    /// Inside the project first, then any existing absolute path on disk: an
+    /// external file or folder dropped by the human is passed to the model by
+    /// its path without loading its contents into context, while images are
+    /// also shown directly.
     pub(super) fn attached(&self, raw: &str) -> Option<PathBuf> {
         if let Ok(path) = self.ws.resolve_existing_inside(raw) {
             return Some(path);
         }
         let path = Path::new(raw);
-        if self.ws.is_chat() {
-            let source = if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                self.ws.home().join(path)
-            };
-            return super::chat_files::copy(&source, self.ws.root()).ok();
-        }
-        (path.is_absolute() && picture::is_picture(path)).then(|| path.to_path_buf())
+        path.is_absolute()
+            .then(|| self.ws.resolve_existing(raw).ok())
+            .flatten()
     }
 
     /// Takes the MCP servers' tools as they are now, if anything about the
@@ -812,16 +1031,26 @@ impl Worker {
         self.request_head = None;
     }
 
-    fn build_request(&mut self, turn_id: &TurnId, retry_note: Option<&str>) -> ProviderRequest {
+    fn build_request(
+        &mut self,
+        turn_id: &TurnId,
+        retry_note: Option<&str>,
+        allow_tools: bool,
+    ) -> ProviderRequest {
         let state = self.shared.state.lock().unwrap().clone();
         let info = self.shared.model_info(&state.model);
         let intent = state.mode.intent();
-        let head = self.head(intent, state.profile);
-        let (system, tools, fingerprint) = (
-            head.system.clone(),
-            head.tools.clone(),
-            head.fingerprint.clone(),
-        );
+        let head = self.head(intent);
+        let (system, tools, fingerprint) = if allow_tools {
+            (
+                head.system.clone(),
+                head.tools.clone(),
+                head.fingerprint.clone(),
+            )
+        } else {
+            let fp = super::binding::fingerprint(&state.model, &head.system, &[]);
+            (head.system.clone(), Vec::new(), fp)
+        };
         // Before the history is copied: a prefix that moved takes the
         // reasoning bound to the old one with it.
         self.rebind(turn_id, fingerprint);
@@ -878,11 +1107,10 @@ impl Worker {
     }
 
     /// The agent as the one making calls (`calls`).
-    fn caller(&self) -> Caller {
+    fn caller(&self, search_cache: Arc<crate::tool::web_search::TurnSearchCache>) -> Caller {
         Caller {
             shared: self.shared.clone(),
             registry: self.registry.clone(),
-            loaded_tools: self.loaded_tools.clone(),
             ws: self.ws.clone(),
             provider: self.provider.clone(),
             instructions: self.instructions.clone(),
@@ -892,6 +1120,7 @@ impl Worker {
             mcp_notes: self.mcp_notes.clone(),
             under: None,
             model: ModelPick::Default,
+            search_cache,
         }
     }
 
@@ -962,8 +1191,16 @@ impl Worker {
     }
 
     /// Records any partial usage/cost accumulated before a stream error or
-    /// cancellation so the usage meter and budget caps never lose billed tokens.
+    /// cancellation and closes any in-progress `ToolCallPreparing` rows so
+    /// mid-stream retries or cancellations never leave orphan rows in the feed.
     fn record_partial_usage(&mut self, acc: Accumulator) {
+        for call_id in acc.preparing_call_ids() {
+            self.emit(AgentEvent::ToolCallDenied {
+                call_id,
+                reason: None,
+                stopped: true,
+            });
+        }
         let partial = acc.finish();
         let has_usage = partial.usage.input > 0
             || partial.usage.output > 0
@@ -975,12 +1212,19 @@ impl Worker {
         }
         if has_usage {
             let pricing = self.pricing_of(partial.routed.as_ref());
-            self.usage.record(partial.usage, pricing);
-            self.usage
-                .reconcile_cost_for(SpendKind::Main, partial.usage, pricing, partial.cost);
-            self.shared
-                .budget
-                .record(partial.usage, pricing, partial.cost);
+            let sub_covered = self.is_subscription_covered(partial.routed.as_ref());
+            if sub_covered {
+                self.usage.record_subscription(partial.usage);
+            } else {
+                self.usage.record(partial.usage, pricing);
+                self.usage
+                    .reconcile_cost_for(SpendKind::Main, partial.usage, pricing, partial.cost);
+            }
+            self.shared.budget.record(
+                partial.usage,
+                if sub_covered { Pricing::default() } else { pricing },
+                if sub_covered { Some(0.0) } else { partial.cost },
+            );
         }
         for &(counts, price, cost) in &partial.aside_usage {
             self.usage
@@ -996,6 +1240,19 @@ impl Worker {
     fn stop_at_budget(&self, turn_id: TurnId, message: String) {
         self.emit(AgentEvent::Error {
             code: "budget_exceeded".to_string(),
+            message,
+            retryable: false,
+        });
+        self.emit(AgentEvent::TurnFinished {
+            turn_id,
+            stop_reason: StopReason::Failed,
+            at: TsMillis::now(),
+        });
+    }
+
+    fn stop_at_contract_gate(&self, turn_id: TurnId, message: String) {
+        self.emit(AgentEvent::Error {
+            code: "contract_gate_failed".to_string(),
             message,
             retryable: false,
         });

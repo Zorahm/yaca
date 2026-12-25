@@ -84,7 +84,8 @@
 /* --- signs --------------------------------------------------------------- */
 
 /* The mark at the left of an action row: what kind of thing it did. While the
-   action is running it is replaced by a spinner (see `Spinner`). */
+   action is running it keeps its glyph, thinned (`.sign-live`); the caption
+   shimmers instead (see `.text-shimmer` in `tokens.css`). */
 .sign {
   position: relative;
   display: inline-grid;
@@ -102,6 +103,13 @@
 /* Refused, denied or stopped: the sign stays, the ink is thinned. */
 .sign-refused {
   opacity: 0.45;
+}
+
+/* Running right now: the glyph stays, thinned — what kind of thing is
+   happening is still worth seeing; the shimmer in the caption says "live". */
+.sign-live {
+  opacity: 0.6;
+  color: var(--accent-ink);
 }
 
 /* Running right now: a ring with one bright arc, same 14 px box as a sign. */
@@ -372,6 +380,52 @@
   background: var(--accent-soft);
 }
 
+/* Inline clickable workspace file mention (`[path](file:///...)`). */
+.file-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 0 4px 0 3px;
+  margin: 0 1px;
+  border-radius: 4px;
+  color: var(--accent-ink);
+  font-weight: 500;
+  line-height: 1.4;
+  vertical-align: -0.15em;
+  text-align: start;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.file-link:hover {
+  background: var(--accent-soft);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.file-link-static {
+  cursor: default;
+}
+
+.file-link-static:hover {
+  background: transparent;
+  text-decoration: none;
+}
+
+.file-link-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--accent-ink);
+  opacity: 0.9;
+}
+
+.file-link-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* --- §5.4 action group --------------------------------------------------- */
 
 /* The summary is a quiet, borderless single line in the flow of the feed.
@@ -415,10 +469,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.shimmer {
-  animation: yacaShimmer 1.8s ease-in-out infinite;
 }
 
 .group-failed {
@@ -539,10 +589,49 @@
   white-space: nowrap;
 }
 
+.row-caption-image {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+}
+
+.row-caption-image > .row-verb {
+  flex: none;
+  white-space: pre;
+}
+
 /* The file name inside a caption is set heavier (§5.4). */
 .row-name {
   font-weight: 500;
   color: var(--ink);
+}
+
+.row-range {
+  margin-inline-start: 6px;
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.row-name-image {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  margin-inline-start: 2px;
+}
+
+.row-image-icon {
+  flex: none;
+  color: var(--accent-ink);
+}
+
+.row-name-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* The words around a file's name are service text: a tone quieter, so the
@@ -562,7 +651,8 @@
   cursor: pointer;
 }
 
-.row-name-open:hover {
+.row-name-open:not(.row-name-image):hover,
+.row-name-open.row-name-image:hover .row-name-label {
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
@@ -953,7 +1043,20 @@
 }
 
 .cmd-output-error {
-  border-color: color-mix(in srgb, var(--err) 40%, var(--line));
+  border-color: color-mix(in srgb, var(--err) 48%, var(--line));
+}
+
+.cmd-output-error .cmd-output-head {
+  border-bottom-color: color-mix(in srgb, var(--err) 28%, var(--line));
+}
+
+.cmd-output-error .cmd-output-label {
+  color: var(--err);
+}
+
+.row-error-message {
+  color: var(--err);
+  font-weight: 500;
 }
 
 .cmd-output-head {
@@ -1209,6 +1312,49 @@ button.todo-mark:hover {
 
 .todo-now .todo-text {
   font-weight: 600;
+}
+.todo-dots circle {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+/* A clockwise wave around the 2x2 grid; the grid itself never turns. */
+.todo-dots-live circle {
+  animation: yacaTodoDot 1.28s ease-in-out infinite;
+}
+
+.todo-dots-live circle:nth-child(2) {
+  animation-delay: 0.32s;
+}
+
+.todo-dots-live circle:nth-child(4) {
+  animation-delay: 0.64s;
+}
+
+.todo-dots-live circle:nth-child(3) {
+  animation-delay: 0.96s;
+}
+
+@keyframes yacaTodoDot {
+  0%,
+  100% {
+    opacity: 0.22;
+    transform: scale(0.85);
+  }
+  25% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  60% {
+    opacity: 0.22;
+    transform: scale(0.85);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .todo-dots-live circle {
+    animation: none;
+  }
 }
 
 .todo-controls {
@@ -1913,22 +2059,61 @@ button.todo-mark:hover {
   font-variant-numeric: tabular-nums;
 }
 
+.turn-provider {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--sunk);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 17px;
+  white-space: nowrap;
+}
+
 .feed-processes {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-m);
+  padding: 2px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
   background: transparent;
-  color: var(--faint);
+  color: var(--muted);
   font-size: var(--text-xs);
+  line-height: 17px;
   white-space: nowrap;
 }
 
 .feed-processes:hover {
+  border-color: var(--line-strong);
   background: var(--sunk);
   color: var(--ink);
+}
+
+.feed-processes:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* One live line while a request waits to be sent again; gone as soon as
+   anything arrives. */
+.retry-live {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-xs);
+  line-height: 21px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.error-attempts {
+  display: grid;
+  gap: 2px;
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
 }
 
 .divider {

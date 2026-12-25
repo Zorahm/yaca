@@ -6,12 +6,37 @@
  * injecting HTML. A fenced block can end at EOF while a reply streams in.
  */
 
+import { extractFrontmatter, type FrontmatterObject } from "./frontmatter";
+import {
+  BLOCK_HTML_TAG,
+  DROPPED_HTML_TAGS,
+  HTML_HR,
+  IGNORED_VOID_TAGS,
+  PAIRED_INLINE_TAG_MAP,
+  TRANSPARENT_INLINE_TAGS,
+  decodeEntity,
+  decodeHtmlEntities,
+  findClosingTag,
+  matchOpenTag,
+  parseHtmlAlign,
+} from "./markdownHtml";
 import { type Align, parseTable } from "./markdownTable";
+
+export type InlineTag =
+  | "strong"
+  | "em"
+  | "del"
+  | "sub"
+  | "sup"
+  | "kbd"
+  | "mark"
+  | "u"
+  | "small";
 
 export type Inline =
   | { t: "text"; v: string }
   | { t: "code"; v: string }
-  | { t: "strong" | "em" | "del"; c: Inline[] }
+  | { t: InlineTag; c: Inline[] }
   | { t: "link"; href: string; title: string; c: Inline[] }
   | { t: "image"; src: string; alt: string }
   | { t: "br" };
@@ -23,10 +48,13 @@ export type ListItem = {
 };
 
 export type Block =
-  | { t: "heading"; level: number; id: string; c: Inline[] }
-  | { t: "para"; c: Inline[] }
+  | { t: "frontmatter"; raw: string; data: FrontmatterObject | null }
+  | { t: "heading"; level: number; id: string; c: Inline[]; align?: Align }
+  | { t: "para"; c: Inline[]; align?: Align }
   | { t: "code"; info: string; text: string }
   | { t: "quote"; blocks: Block[] }
+  | { t: "container"; align?: Align; blocks: Block[] }
+  | { t: "details"; open: boolean; summary: Inline[]; blocks: Block[] }
   | { t: "list"; ordered: boolean; start: number; loose: boolean; items: ListItem[] }
   | { t: "table"; aligns: Align[]; header: Inline[][]; rows: Inline[][][] }
   | { t: "hr" };
@@ -35,9 +63,15 @@ type Refs = Map<string, { href: string; title: string }>;
 
 export function parseMarkdown(source: string): Block[] {
   const lines = source.replace(/\r\n?/g, "\n").replace(/^\uFEFF/, "").split("\n");
+  const frontmatter = extractFrontmatter(lines);
+  const bodyLines = frontmatter ? frontmatter.rest : lines;
   const refs: Refs = new Map();
   const slugs = new Map<string, number>();
-  return parseBlocks(stripDefinitions(lines, refs), refs, slugs);
+  const blocks = parseBlocks(stripDefinitions(bodyLines, refs), refs, slugs);
+  if (frontmatter) {
+    blocks.unshift({ t: "frontmatter", raw: frontmatter.raw, data: frontmatter.data });
+  }
+  return blocks;
 }
 
 // --- blocks ---------------------------------------------------------------
@@ -89,7 +123,8 @@ function indentOf(line: string): number {
 /** A line that begins a block of its own, so a paragraph cannot run into it. */
 function interrupts(lines: string[], at: number): boolean {
   const line = lines[at];
-  if (FENCE.test(line) || HR.test(line) || QUOTE.test(line)) return true;
+  if (FENCE.test(line) || HR.test(line) || QUOTE.test(line) || HTML_HR.test(line)) return true;
+  if (BLOCK_HTML_TAG.test(line) || /^ {0,3}<!--/.test(line)) return true;
   const heading = ATX.exec(line);
   if (heading) return true;
   const marker = MARKER.exec(line);
@@ -141,6 +176,21 @@ function parseBlocks(lines: string[], refs: Refs, slugs: Map<string, number>): B
       while (i < lines.length && !lines[i].includes("-->")) i += 1;
       i += 1;
       continue;
+    }
+
+    if (HTML_HR.test(line)) {
+      out.push({ t: "hr" });
+      i += 1;
+      continue;
+    }
+
+    if (BLOCK_HTML_TAG.test(line)) {
+      const htmlBlock = parseHtmlBlock(lines, i, refs, slugs);
+      if (htmlBlock) {
+        if (htmlBlock.block) out.push(htmlBlock.block);
+        i = htmlBlock.end;
+        continue;
+      }
     }
 
     const heading = ATX.exec(line);
@@ -219,16 +269,134 @@ function parseBlocks(lines: string[], refs: Refs, slugs: Map<string, number>): B
   return out;
 }
 
-function headingOf(level: number, text: string, refs: Refs, slugs: Map<string, number>): Block {
-  const base = slugOf(text);
+function isBlankTextNode(node: Inline): boolean {
+  return node.t === "text" && node.v.trim() === "";
+}
+
+function trimInlineWhitespace(nodes: Inline[]): Inline[] {
+  let start = 0;
+  let end = nodes.length;
+  while (start < end && isBlankTextNode(nodes[start])) start += 1;
+  while (end > start && isBlankTextNode(nodes[end - 1])) end -= 1;
+  return nodes.slice(start, end);
+}
+
+function headingOf(
+  level: number,
+  text: string,
+  refs: Refs,
+  slugs: Map<string, number>,
+  align?: Align,
+): Block {
+  const c = trimInlineWhitespace(parseInline(text.trim(), refs));
+  const base = slugOf(plainText(c));
   const seen = slugs.get(base) ?? 0;
   slugs.set(base, seen + 1);
   return {
     t: "heading",
     level,
     id: seen === 0 ? base : `${base}-${seen}`,
-    c: parseInline(text.trim(), refs),
+    c,
+    ...(align ? { align } : {}),
   };
+}
+
+/**
+ * Parse a safe block-level HTML element (`<h1>`–`<h6>`, `<p>`, `<div>`,
+ * `<center>`, `<details>`, `<blockquote>`, `<picture>`).
+ */
+function parseHtmlBlock(
+  lines: string[],
+  start: number,
+  refs: Refs,
+  slugs: Map<string, number>,
+): { block: Block | null; end: number } | null {
+  const firstLine = lines[start];
+  const openAt = firstLine.indexOf("<");
+  if (openAt === -1) return null;
+
+  const restText = lines.slice(start).join("\n");
+  const open = matchOpenTag(restText, openAt);
+  if (!open) return null;
+
+  if (open.selfClosing) {
+    const consumedLines = restText.slice(0, open.end).split("\n").length;
+    return { block: null, end: start + consumedLines };
+  }
+
+  const close = findClosingTag(restText, open.end, open.name);
+  if (!close) return null;
+
+  const inner = restText.slice(open.end, close.innerEnd);
+  const trailing = restText.slice(close.end);
+  const endLineOffset = restText.slice(0, close.end).split("\n").length;
+  // Advance past the line holding the closing tag unless trailing text remains.
+  const end = start + endLineOffset;
+  if (trailing.split("\n")[0].trim() !== "") return null;
+
+  const align = parseHtmlAlign(open.attrs);
+
+  if (/^h[1-6]$/.test(open.name)) {
+    const level = Number(open.name[1]);
+    return {
+      block: headingOf(level, inner.trim(), refs, slugs, align),
+      end,
+    };
+  }
+
+  if (open.name === "p" || open.name === "picture") {
+    const trimmed = inner.trim();
+    if (trimmed === "") return { block: null, end };
+    const c = trimInlineWhitespace(parseInline(trimmed, refs));
+    if (c.length === 0) return { block: null, end };
+    return {
+      block: {
+        t: "para",
+        c,
+        ...(align ? { align } : {}),
+      },
+      end,
+    };
+  }
+
+  if (open.name === "center" || open.name === "div") {
+    const effectiveAlign = open.name === "center" ? "center" : align;
+    const innerLines = inner.replace(/^\n+|\n+$/g, "").split("\n");
+    const blocks = parseBlocks(innerLines, refs, slugs);
+    if (blocks.length === 0) return { block: null, end };
+    return {
+      block: { t: "container", ...(effectiveAlign ? { align: effectiveAlign } : {}), blocks },
+      end,
+    };
+  }
+
+  if (open.name === "blockquote") {
+    const innerLines = inner.replace(/^\n+|\n+$/g, "").split("\n");
+    return {
+      block: { t: "quote", blocks: parseBlocks(innerLines, refs, slugs) },
+      end,
+    };
+  }
+
+  if (open.name === "details") {
+    const summaryMatch = /<summary\b[^>]*>([\s\S]*?)<\/summary>/i.exec(inner);
+    const summary = summaryMatch ? parseInline(summaryMatch[1].trim(), refs) : [];
+    const bodyText = summaryMatch
+      ? `${inner.slice(0, summaryMatch.index)}\n${inner.slice(summaryMatch.index + summaryMatch[0].length)}`
+      : inner;
+    const bodyLines = bodyText.replace(/^\n+|\n+$/g, "").split("\n");
+    return {
+      block: {
+        t: "details",
+        open: "open" in open.attrs,
+        summary,
+        blocks: parseBlocks(bodyLines, refs, slugs),
+      },
+      end,
+    };
+  }
+
+  return null;
 }
 
 /** The anchor GitHub gives a heading: lower case, words joined by dashes. */
@@ -330,27 +498,6 @@ function parseList(
 // --- inline ---------------------------------------------------------------
 
 const ESCAPABLE = "\\`*_{}[]()#+-.!|~<>\"'&:/=^$%@,;?";
-const ENTITIES: Record<string, string> = {
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-  nbsp: "\u00a0",
-  copy: "©",
-  hellip: "…",
-  mdash: "—",
-  ndash: "–",
-};
-
-function entity(name: string): string | null {
-  if (name[0] === "#") {
-    const code = name[1] === "x" || name[1] === "X" ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
-    if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return null;
-    return String.fromCodePoint(code);
-  }
-  return ENTITIES[name] ?? null;
-}
 
 const isSpace = (ch: string | undefined) => ch === undefined || /\s/.test(ch);
 const isWord = (ch: string | undefined) => ch !== undefined && /[\p{L}\p{N}]/u.test(ch);
@@ -392,7 +539,7 @@ export function parseInline(text: string, refs: Refs = new Map()): Inline[] {
 
     if (ch === "&") {
       const m = /^&(#[xX]?[0-9a-fA-F]+|[a-zA-Z]+);/.exec(text.slice(i, i + 12));
-      const decoded = m ? entity(m[1]) : null;
+      const decoded = m ? decodeEntity(m[1]) : null;
       if (m && decoded !== null) {
         buf += decoded;
         i += m[0].length;
@@ -451,6 +598,11 @@ export function parseInline(text: string, refs: Refs = new Map()): Inline[] {
     }
 
     if (ch === "<") {
+      if (text.startsWith("<!--", i)) {
+        const end = text.indexOf("-->", i + 4);
+        i = end === -1 ? text.length : end + 3;
+        continue;
+      }
       const auto = /^<((?:https?:\/\/|mailto:)[^\s<>]+)>/.exec(text.slice(i));
       if (auto) {
         flush();
@@ -470,6 +622,76 @@ export function parseInline(text: string, refs: Refs = new Map()): Inline[] {
         out.push({ t: "br" });
         i += /^<br\s*\/?>/i.exec(text.slice(i))![0].length;
         continue;
+      }
+
+      const closeTag = /^<\/([a-zA-Z][a-zA-Z0-9-]*)\s*>/.exec(text.slice(i));
+      if (closeTag && TRANSPARENT_INLINE_TAGS.has(closeTag[1].toLowerCase())) {
+        i += closeTag[0].length;
+        continue;
+      }
+
+      const open = matchOpenTag(text, i);
+      if (open) {
+        if (IGNORED_VOID_TAGS.has(open.name)) {
+          i = open.end;
+          continue;
+        }
+        if (TRANSPARENT_INLINE_TAGS.has(open.name)) {
+          i = open.end;
+          continue;
+        }
+        if (open.name === "img") {
+          const src = open.attrs.src ?? "";
+          const alt = open.attrs.alt ?? open.attrs.title ?? "";
+          if (src || alt) {
+            flush();
+            out.push({ t: "image", src, alt });
+          }
+          i = open.end;
+          continue;
+        }
+        if (DROPPED_HTML_TAGS.has(open.name)) {
+          const close = open.selfClosing ? null : findClosingTag(text, open.end, open.name);
+          i = close ? close.end : open.end;
+          continue;
+        }
+        if (open.name === "a" && !open.selfClosing) {
+          const close = findClosingTag(text, open.end, "a");
+          if (close) {
+            const inner = parseInline(text.slice(open.end, close.innerEnd), refs);
+            const href = open.attrs.href ?? "";
+            flush();
+            if (href && isSafeHref(href)) {
+              out.push({ t: "link", href, title: open.attrs.title ?? "", c: inner });
+            } else {
+              out.push(...inner);
+            }
+            i = close.end;
+            continue;
+          }
+        }
+        if (open.name === "code" && !open.selfClosing) {
+          const close = findClosingTag(text, open.end, "code");
+          if (close) {
+            flush();
+            out.push({
+              t: "code",
+              v: decodeHtmlEntities(text.slice(open.end, close.innerEnd)),
+            });
+            i = close.end;
+            continue;
+          }
+        }
+        const mapped = PAIRED_INLINE_TAG_MAP[open.name];
+        if (mapped && !open.selfClosing) {
+          const close = findClosingTag(text, open.end, open.name);
+          if (close) {
+            flush();
+            out.push({ t: mapped, c: parseInline(text.slice(open.end, close.innerEnd), refs) });
+            i = close.end;
+            continue;
+          }
+        }
       }
     }
 
@@ -669,6 +891,15 @@ export function plainText(inline: Inline[]): string {
       }
     })
     .join("");
+}
+
+/** Reject active URL schemes (`javascript:`, `vbscript:`, `data:`) in HTML links. */
+function isSafeHref(href: string): boolean {
+  const trimmed = href.trim();
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    return isOpenable(trimmed);
+  }
+  return true;
 }
 
 /** Links the panel will hand to the system: web and mail only. */

@@ -131,6 +131,7 @@
     <string name="scope_command_prefix">以 %1$s 开头的命令</string>
     <string name="scope_domain">来自 %1$s 的所有内容</string>
     <string name="scope_mcp_server">所有对 %1$s 的调用</string>
+    <string name="scope_sandbox_git_branch">推送到分支 %1$s</string>
     <string name="kind_run_command">运行命令</string>
     <string name="kind_delete_file">删除文件</string>
     <string name="kind_delete_directory">删除文件夹</string>
@@ -140,6 +141,8 @@
     <string name="kind_mcp_write">修改工具服务器上的数据</string>
     <string name="kind_read_file">读取受保护的文件</string>
     <string name="kind_computer_use">与桌面交互</string>
+    <string name="kind_sandbox_network">从沙箱访问网络</string>
+    <string name="kind_sandbox_git_push">从沙箱推送分支</string>
     <string name="invariant_git_commit">提交到 git。每次都会询问，且不会记住。</string>
     <string name="invariant_git_push">推送到远程。每次都会询问，且不会记住。</string>
     <string name="invariant_git_unresolved">git 存在未解决的冲突。每次都会询问。</string>

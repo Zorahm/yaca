@@ -27,6 +27,8 @@ pub mod change;
 pub mod checkpoint;
 pub mod command;
 pub mod computer;
+pub mod contract;
+pub mod decision;
 pub mod error;
 pub mod event;
 pub mod id;
@@ -45,13 +47,13 @@ pub mod permission;
 pub mod picture;
 pub mod plugin;
 pub mod process;
-pub mod profile;
 pub mod project;
 pub mod project_trust;
 pub mod provider;
 pub mod question;
 pub mod reasoning;
 pub mod router;
+pub mod runtime_verify;
 pub mod secrets;
 pub mod sent;
 pub mod session;
@@ -74,6 +76,10 @@ mod testutil;
 pub use change::ChangeKind;
 pub use checkpoint::{CheckpointChange, CheckpointReason, CheckpointSummary, Checkpoints};
 pub use command::Command;
+pub use computer::{ComputerUseMode, CuaDriverConfig, CuaDriverStatus};
+pub use contract::{
+    ContractCheck, ContractCheckResult, ContractCheckStatus, ContractState, TaskContract,
+};
 pub use error::{CoreError, ProviderError, ToolError};
 pub use event::{AgentEvent, SessionState, StopReason};
 pub use id::CheckpointId;
@@ -82,10 +88,15 @@ pub use isolation::Isolation;
 pub use lsp::{LspServerSettings, LspServerSummary, LspStatus};
 pub use mcp::{McpServerSettings, McpServerSummary, McpStatus};
 pub use permission::{PermissionAnswer, PermissionKind, PermissionRequest, ScopeKey};
+pub use process::sandbox::{sandbox_status, NetworkMode, SandboxStatus, SandboxTrustPending};
 pub use process::shell::ShellChoice;
 pub use process::{ProcessId, ProcessState, ProcessSummary};
-pub use profile::Profile;
 pub use project_trust::ProjectTrustSummary;
+pub use runtime_verify::{
+    VerifyArtifact, VerifyArtifactKind, VerifyCheckItem, VerifyDbDecision, VerifyEnvPolicy,
+    VerifyPromptKind, VerifyPromptReply, VerifyPromptRequest, VerifyReport, VerifyStatus,
+    VerifyStreamEvent, VerifyUserSettings,
+};
 pub use provider::registry::{Protocol, ProviderSpec, Providers};
 pub use session::{spawn, Attach, Replay, SessionConfig, SessionHandle};
 pub use settings::Settings;

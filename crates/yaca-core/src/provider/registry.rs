@@ -28,6 +28,11 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+static PROVIDERS_LOCK: Mutex<()> = Mutex::new(());
+static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -43,7 +48,10 @@ const CONFIG_DIR: &str = "Yaca";
 
 mod presets;
 
-pub use presets::{is_preset, ANTHROPIC_ID, DECISION_ID, OPENAI_ID};
+pub use presets::{
+    is_official_url, is_preset, ANTHROPIC_ID, CHATGPT_ID, DECISION_ID, GOOGLE_VERTEX_ID,
+    OPENAI_ID, YANDEX_AI_STUDIO_ID,
+};
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
@@ -66,6 +74,17 @@ pub enum Protocol {
     /// Chat Completions: `POST {base_url}/v1/chat/completions`.
     #[serde(rename = "openai")]
     OpenAi,
+    /// Typed Decision API (System One): `POST {base_url}/v1/systemone`.
+    #[serde(rename = "decision", alias = "systemone")]
+    Decision,
+}
+
+impl Protocol {
+    /// Whether this protocol speaks only the typed Decision API (`/v1/systemone`)
+    /// rather than a chat-completions stream.
+    pub fn is_decision(self) -> bool {
+        matches!(self, Protocol::Decision)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -89,6 +108,15 @@ pub struct ProviderSpec {
     /// nothing to send the request as.
     #[serde(default)]
     pub models: Vec<ModelInfo>,
+    /// Global OpenRouter Provider Routing preferences (sort, privacy, ignore).
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openrouter_routing: Option<crate::provider::openrouter::OpenRouterRouting>,
+    /// Opt-in Vertex AI Priority PayGo shared request pool headers to reduce
+    /// 429s (higher token cost than Standard PayGo). Only applies to Vertex.
+    #[ts(as = "Option<bool>", optional)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub priority_paygo: bool,
 }
 
 impl ProviderSpec {
@@ -123,9 +151,21 @@ impl ProviderSpec {
         self.models.iter().find(|m| m.id == id)
     }
 
+    /// Whether this provider is dedicated to Decision models (`Protocol::Decision`
+    /// or the built-in `decision` preset slot).
+    pub fn is_decision_provider(&self) -> bool {
+        self.protocol.is_decision() || self.id == DECISION_ID
+    }
+
+    /// Whether this provider uses the ChatGPT subscription OAuth flow
+    /// ("Sign in with ChatGPT") and the Responses API transport.
+    pub fn is_chatgpt_subscription(&self) -> bool {
+        self.id == CHATGPT_ID
+    }
+
     /// The model a session should actually ask for.
     ///
-    /// If empty, the provider's first switched-on model is picked. An unknown
+    /// If empty, the provider's first switched-on chat model is picked. An unknown
     /// model is an error: the model carries its provider, so there is no
     /// mismatch fallback. A model switched off in the panel is still resolved by
     /// name: a project may have named it before it was switched off, and
@@ -135,7 +175,8 @@ impl ProviderSpec {
             return self
                 .models
                 .iter()
-                .find(|m| m.enabled)
+                .find(|m| m.enabled && !m.decision)
+                .or_else(|| self.models.iter().find(|m| m.enabled))
                 .map(|m| m.id.clone())
                 .ok_or_else(|| CoreError::Config(format!("provider «{}» has no models", self.id)));
         }
@@ -188,6 +229,9 @@ impl ProviderSpec {
         self.all_headers()
             .into_iter()
             .filter_map(|(name, value)| {
+                if value.trim().is_empty() {
+                    return None;
+                }
                 if !value.contains(KEY_PLACEHOLDER) {
                     return Some((name, value));
                 }
@@ -208,6 +252,13 @@ impl ProviderSpec {
                 .iter()
                 .map(|(k, v)| (k.to_ascii_lowercase(), v.clone())),
         );
+        if self.priority_paygo && crate::provider::cloud::is_vertex(self) {
+            all.insert("x-vertex-ai-llm-request-type".to_string(), "shared".to_string());
+            all.insert(
+                "x-vertex-ai-llm-shared-request-type".to_string(),
+                "priority".to_string(),
+            );
+        }
         all
     }
 }
@@ -242,6 +293,11 @@ fn protocol_headers(protocol: Protocol) -> &'static [(&'static str, &'static str
         ],
         Protocol::OpenAi => &[
             ("accept", "text/event-stream"),
+            ("authorization", "Bearer {key}"),
+            ("content-type", "application/json"),
+        ],
+        Protocol::Decision => &[
+            ("accept", "application/json"),
             ("authorization", "Bearer {key}"),
             ("content-type", "application/json"),
         ],
@@ -308,15 +364,31 @@ impl Providers {
         Ok(providers)
     }
 
-    /// Written through a temporary file, so a crash mid-write cannot leave a
-    /// file that stops the next launch.
+    /// Written through a unique temporary file, so a crash or concurrent save
+    /// cannot leave a half-written `providers.json`.
     pub fn save(&self, dir: &Path) -> Result<(), CoreError> {
         fs::create_dir_all(dir)?;
         let text = serde_json::to_string_pretty(self)?;
-        let temp = dir.join(format!("{FILE}.tmp"));
-        fs::write(&temp, text)?;
-        fs::rename(temp, dir.join(FILE))?;
+        let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!("{FILE}.{}.{seq}.tmp", std::process::id()));
+        if let Err(e) = fs::write(&temp, text).and_then(|()| fs::rename(&temp, dir.join(FILE))) {
+            let _ = fs::remove_file(&temp);
+            return Err(CoreError::Io(e));
+        }
         Ok(())
+    }
+
+    /// Serializes a load-modify-save cycle on `providers.json` across callers
+    /// in this process so concurrent updates do not overwrite one another.
+    pub fn update<F, T>(dir: &Path, f: F) -> Result<(Self, T), CoreError>
+    where
+        F: FnOnce(&mut Self) -> Result<T, CoreError>,
+    {
+        let _guard = PROVIDERS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut providers = Self::load(dir)?;
+        let out = f(&mut providers)?;
+        providers.save(dir)?;
+        Ok((providers, out))
     }
 
     pub fn get(&self, id: &str) -> Option<&ProviderSpec> {
@@ -356,8 +428,14 @@ impl Providers {
         } else {
             self.list
                 .iter()
-                .find(|p| p.models.iter().any(|m| m.enabled))
-                .or_else(|| self.list.iter().find(|p| !p.models.is_empty()))
+                .filter(|p| !p.is_decision_provider())
+                .find(|p| p.models.iter().any(|m| m.enabled && !m.decision))
+                .or_else(|| {
+                    self.list
+                        .iter()
+                        .filter(|p| !p.is_decision_provider())
+                        .find(|p| p.models.iter().any(|m| !m.decision))
+                })
                 .ok_or_else(|| {
                     CoreError::Config(
                         "no provider has answered with a list of models yet: refresh a provider in the providers panel".into(),
@@ -390,6 +468,9 @@ impl Providers {
                     continue;
                 }
                 m.provider_id = spec.id.clone();
+                if spec.protocol.is_decision() {
+                    m.decision = true;
+                }
                 all.push(m);
             }
         }

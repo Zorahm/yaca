@@ -30,6 +30,13 @@ describe("Todos", () => {
     expect(html).toContain("Verify UI");
   });
 
+  it("animates the active task only while the turn is live", () => {
+    const live = renderToStaticMarkup(createElement(Todos, { items: sample, live: true }));
+    const idle = renderToStaticMarkup(createElement(Todos, { items: sample }));
+    expect(live).toContain("todo-dots-live");
+    expect(idle).not.toContain("todo-dots-live");
+  });
+
   it("renders editing controls and add input when onUpdate is enabled", () => {
     const html = renderToStaticMarkup(createElement(Todos, { items: sample, onUpdate: () => {} }));
     expect(html).not.toContain("1/3");

@@ -3,4 +3,4 @@
 /**
  * Where a marketplace in the list came from.
  */
-export type MarketplaceOrigin = "builtin" | "claudeCode" | "own";
+export type MarketplaceOrigin = "builtin" | "claudeCode" | "project" | "own";

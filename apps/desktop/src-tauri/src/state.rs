@@ -10,7 +10,7 @@
 //! session they are for. A shell that also had an opinion would be a second
 //! source of truth, and the two would part ways on the first switch.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -38,12 +38,12 @@ struct Chat {
     /// order of its own, and a window that attaches again should list its chats
     /// the way it did before.
     seq: u64,
-    /// Stops this chat's side jobs: the bridge to the webview and the
-    /// watcher that raises an OS toast on permission requests.
-    ///
-    /// One per chat: a watcher left running for a closed session is a source
-    /// of toasts out of nowhere.
+    /// Stops this chat's webview-scoped jobs (`bridge::pump` and `notify::watch`),
+    /// rotated on webview reload in [`AppState::rebind_all`].
     bridge: CancellationToken,
+    /// Stops this chat's session-scoped jobs (`computer_overlay::watch` and
+    /// `watch_chat_meta`), kept alive across webview reloads until `close`.
+    session_stop: CancellationToken,
 }
 
 pub struct AppState {
@@ -68,6 +68,9 @@ pub struct AppState {
     /// the window that asked is not the one that stays open, and a reload in
     /// the middle of a download must not lose it.
     install: Mutex<crate::update::UpdateInstall>,
+    /// Canonical paths explicitly delivered by `Send` in live or replayed
+    /// sessions, normalized via [`crate::presented::normalize_key`].
+    presented: Mutex<HashSet<String>>,
 }
 
 impl AppState {
@@ -80,13 +83,41 @@ impl AppState {
             prefs: Mutex::default(),
             update: Mutex::default(),
             install: Mutex::default(),
+            presented: Mutex::default(),
         }
+    }
+
+    /// Records every `FileSent` canonical path present in `events` so the shell
+    /// allows reveal/open/save/status actions only for workspace files or files
+    /// actually delivered by the tool.
+    pub fn record_presented_events(&self, events: &[AgentEvent]) {
+        let mut keys = Vec::new();
+        for event in events {
+            if let AgentEvent::FileSent { file } = event {
+                if let Some(path) = file.canonical_path.as_deref() {
+                    if let Some(key) = crate::presented::normalize_key_str(path) {
+                        keys.push(key);
+                    }
+                }
+            }
+        }
+        if !keys.is_empty() {
+            let mut set = self.presented.lock().unwrap_or_else(|e| e.into_inner());
+            set.extend(keys);
+        }
+    }
+
+    pub fn presented_keys(&self) -> HashSet<String> {
+        self.presented
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn lsps(&self, config: &std::path::Path) -> Arc<yaca_core::lsp::runtime::Registry> {
         self.lsps
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get_or_insert_with(|| {
                 Arc::new(yaca_core::lsp::runtime::Registry::new(config.to_path_buf()))
             })
@@ -102,7 +133,7 @@ impl AppState {
     /// The chats running right now, in the order they were opened, with the
     /// project each was opened in as the window named it.
     pub fn live(&self) -> Vec<(Arc<SessionHandle>, String)> {
-        let chats = self.chats.lock().unwrap();
+        let chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
         let mut in_order: Vec<&Chat> = chats.values().collect();
         in_order.sort_by_key(|chat| chat.seq);
         in_order
@@ -112,40 +143,60 @@ impl AppState {
     }
 
     pub fn prefs(&self) -> Preferences {
-        self.prefs.lock().unwrap().clone()
+        self.prefs.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn set_prefs(&self, prefs: Preferences) {
-        *self.prefs.lock().unwrap() = prefs;
+        *self.prefs.lock().unwrap_or_else(|e| e.into_inner()) = prefs;
     }
 
     pub fn update(&self) -> Option<yaca_core::update::UpdateCheck> {
-        self.update.lock().unwrap().clone()
+        self.update.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn set_update(&self, check: yaca_core::update::UpdateCheck) {
-        *self.update.lock().unwrap() = Some(check);
+        *self.update.lock().unwrap_or_else(|e| e.into_inner()) = Some(check);
     }
 
     pub fn install(&self) -> crate::update::UpdateInstall {
-        self.install.lock().unwrap().clone()
+        self.install.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn set_install(&self, install: crate::update::UpdateInstall) {
-        *self.install.lock().unwrap() = install;
+        *self.install.lock().unwrap_or_else(|e| e.into_inner()) = install;
+    }
+
+    /// Puts the install back to idle if `stale` says so of its current state,
+    /// and hands back the idle state to broadcast. One step under the lock, so
+    /// a progress message that lands in between is not wiped.
+    pub fn reset_install_if(
+        &self,
+        stale: impl FnOnce(&crate::update::UpdateInstall) -> bool,
+    ) -> Option<crate::update::UpdateInstall> {
+        let mut install = self.install.lock().unwrap_or_else(|e| e.into_inner());
+        if !stale(&install) {
+            return None;
+        }
+        *install = crate::update::UpdateInstall::default();
+        Some(install.clone())
     }
 
     pub fn chat(&self, id: &SessionId) -> Option<Arc<SessionHandle>> {
-        self.chats.lock().unwrap().get(id).map(|c| c.handle.clone())
+        self.chats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .map(|c| c.handle.clone())
     }
 
     /// Puts a chat in the table and raises its bridge.
     ///
     /// The same id twice means the same session was opened again; the previous
-    /// bridge is cancelled as the entry is replaced, or the window would get
-    /// every event of that chat twice.
+    /// bridge and watchers are cancelled as the entry is replaced, and a
+    /// distinct replaced handle receives `Command::Cancel` so it stops cleanly.
     pub fn open(&self, handle: Arc<SessionHandle>, project: String, app: &tauri::AppHandle) {
         let stop = CancellationToken::new();
+        let session_stop = CancellationToken::new();
         let id = handle.id().clone();
         tokio::spawn(crate::bridge::pump(
             app.clone(),
@@ -167,26 +218,38 @@ impl AppState {
             app.clone(),
             id.clone(),
             handle.subscribe(),
-            stop.clone(),
+            session_stop.clone(),
         ));
         let initial_busy = handle.state().busy;
         tokio::spawn(watch_chat_meta(
             handle.clone(),
             handle.subscribe(),
-            stop.clone(),
+            session_stop.clone(),
             self.changed.clone(),
             initial_busy,
         ));
 
         let chat = Chat {
-            handle,
+            handle: handle.clone(),
             project,
             epoch: 0,
             seq: self.opened.fetch_add(1, Ordering::Relaxed),
             bridge: stop,
+            session_stop,
         };
-        if let Some(old) = self.chats.lock().unwrap().insert(id, chat) {
+        if let Some(old) = self
+            .chats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, chat)
+        {
             old.bridge.cancel();
+            old.session_stop.cancel();
+            if !Arc::ptr_eq(&old.handle, &handle) {
+                tauri::async_runtime::spawn(async move {
+                    let _ = old.handle.send(yaca_core::Command::Cancel).await;
+                });
+            }
         }
         self.changed.send_modify(|count| *count += 1);
     }
@@ -195,8 +258,13 @@ impl AppState {
     /// can stop the turn before letting go of it — dropping is what ends the
     /// session, and with it the background commands it started (§6.5).
     pub fn close(&self, id: &SessionId) -> Option<Arc<SessionHandle>> {
-        let chat = self.chats.lock().unwrap().remove(id)?;
+        let chat = self
+            .chats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id)?;
         chat.bridge.cancel();
+        chat.session_stop.cancel();
         self.changed.send_modify(|count| *count += 1);
         Some(chat.handle)
     }
@@ -213,7 +281,7 @@ impl AppState {
     /// the old one that is still on its way is told apart from the new ones and
     /// not folded twice.
     pub fn rebind_all(&self, app: &tauri::AppHandle) -> Vec<Rebound> {
-        let mut chats = self.chats.lock().unwrap();
+        let mut chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
         let mut in_order: Vec<(&SessionId, &mut Chat)> = chats.iter_mut().collect();
         in_order.sort_by_key(|(_, chat)| chat.seq);
         in_order
@@ -234,25 +302,12 @@ impl AppState {
                     chat.epoch,
                 ));
                 // Watching the toasts starts over with the bridge: the one that
-                // was cancelled took its own stop token with it.
+                // was cancelled took its own stop token with it. `computer_overlay::watch`
+                // and `watch_chat_meta` stay on `chat.session_stop` so reloads never disarm Esc.
                 tokio::spawn(crate::notify::watch(
                     app.clone(),
                     chat.handle.subscribe(),
-                    stop.clone(),
-                ));
-                tokio::spawn(crate::computer_overlay::watch(
-                    app.clone(),
-                    id.clone(),
-                    chat.handle.subscribe(),
-                    stop.clone(),
-                ));
-                let initial_busy = chat.handle.state().busy;
-                tokio::spawn(watch_chat_meta(
-                    chat.handle.clone(),
-                    chat.handle.subscribe(),
                     stop,
-                    self.changed.clone(),
-                    initial_busy,
                 ));
 
                 Rebound {

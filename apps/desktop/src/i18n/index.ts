@@ -89,7 +89,7 @@ export function t(key: Key, params?: Params): string {
   return translate(locale, key, params);
 }
 
-/** Plural string: `tp("bar.summary", 3)` → «3 файла». */
+/** Plural string: `tp("bar.summary", 3)` -> `"3 files"` / localized plural form. */
 export function tp(base: PluralBase, n: number, params?: Params): string {
   return translatePlural(locale, base, n, params);
 }

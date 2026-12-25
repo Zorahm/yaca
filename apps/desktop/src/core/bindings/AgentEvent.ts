@@ -5,6 +5,7 @@ import type { CheckpointChange } from "./CheckpointChange";
 import type { CheckpointId } from "./CheckpointId";
 import type { CheckpointReason } from "./CheckpointReason";
 import type { CheckpointSummary } from "./CheckpointSummary";
+import type { ContractState } from "./ContractState";
 import type { ElicitationReply } from "./ElicitationReply";
 import type { ElicitationRequest } from "./ElicitationRequest";
 import type { FileDiff } from "./FileDiff";
@@ -23,12 +24,15 @@ import type { SentFile } from "./SentFile";
 import type { SessionState } from "./SessionState";
 import type { StopReason } from "./StopReason";
 import type { SubagentId } from "./SubagentId";
+import type { TaskContract } from "./TaskContract";
 import type { TodoItem } from "./TodoItem";
 import type { TokenCounts } from "./TokenCounts";
 import type { ToolMeta } from "./ToolMeta";
 import type { TsMillis } from "./TsMillis";
 import type { TurnId } from "./TurnId";
 import type { UsageSnapshot } from "./UsageSnapshot";
+import type { VerifyPromptRequest } from "./VerifyPromptRequest";
+import type { VerifyReport } from "./VerifyReport";
 
 export type AgentEvent = { "type": "userMessage", turnId: TurnId, text: string, 
 /**
@@ -66,7 +70,7 @@ parent: CallId | null, } | { "type": "toolCallProgress", callId: CallId, chunk: 
  * the feed would say the human rejected a stopped command, which never
  * happened.
  */
-stopped: boolean, } | { "type": "permissionRequested", request: PermissionRequest, } | { "type": "permissionResolved", requestId: RequestId, } | { "type": "questionAsked", request: QuestionRequest, } | { "type": "questionResolved", requestId: RequestId, reply: QuestionReply | null, } | { "type": "elicitationRequested", request: ElicitationRequest, } | { "type": "elicitationResolved", requestId: RequestId, reply: ElicitationReply | null, } | { "type": "todosUpdated", items: Array<TodoItem>, } | { "type": "titleSet", title: string, } | { "type": "textShown", 
+stopped: boolean, } | { "type": "permissionRequested", request: PermissionRequest, } | { "type": "permissionResolved", requestId: RequestId, } | { "type": "questionAsked", request: QuestionRequest, } | { "type": "questionResolved", requestId: RequestId, reply: QuestionReply | null, } | { "type": "elicitationRequested", request: ElicitationRequest, } | { "type": "elicitationResolved", requestId: RequestId, reply: ElicitationReply | null, } | { "type": "todosUpdated", items: Array<TodoItem>, } | { "type": "contractUpdated", contract: ContractState | null, } | { "type": "titleSet", title: string, } | { "type": "textShown", 
 /**
  * The file, or for a command's output `command <id>`.
  */
@@ -88,12 +92,12 @@ lines: number,
  * How many lines the file has: with the two above it tells a whole
  * file from a part of one.
  */
-total: number, text: string, } | { "type": "fileSent", file: SentFile, } | { "type": "planProposed", plan: string, } | { "type": "fileChanged", callId: CallId, fact: FileFact, diff: FileDiff, } | { "type": "fileViewLoaded", path: string, view: FileView | null, } | { "type": "queueUpdated", queued: Array<QueuedMessage>, } | { "type": "filesFound", query: string, paths: Array<string>, } | { "type": "processesUpdated", processes: Array<ProcessSummary>, } | { "type": "mcpUpdated", servers: Array<McpServerSummary>, } | { "type": "lspUpdated", servers: Array<LspServerSummary>, } | { "type": "processOutputReset", id: ProcessId, text: string, 
+total: number, text: string, } | { "type": "fileSent", file: SentFile, } | { "type": "planProposed", plan: string, contract?: TaskContract, } | { "type": "fileChanged", callId: CallId, fact: FileFact, diff: FileDiff, } | { "type": "fileViewLoaded", path: string, view: FileView | null, } | { "type": "queueUpdated", queued: Array<QueuedMessage>, } | { "type": "filesFound", query: string, paths: Array<string>, } | { "type": "processesUpdated", processes: Array<ProcessSummary>, } | { "type": "mcpUpdated", servers: Array<McpServerSummary>, } | { "type": "lspUpdated", servers: Array<LspServerSummary>, } | { "type": "processOutputReset", id: ProcessId, text: string, 
 /**
  * How many lines were pushed out of the buffer. The panel says so outright:
  * output lost in silence cannot be told apart from output that never existed.
  */
-dropped: number, } | { "type": "processOutput", id: ProcessId, chunk: string, } | { "type": "checkpointCreating", id: CheckpointId, reason: CheckpointReason, } | { "type": "checkpointCreationFinished", id: CheckpointId, } | { "type": "checkpointCreated", checkpoint: CheckpointSummary, } | { "type": "checkpointsUpdated", checkpoints: Array<CheckpointSummary>, } | { "type": "checkpointPreviewed", id: CheckpointId, files: Array<CheckpointChange>, } | { "type": "checkpointRestored", id: CheckpointId, at: TsMillis, files: number, } | { "type": "contextCompacted", summary: string, freed: number, } | { "type": "summaryEdited", summary: string, } | { "type": "subagentUsage", callId: CallId, tokens: TokenCounts, } | { "type": "subagentMessage", subagentId: SubagentId, callId: CallId, agent: string | null, title: string | null, text: string, at: TsMillis, } | { "type": "subagentTextDelta", subagentId: SubagentId, callId: CallId, blockId: BlockId, text: string, } | { "type": "subagentThinkingDelta", subagentId: SubagentId, callId: CallId, blockId: BlockId, text: string, } | { "type": "routeDecided", route: string | null, provider: string, model: string, matched: Array<string>, } | { "type": "usageUpdated", usage: UsageSnapshot, } | { "type": "turnFinished", turnId: TurnId, stopReason: StopReason, 
+dropped: number, } | { "type": "processOutput", id: ProcessId, chunk: string, } | { "type": "checkpointCreating", id: CheckpointId, reason: CheckpointReason, } | { "type": "checkpointCreationFinished", id: CheckpointId, } | { "type": "checkpointCreated", checkpoint: CheckpointSummary, } | { "type": "checkpointsUpdated", checkpoints: Array<CheckpointSummary>, } | { "type": "checkpointPreviewed", id: CheckpointId, files: Array<CheckpointChange>, } | { "type": "checkpointRestored", id: CheckpointId, at: TsMillis, files: number, } | { "type": "contextCompacted", summary: string, freed: number, } | { "type": "summaryEdited", summary: string, } | { "type": "contextBudgetReached", usedTokens: number, limitTokens: number, } | { "type": "subagentUsage", callId: CallId, tokens: TokenCounts, } | { "type": "subagentMessage", subagentId: SubagentId, callId: CallId, agent: string | null, title: string | null, text: string, at: TsMillis, } | { "type": "subagentTextDelta", subagentId: SubagentId, callId: CallId, blockId: BlockId, text: string, } | { "type": "subagentThinkingDelta", subagentId: SubagentId, callId: CallId, blockId: BlockId, text: string, } | { "type": "routeDecided", route: string | null, provider: string, model: string, matched: Array<string>, } | { "type": "inferenceProvider", turnId: TurnId, provider: string, } | { "type": "usageUpdated", usage: UsageSnapshot, } | { "type": "turnFinished", turnId: TurnId, stopReason: StopReason, 
 /**
  * When the turn ended. With `TurnStarted::at` it is the turn's
  * duration, which the feed shows under the answer. Zero in a journal
@@ -103,4 +107,4 @@ at: TsMillis, } | { "type": "turnCancelled", turnId: TurnId,
 /**
  * As [`AgentEvent::TurnFinished::at`].
  */
-at: TsMillis, } | { "type": "error", code: string, message: string, retryable: boolean, } | { "type": "retryScheduled", attempt: number, of: number, delayMs: number, reason: string, } | { "type": "stateChanged", state: SessionState, } | { "type": "hookReported", plugin: string, event: string, text: string, blocked: boolean, };
+at: TsMillis, } | { "type": "error", code: string, message: string, retryable: boolean, } | { "type": "retryScheduled", attempt: number, of: number, delayMs: number, reason: string, } | { "type": "stateChanged", state: SessionState, } | { "type": "hookReported", plugin: string, event: string, text: string, blocked: boolean, } | { "type": "verifyStatusChanged", active: boolean, sessionId: string | null, round: number, maxRounds: number, strict: boolean, } | { "type": "verifyPromptRequested", request: VerifyPromptRequest, } | { "type": "verifyPromptResolved", requestId: RequestId, } | { "type": "verifyReportReady", report: VerifyReport, };

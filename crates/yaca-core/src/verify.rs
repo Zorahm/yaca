@@ -45,7 +45,14 @@ const TAIL_BYTES: usize = 3_500;
 pub fn changes_files(tool: &str) -> bool {
     matches!(
         tool,
-        "Write" | "Edit" | "NotebookEdit" | "Rename" | "Delete" | "DeleteDir" | "Move"
+        "Write"
+            | "Edit"
+            | "NotebookEdit"
+            | "Rename"
+            | "Delete"
+            | "DeleteDir"
+            | "Move"
+            | "ExtractImages"
     )
 }
 
@@ -98,6 +105,7 @@ pub async fn run(
         pid,
         mut output,
         job: _job,
+        kill_hook: _,
     } = spawned;
 
     let limit = settings.timeout();

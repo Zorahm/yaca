@@ -43,22 +43,6 @@
   color: var(--ink);
 }
 
-/* Full-width Chat | Code segmented switch below the 40 px header. */
-.side-mode {
-  margin-bottom: 8px;
-}
-
-.side-mode .segments {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  width: 100%;
-}
-
-.side-mode .segment {
-  justify-content: center;
-  padding: 0 8px;
-}
-
 /* The mark is drawn in the text colour; the square at its centre is the
    accent, as in the files of `public/Yaca`. */
 .yaca-mark {
@@ -69,7 +53,7 @@
   fill: var(--accent);
 }
 
-/* The label over the list of projects. */
+/* The label over the list of projects and standalone sections. */
 .side-label {
   padding: 8px 16px 4px;
   font-size: 11px;
@@ -77,6 +61,42 @@
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--muted);
+}
+
+.side-label-sub {
+  padding-top: 10px;
+}
+
+.side-section + .side-section {
+  margin-top: 6px;
+}
+
+.side-section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+
+.side-section-toggle:hover {
+  color: var(--ink);
+}
+
+/* Keep the chevron visible in both states so collapsible sections stay obvious. */
+.side-section-caret {
+  display: inline-flex;
+  opacity: 1;
+}
+
+.side-pin-sep {
+  height: 1px;
+  margin: 4px 12px;
+  background: var(--line);
 }
 
 /* A newer release: a small card between the list and the footer, in the
@@ -244,24 +264,27 @@
   color: var(--accent-ink);
 }
 
-/* The first row of the window. Outlined, not filled: a button that is always
-   there is not where attention is wanted now. */
+/* Action button surface distinct from the search field below. */
 .side-new {
-  border-color: var(--line);
-  background: var(--surface);
+  border-color: transparent;
+  background: var(--sunk);
   color: var(--ink);
+  font-weight: 500;
 }
 
 .side-new:hover:not(:disabled) {
-  background: var(--bg);
+  background: var(--thumb);
+  color: var(--ink);
 }
 
 .side-new .side-icon {
-  color: var(--muted);
+  color: var(--ink);
 }
 
-.side-search {
-  display: block;
+.side-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   width: 100%;
   height: var(--h-small-button);
   margin-top: 6px;
@@ -269,6 +292,25 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-s);
   background: var(--surface);
+}
+
+.side-search-wrap:focus-within {
+  border-color: var(--accent);
+}
+
+.side-search-icon {
+  flex: none;
+  color: var(--muted);
+}
+
+.side-search {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
   font-size: 12.5px;
   color: var(--ink);
   user-select: text;
@@ -279,7 +321,6 @@
 }
 
 .side-search:focus {
-  border-color: var(--accent);
   outline: none;
 }
 
@@ -347,14 +388,21 @@
   color: var(--muted);
 }
 
-.side-project-gear {
+.side-project-gear,
+.side-project-pin,
+.side-project-new {
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--dur-pop) var(--ease-enter);
 }
 
 .side-project:hover .side-project-gear,
-.side-project:focus-within .side-project-gear {
+.side-project:focus-within .side-project-gear,
+.side-project:hover .side-project-pin,
+.side-project:focus-within .side-project-pin,
+.side-project:hover .side-project-new,
+.side-project:focus-within .side-project-new,
+.side-project-pin[data-pinned="true"] {
   opacity: 1;
   pointer-events: auto;
 }
@@ -379,6 +427,11 @@
   /* The title stands under the name of its project, not under the caret. */
   padding: 0 4px 0 30px;
   border-radius: var(--radius-m);
+}
+
+/* Under a flat section heading (Chat mode or No Project), align with `.side-label`. */
+.sess-flat {
+  padding-left: 10px;
 }
 
 /* A row whose menu is open stays lit: the menu is about it. */
@@ -462,6 +515,21 @@
   background: var(--surface);
   font-size: 13px;
   user-select: text;
+}
+
+.sess-pin {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-s);
+  color: var(--muted);
+}
+
+.sess-pin:hover {
+  background: var(--line);
+  color: var(--ink);
 }
 
 /* The trailing action always reserves its fixed slot so hovering never shifts
@@ -552,7 +620,7 @@
    every row of the column, so the list still reads as one rhythm. */
 @media (pointer: coarse) {
   .side-row,
-  .side-search {
+  .side-search-wrap {
     height: 40px;
   }
 
@@ -587,6 +655,7 @@
    press (Radix's context menu takes a held finger for a right click). */
 @media (hover: none) {
   .side-project-gear,
+  .side-project-new,
   .sess-current .sess-more {
     opacity: 1;
     pointer-events: auto;
@@ -594,7 +663,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .side-project-gear {
+  .side-project-gear,
+  .side-project-pin,
+  .side-project-new,
+  .side-section-caret {
     transition: none;
   }
 

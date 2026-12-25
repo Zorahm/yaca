@@ -7,7 +7,6 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use tokio::process::Child;
 use tokio::sync::mpsc;
 
 use super::bash::{head, MODEL_OUTPUT_MAX_BYTES};
@@ -16,6 +15,7 @@ use super::ToolOutput;
 use crate::error::ToolError;
 use crate::process::job::JobGuard;
 use crate::process::output::{clamp, Lines, Ring, Utf8Stream};
+use crate::process::shell::ChildHandle;
 use crate::process::{display_cwd_in, shell, ProcessId, WeakProcesses};
 
 /// Past this the file of a background command's output stops growing. A
@@ -43,9 +43,10 @@ pub(super) struct Waited<'a> {
 pub(super) async fn to_background(
     ctx: &ToolCtx,
     waited: Waited<'_>,
-    child: Child,
+    child: ChildHandle,
     output: mpsc::Receiver<Vec<u8>>,
     job: Option<JobGuard>,
+    kill_hook: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     ring: Ring,
     bytes: Utf8Stream,
     lines: Lines,
@@ -60,7 +61,8 @@ pub(super) async fn to_background(
         waited.pid,
         printed.clone(),
     );
-    let file = OutputFile::create(ctx.ws.home(), id, &printed).await;
+    ctx.processes.set_kill_hook(id, kill_hook);
+    let file = OutputFile::create(ctx.ws.logs().unwrap_or_else(|| ctx.ws.home()), id, &printed).await;
     if let Some(file) = &file {
         ctx.processes.set_output_file(id, file.path.clone());
     }
@@ -108,8 +110,14 @@ struct OutputFile {
 impl OutputFile {
     /// `None` when the file cannot be made: the command then has no file, and
     /// the buffer is still there for `BashOutput`.
-    async fn create(root: &Path, id: ProcessId, printed: &[String]) -> Option<OutputFile> {
-        let dir = crate::project::dir(root).join("background");
+    async fn create(base: &Path, id: ProcessId, printed: &[String]) -> Option<OutputFile> {
+        let dir = if base.file_name().is_some_and(|n| n == "chats")
+            || base.join("chats").exists()
+        {
+            base.join("background")
+        } else {
+            crate::project::dir(base).join("background")
+        };
         tokio::fs::create_dir_all(&dir).await.ok()?;
         // The number alone repeats across sessions, and two windows on one
         // project would write to the same file.
@@ -176,18 +184,24 @@ pub(super) fn background(
     command: &str,
     cwd: &Path,
 ) -> Result<ToolOutput, ToolError> {
-    let spawned = shell::spawn_sandboxed(ctx.shell, command, cwd, &ctx.sandbox_policy())
-        .map_err(|e| ToolError::failed(format!("failed to start «{}»: {e}", head(command))))?;
+    let spawned = if let Some(runtime) = &ctx.sandbox_runtime {
+        shell::spawn_in_sandbox(runtime, command, cwd)
+    } else {
+        shell::spawn_sandboxed(ctx.shell, command, cwd, &ctx.sandbox_policy())
+    }
+    .map_err(|e| ToolError::failed(format!("failed to start «{}»: {e}", head(command))))?;
     let shell::Spawned {
         child,
         pid,
         output,
         job,
+        kill_hook,
     } = spawned;
 
     let id = ctx
         .processes
         .register(command.to_string(), display_cwd_in(&ctx.ws, cwd), pid);
+    ctx.processes.set_kill_hook(id, kill_hook);
     tokio::spawn(collect(ctx.processes.downgrade(), id, child, output, job));
 
     Ok(ToolOutput::new(format!(
@@ -208,7 +222,7 @@ pub(super) fn background(
 pub(super) async fn collect(
     processes: WeakProcesses,
     id: ProcessId,
-    child: Child,
+    child: ChildHandle,
     output: mpsc::Receiver<Vec<u8>>,
     job: Option<JobGuard>,
 ) {
@@ -232,7 +246,7 @@ pub(super) async fn collect(
 async fn collect_from(
     processes: WeakProcesses,
     id: ProcessId,
-    mut child: Child,
+    mut child: ChildHandle,
     mut output: mpsc::Receiver<Vec<u8>>,
     _job: Option<JobGuard>,
     mut bytes: Utf8Stream,

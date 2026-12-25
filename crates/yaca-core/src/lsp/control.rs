@@ -91,7 +91,7 @@ impl Lsp {
             }
             server.spec.settings.disabled = !enabled;
             server.cancel.cancel();
-            server.attempt += 1;
+            server.attempt = self.0.next_attempt();
             if let State::Ready(client) = &server.state {
                 client.stop();
             }
@@ -130,7 +130,7 @@ impl Lsp {
             };
             server.cancel.cancel();
             server.cancel = tokio_util::sync::CancellationToken::new();
-            server.attempt += 1;
+            server.attempt = self.0.next_attempt();
             server.state = State::Installing;
             (plan, server.attempt, server.cancel.clone())
         };

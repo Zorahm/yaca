@@ -5,9 +5,6 @@
 import {
   CaretDown,
   Check,
-  FolderSimple,
-  FolderSimpleDashed,
-  FolderSimplePlus,
   MagnifyingGlass,
 } from "@phosphor-icons/react";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
@@ -15,6 +12,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 
 import { hasFileDialogs, type ProjectEntry } from "../../core/client";
 import { t } from "../../i18n";
 import { plainPath } from "../format";
+import { ProjectCreateIcon, ProjectIcon, ProjectNoneIcon } from "../yaca-icons";
 import { filterProjects } from "./projectSearch";
 import "./projects.css";
 
@@ -124,9 +122,9 @@ export function ProjectMenu({
         onClick={onToggle}
       >
         {selected === null ? (
-          <FolderSimpleDashed size={13} aria-hidden="true" />
+          <ProjectNoneIcon size={13} />
         ) : (
-          <FolderSimple size={13} aria-hidden="true" />
+          <ProjectIcon size={13} />
         )}
         <span className="chip-project-label">{label}</span>
         <CaretDown size={10} aria-hidden="true" />
@@ -174,7 +172,7 @@ export function ProjectMenu({
                   onMouseEnter={() => setAt(index)}
                   onClick={() => onSelect(item.path)}
                 >
-                  <FolderSimple size={16} className="menu-project-icon" aria-hidden="true" />
+                  <ProjectIcon size={16} className="menu-project-icon" />
                   <span className="menu-project-name">{item.name}</span>
                   {active && (
                     <span className="menu-mark">
@@ -204,7 +202,7 @@ export function ProjectMenu({
               onMouseEnter={() => createIndex >= 0 && setAt(createIndex)}
               onClick={onCreate}
             >
-              <FolderSimplePlus size={16} className="menu-project-icon" aria-hidden="true" />
+              <ProjectCreateIcon size={16} className="menu-project-icon" />
               <span className="menu-project-name">{t("project.create")}</span>
             </button>
           </div>
@@ -220,7 +218,7 @@ export function ProjectMenu({
               onMouseEnter={() => setAt(noneIndex)}
               onClick={() => onSelect(null)}
             >
-              <FolderSimpleDashed size={16} className="menu-project-icon" aria-hidden="true" />
+              <ProjectNoneIcon size={16} className="menu-project-icon" />
               <span className="menu-project-name">{t("project.none")}</span>
               {selected === null && (
                 <span className="menu-mark">

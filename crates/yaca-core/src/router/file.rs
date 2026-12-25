@@ -77,8 +77,9 @@ fn check(cfg: &RoutingConfig, providers: &Providers) -> Result<(), String> {
         &cfg.decision_model.model,
         providers,
         "model that answers questions",
+        false,
     )?;
-    check_model_ref(&cfg.default, providers, "default route")?;
+    check_model_ref(&cfg.default, providers, "default route", true)?;
 
     let mut names = BTreeSet::new();
     for decision in &cfg.decisions {
@@ -87,7 +88,7 @@ fn check(cfg: &RoutingConfig, providers: &Providers) -> Result<(), String> {
             return Err(format!("{place} is described twice"));
         }
         check_rule(&decision.rules, &signals).map_err(|m| format!("{place}: {m}"))?;
-        check_model_ref(&decision.model, providers, &place)?;
+        check_model_ref(&decision.model, providers, &place, true)?;
     }
     Ok(())
 }
@@ -158,7 +159,12 @@ fn check_condition(condition: &Condition, signals: &BTreeMap<&str, &Signal>) -> 
     }
 }
 
-fn check_model_ref(model: &ModelRef, providers: &Providers, place: &str) -> Result<(), String> {
+fn check_model_ref(
+    model: &ModelRef,
+    providers: &Providers,
+    place: &str,
+    chat_target: bool,
+) -> Result<(), String> {
     // Checked before the provider lookup: the router is not in `providers.json`,
     // and "no such provider" would hide the real mistake.
     if model.provider == ROUTER_ID {
@@ -169,10 +175,16 @@ fn check_model_ref(model: &ModelRef, providers: &Providers, place: &str) -> Resu
     let spec = providers
         .get(&model.provider)
         .ok_or_else(|| format!("{place}: provider «{}» is not in the list", model.provider))?;
-    if spec.model(&model.model).is_none() {
+    let Some(info) = spec.model(&model.model) else {
         return Err(format!(
             "{place}: provider «{}» has no model «{}»",
             model.provider, model.model
+        ));
+    };
+    if chat_target && (spec.protocol.is_decision() || info.decision) {
+        return Err(format!(
+            "{place}: «{}» is a Decision model and cannot answer chat requests",
+            model.model
         ));
     }
     Ok(())
@@ -221,6 +233,8 @@ mod tests {
                 base_url: "https://gate.example.com".into(),
                 headers: BTreeMap::new(),
                 models: vec![unknown_model("fast"), unknown_model("big")],
+                openrouter_routing: None,
+            priority_paygo: false,
             }],
         }
     }
@@ -445,5 +459,35 @@ mod tests {
             predicate: Some(Predicate { gte: 0.9 }),
         });
         assert!(validate(&cfg, &providers()).is_ok());
+    }
+
+    #[test]
+    fn decision_protocol_is_allowed_for_decider_but_rejected_for_chat_routes() {
+        let mut all = providers();
+        all.list.push(ProviderSpec {
+            id: "jev-cloud".into(),
+            display_name: "Jev Cloud".into(),
+            protocol: Protocol::Decision,
+            base_url: "https://jev.example.com".into(),
+            headers: BTreeMap::new(),
+            models: vec![unknown_model("jev-2b")],
+            openrouter_routing: None,
+            priority_paygo: false,
+        });
+        let mut mixed_decision = unknown_model("llm-decision");
+        mixed_decision.decision = true;
+        all.list[0].models.push(mixed_decision);
+
+        let mut ok_cfg = valid();
+        ok_cfg.decision_model.model = model("jev-cloud", "jev-2b");
+        assert!(validate(&ok_cfg, &all).is_ok());
+
+        let mut bad_default = valid();
+        bad_default.default = model("jev-cloud", "jev-2b");
+        assert!(validate(&bad_default, &all).is_err());
+
+        let mut bad_target = valid();
+        bad_target.decisions[0].model = model("gateway", "llm-decision");
+        assert!(validate(&bad_target, &all).is_err());
     }
 }

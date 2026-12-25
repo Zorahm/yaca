@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use tokio_util::sync::CancellationToken;
 use yaca_core::event::EventSink;
 use yaca_core::mcp::{self, Mcp, McpSource, McpStatus};
@@ -27,22 +27,29 @@ pub async fn run(
         project,
         &mcp::config::load_global(&config_dir)?,
         &yaca_core::plugin::PluginSources::standard(&config_dir)
+            .with_project(Some(project.to_path_buf()))
             .load()
             .enabled(),
         Some(&config_dir),
         EventSink::new(events),
     )?;
     if let Some(name) = &approve {
+        if !servers.snapshot().iter().any(|s| s.name == *name) {
+            bail!("no server {name}");
+        }
         servers.approve(name);
     }
     servers.settled(&CancellationToken::new()).await;
     if let Some(name) = &logout {
+        if !servers.snapshot().iter().any(|s| s.name == *name) {
+            bail!("no server {name}");
+        }
         servers.logout(name);
         servers.settled(&CancellationToken::new()).await;
         println!("login to server {name} forgotten");
     }
     if let Some(name) = &login {
-        log_in(&servers, name).await;
+        log_in(&servers, name).await?;
     }
 
     let list = servers.snapshot();
@@ -88,17 +95,16 @@ pub async fn run(
 /// The OAuth login of one server: its page is opened in the browser (and
 /// printed, for a terminal with no browser), and the server is connected
 /// again once the login is done.
-async fn log_in(servers: &Mcp, name: &str) {
+async fn log_in(servers: &Mcp, name: &str) -> Result<()> {
     if !servers.snapshot().iter().any(|s| s.name == name) {
-        println!("no server {name}");
-        return;
+        bail!("no server {name}");
     }
     servers.login(name);
     let mut opened = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(330);
     while tokio::time::Instant::now() < deadline {
         let Some(server) = servers.snapshot().into_iter().find(|s| s.name == name) else {
-            return;
+            bail!("server {name} disappeared during login");
         };
         if let (false, Some(url)) = (opened, &server.login_url) {
             println!("Sign in in the browser: {url}");
@@ -109,19 +115,18 @@ async fn log_in(servers: &Mcp, name: &str) {
             McpStatus::LoggingIn | McpStatus::Connecting => {}
             McpStatus::Ready => {
                 println!("login done, server {name} is ready");
-                return;
+                return Ok(());
             }
             _ => {
-                println!(
+                bail!(
                     "login failed: {}",
                     server.reason.as_deref().unwrap_or("reason unknown")
                 );
-                return;
             }
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    println!("login timed out waiting for the browser");
+    bail!("login timed out waiting for the browser")
 }
 
 fn open_browser(url: &str) {

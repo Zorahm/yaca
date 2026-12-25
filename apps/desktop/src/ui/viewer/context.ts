@@ -10,6 +10,9 @@ import { createContext, useContext } from "react";
 /** The project root that paths in the feed and the composer are written relative to. */
 export const PreviewRoot = createContext<string | null>(null);
 
+/** The active session id so workspace-aware image commands resolve worktrees, chat dirs, and extra roots. */
+export const PreviewSession = createContext<string | null>(null);
+
 /** Delivery snapshots can belong to a private chat workspace. */
 export const DeliveryRoot = createContext<string | null>(null);
 

@@ -82,23 +82,50 @@ impl Tool for DeleteDir {
         if refusal(ws, &abs).is_some() || !is_directory(&abs) {
             return None;
         }
-        let contents = survey(&abs, Some(COUNT_FOR_QUESTION)).ok()?;
-        if contents.kept.is_some() {
-            return None;
-        }
         let mut need =
             PermissionNeed::new(PermissionKind::DeleteDirectory, self.name(), name_of(&abs))
                 .detail(ws.display(&abs))
-                .path(abs.clone())
-                .files(FileCount {
+                .path(abs.clone());
+        match survey(Some(ws), &abs, Some(COUNT_FOR_QUESTION)) {
+            Ok(contents) => {
+                if contents.kept.is_some() {
+                    return None;
+                }
+                need = need.files(FileCount {
                     files: contents.files,
                     more: contents.more,
                 });
-        if let Some(unsaved) = unsaved::of_dir(ws, &abs).ok()? {
-            need = need.unsaved(unsaved);
+                if let Some(found) = contents.invariant {
+                    need = need.invariant(found);
+                }
+            }
+            Err(_) => {
+                // Fail closed if the directory cannot be surveyed during planning
+                // so unreadable subtrees still prompt the human.
+                need = need.unsaved(crate::permission::Unsaved {
+                    dirs: Vec::new(),
+                    dir_count: 0,
+                    files: 1,
+                    roots: vec![crate::workspace::roots::plain(ws.root_for(&abs))],
+                });
+            }
         }
-        if let Some(found) = invariant::of_path(ws.root_for(&abs), &abs) {
-            need = need.invariant(found);
+        match unsaved::of_dir(ws, &abs) {
+            Ok(Some(unsaved)) => need = need.unsaved(unsaved),
+            Ok(None) => {}
+            Err(_) => {
+                need = need.unsaved(crate::permission::Unsaved {
+                    dirs: Vec::new(),
+                    dir_count: 0,
+                    files: 1,
+                    roots: vec![crate::workspace::roots::plain(ws.root_for(&abs))],
+                });
+            }
+        }
+        if need.invariant.is_none() {
+            if let Some(found) = invariant::of_path(ws.root_for(&abs), &abs) {
+                need = need.invariant(found);
+            }
         }
         Some(need)
     }
@@ -134,7 +161,8 @@ impl Tool for DeleteDir {
         // far, and a repository deep inside must stop the deletion before it
         // starts, not halfway through it.
         let files = tokio::task::spawn_blocking(move || {
-            let contents = survey(&dir, None).map_err(|e| ToolError::failed(e.to_string()))?;
+            let contents =
+                survey(Some(&ws), &dir, None).map_err(|e| ToolError::failed(e.to_string()))?;
             if let Some(kept) = contents.kept {
                 return Err(ToolError::rejected(format!(
                     "{} contains {} — snapshots do not store it, and rollback will not restore it",
@@ -182,6 +210,11 @@ fn refusal(ws: &Workspace, abs: &Path) -> Option<ToolError> {
             "this is an additional workspace root; it cannot be deleted entirely",
         ));
     }
+    if ws.roots().iter().any(|r| r.starts_with(abs)) || ws.home().starts_with(abs) {
+        return Some(ToolError::rejected(
+            "this directory contains a workspace root; it cannot be deleted",
+        ));
+    }
     let name = abs.file_name()?;
     is_kept(name).then(|| {
         ToolError::rejected(format!(
@@ -217,30 +250,43 @@ struct Contents {
     more: bool,
     /// The first entry a rollback could not bring back.
     kept: Option<PathBuf>,
+    /// The first invariant-protected entry inside the directory (e.g. `.env`, `.mcp.json`).
+    invariant: Option<crate::permission::Invariant>,
 }
 
 /// Walks `dir` without following links, counting files and looking for what
 /// must not be deleted. With a cap the walk stops there, and so does the
 /// looking — the full walk before the deletion is what decides.
-fn survey(dir: &Path, cap: Option<u32>) -> std::io::Result<Contents> {
+fn survey(
+    ws: Option<&Workspace>,
+    dir: &Path,
+    cap: Option<u32>,
+) -> std::io::Result<Contents> {
     let mut contents = Contents {
         files: 0,
         more: false,
         kept: None,
+        invariant: None,
     };
     let mut pending = vec![dir.to_path_buf()];
     while let Some(current) = pending.pop() {
         for entry in std::fs::read_dir(&current)? {
             let entry = entry?;
             let name = entry.file_name();
+            let entry_path = entry.path();
             if is_kept(&name) {
-                contents.kept = Some(entry.path());
+                contents.kept = Some(entry_path);
                 return Ok(contents);
+            }
+            if contents.invariant.is_none() {
+                if let Some(ws) = ws {
+                    contents.invariant = invariant::of_path(ws.root_for(&entry_path), &entry_path);
+                }
             }
             // `DirEntry::file_type` does not follow links: a link to a
             // directory is counted as the entry it is, not walked into.
             if entry.file_type()?.is_dir() {
-                pending.push(entry.path());
+                pending.push(entry_path);
                 continue;
             }
             if cap.is_some_and(|cap| contents.files >= cap) {
@@ -267,10 +313,10 @@ mod tests {
         for i in 0..5 {
             dir.write(&format!("d/sub/{i}.txt"), "x");
         }
-        let all = survey(&dir.path().join("d"), None).unwrap();
+        let all = survey(None, &dir.path().join("d"), None).unwrap();
         assert_eq!((all.files, all.more), (5, false));
 
-        let capped = survey(&dir.path().join("d"), Some(3)).unwrap();
+        let capped = survey(None, &dir.path().join("d"), Some(3)).unwrap();
         assert_eq!((capped.files, capped.more), (3, true));
     }
 
@@ -278,7 +324,7 @@ mod tests {
     fn a_repository_deep_inside_is_found() {
         let dir = TempDir::new();
         dir.write("d/a/b/.git/HEAD", "ref\n");
-        let contents = survey(&dir.path().join("d"), None).unwrap();
+        let contents = survey(None, &dir.path().join("d"), None).unwrap();
         assert!(contents.kept.unwrap().ends_with(".git"));
     }
 
@@ -482,7 +528,7 @@ mod guard_tests {
             let parent = dir.mkdir(&format!("case_{idx}"));
             let child = parent.join(variant);
             if std::fs::create_dir_all(&child).is_ok() {
-                let contents = survey(&parent, None).unwrap();
+                let contents = survey(None, &parent, None).unwrap();
                 assert!(
                     contents.kept.is_some(),
                     "survey should detect {variant:?} as kept"

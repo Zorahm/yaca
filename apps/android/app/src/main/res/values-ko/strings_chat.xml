@@ -131,6 +131,7 @@
     <string name="scope_command_prefix">%1$s(으)로 시작하는 명령</string>
     <string name="scope_domain">%1$s의 모든 것</string>
     <string name="scope_mcp_server">%1$s에 대한 모든 호출</string>
+    <string name="scope_sandbox_git_branch">브랜치 %1$s로 푸시</string>
     <string name="kind_run_command">명령 실행</string>
     <string name="kind_delete_file">파일 삭제</string>
     <string name="kind_delete_directory">폴더 삭제</string>
@@ -140,6 +141,8 @@
     <string name="kind_mcp_write">도구 서버의 데이터 변경</string>
     <string name="kind_read_file">보호된 파일 읽기</string>
     <string name="kind_computer_use">데스크톱과 상호작용</string>
+    <string name="kind_sandbox_network">샌드박스에서 네트워크 접근</string>
+    <string name="kind_sandbox_git_push">샌드박스에서 브랜치 푸시</string>
     <string name="invariant_git_commit">git 커밋. 항상 묻고, 기억하지 않습니다.</string>
     <string name="invariant_git_push">원격 저장소로 푸시. 항상 묻고, 기억하지 않습니다.</string>
     <string name="invariant_git_unresolved">git에 해결되지 않은 충돌이 있습니다. 항상 묻습니다.</string>

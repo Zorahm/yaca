@@ -18,6 +18,7 @@ import {
 } from "@phosphor-icons/react";
 import { useState } from "react";
 
+import type { TaskContract } from "../../core/client";
 import { t } from "../../i18n";
 import { MarkdownDoc } from "../MarkdownDoc";
 import { useCopy } from "../useCopy";
@@ -25,6 +26,7 @@ import { Panel } from "./Panel";
 
 export function PlanPanel({
   plan,
+  contract = null,
   draft,
   busy,
   onChangeDraft,
@@ -32,16 +34,18 @@ export function PlanPanel({
   onRevise,
 }: {
   plan: string;
+  contract?: TaskContract | null;
   draft: string;
   busy: boolean;
   onChangeDraft: (next: string) => void;
-  onExecute: (editedPlan: string | null) => void;
+  onExecute: (editedPlan: string | null, contract: TaskContract | null) => void;
   onRevise: (feedback: string, editedPlan: string | null) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [full, setFull] = useState(false);
   const [commenting, setCommenting] = useState(false);
   const [comment, setComment] = useState("");
+  const [applyContract, setApplyContract] = useState(true);
   const { copied, copy } = useCopy();
 
   const edited = draft.trim() !== plan.trim();
@@ -49,12 +53,14 @@ export function PlanPanel({
   const fullLabel = t(full ? "file.shrink" : "file.expand");
 
   const submitExecute = () => {
+    if (busy) return;
     setEditing(false);
     setCommenting(false);
-    onExecute(edited ? draft : null);
+    onExecute(edited ? draft : null, applyContract ? contract : null);
   };
 
   const submitRevise = () => {
+    if (busy) return;
     const note = comment.trim();
     if (!note && !edited) return;
     setEditing(false);
@@ -139,6 +145,45 @@ export function PlanPanel({
       </div>
 
       <div className="plan-panel-foot">
+        {contract !== null && (
+          <div className="plan-contract-preview">
+            <label className="plan-contract-toggle">
+              <input
+                type="checkbox"
+                checked={applyContract}
+                onChange={(e) => setApplyContract(e.target.checked)}
+              />
+              <span>{t("plan.contract_apply")}</span>
+            </label>
+            {contract.scope.length > 0 && (
+              <div className="contract-chips">
+                {contract.scope.map((pat) => (
+                  <code key={`s:${pat}`} className="contract-chip contract-chip-scope">
+                    {pat}
+                  </code>
+                ))}
+              </div>
+            )}
+            {contract.never.length > 0 && (
+              <div className="contract-chips">
+                {contract.never.map((pat) => (
+                  <code key={`n:${pat}`} className="contract-chip contract-chip-never">
+                    {pat}
+                  </code>
+                ))}
+              </div>
+            )}
+            {contract.checks.length > 0 && (
+              <div className="contract-chips">
+                {contract.checks.map((c) => (
+                  <code key={`c:${c.command}`} className="contract-chip">
+                    {c.command}
+                  </code>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {commenting && (
           <div className="plan-revise">
             <textarea
@@ -150,7 +195,7 @@ export function PlanPanel({
               aria-label={t("plan.revise")}
               onChange={(e) => setComment(e.target.value)}
               onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                if (!busy && (e.ctrlKey || e.metaKey) && e.key === "Enter") {
                   e.preventDefault();
                   submitRevise();
                 }

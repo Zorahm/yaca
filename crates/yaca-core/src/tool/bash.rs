@@ -108,9 +108,6 @@ impl Tool for Bash {
         &[Intent::Plan, Intent::Agent]
     }
 
-    fn deferred(&self) -> bool {
-        false
-    }
 
     /// Plan lets through the commands the classifier can vouch for, and only
     /// those (§7.1). The refusal names the way out, because the model will read
@@ -148,8 +145,10 @@ impl Tool for Bash {
         // say where.
         let cwd = working_dir(ws, input).unwrap_or_else(|_| ws.root().to_path_buf());
 
-        // A command that changes nothing runs without a question (§7.1, §8).
-        if readonly::is_read_only_in(command, &search_dirs(ws, &cwd)) {
+        // A command that changes nothing runs without a question (§7.1, §8),
+        // provided both its working directory and path arguments stay inside
+        // the workspace.
+        if readonly::is_read_only_in_workspace(command, ws, &cwd) {
             return None;
         }
 
@@ -166,6 +165,22 @@ impl Tool for Bash {
             need = need.unsaved(reach);
         }
         Some(need)
+    }
+
+    fn refusal_need(
+        &self,
+        ws: &Workspace,
+        _processes: &crate::process::Processes,
+        input: &Value,
+    ) -> Option<PermissionNeed> {
+        let command = command_of(input)?;
+        let cwd = working_dir(ws, input).unwrap_or_else(|_| ws.root().to_path_buf());
+        Some(
+            PermissionNeed::new(PermissionKind::RunCommand, self.name(), head(command))
+                .detail(command)
+                .note(cwd.to_string_lossy())
+                .command(command),
+        )
     }
 
     /// §5.8: a snapshot before every permitted command. This is the one tool
@@ -246,13 +261,18 @@ async fn foreground(
     cwd: &Path,
     limit: Duration,
 ) -> Result<ToolOutput, ToolError> {
-    let spawned = shell::spawn_sandboxed(ctx.shell, command, cwd, &ctx.sandbox_policy())
-        .map_err(|e| ToolError::failed(format!("failed to start \"{}\": {e}", head(command))))?;
+    let spawned = if let Some(runtime) = &ctx.sandbox_runtime {
+        shell::spawn_in_sandbox(runtime, command, cwd)
+    } else {
+        shell::spawn_sandboxed(ctx.shell, command, cwd, &ctx.sandbox_policy())
+    }
+    .map_err(|e| ToolError::failed(format!("failed to start \"{}\": {e}", head(command))))?;
     let shell::Spawned {
         mut child,
         pid,
         mut output,
         job,
+        kill_hook,
     } = spawned;
 
     let mut ring = Ring::new(RING_LINES);
@@ -304,7 +324,7 @@ async fn foreground(
             limit,
             pid,
         };
-        return Ok(to_background(ctx, waited, child, output, job, ring, bytes, lines).await);
+        return Ok(to_background(ctx, waited, child, output, job, kill_hook, ring, bytes, lines).await);
     }
 
     let tail = bytes.flush();
@@ -319,7 +339,9 @@ async fn foreground(
     }
 
     if matches!(ending, Ending::Cancelled) {
-        if let Some(pid) = pid {
+        if let Some(hook) = kill_hook {
+            let _ = tokio::task::spawn_blocking(move || hook()).await;
+        } else if let Some(pid) = pid {
             let _ = tokio::task::spawn_blocking(move || kill::tree(pid)).await;
         }
         // Reaped even though the answer is discarded: a child nobody waits on

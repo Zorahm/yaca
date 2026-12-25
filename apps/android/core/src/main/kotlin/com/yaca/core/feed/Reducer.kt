@@ -7,6 +7,7 @@ import com.yaca.core.model.AgentEventCheckpointCreationFinished
 import com.yaca.core.model.AgentEventCheckpointPreviewed
 import com.yaca.core.model.AgentEventCheckpointRestored
 import com.yaca.core.model.AgentEventCheckpointsUpdated
+import com.yaca.core.model.AgentEventContextBudgetReached
 import com.yaca.core.model.AgentEventContextCompacted
 import com.yaca.core.model.AgentEventElicitationRequested
 import com.yaca.core.model.AgentEventElicitationResolved
@@ -39,6 +40,11 @@ import com.yaca.core.model.AgentEventTextDelta
 import com.yaca.core.model.AgentEventTextShown
 import com.yaca.core.model.AgentEventThinkingDelta
 import com.yaca.core.model.AgentEventTitleSet
+import com.yaca.core.model.AgentEventContractUpdated
+import com.yaca.core.model.AgentEventVerifyPromptRequested
+import com.yaca.core.model.AgentEventVerifyPromptResolved
+import com.yaca.core.model.AgentEventVerifyReportReady
+import com.yaca.core.model.AgentEventVerifyStatusChanged
 import com.yaca.core.model.AgentEventTodosUpdated
 import com.yaca.core.model.AgentEventToolCallDenied
 import com.yaca.core.model.AgentEventToolCallFailed
@@ -98,6 +104,7 @@ private fun FeedDraft.applyEvent(event: AgentEvent) {
         is AgentEventCheckpointRestored -> onCheckpointRestored(event)
         is AgentEventContextCompacted -> onContextCompacted(event)
         is AgentEventSummaryEdited -> onSummaryEdited(event)
+        is AgentEventContextBudgetReached -> Unit
 
         is AgentEventTextShown -> onTextShown(event)
         is AgentEventFileSent -> blocks.add(FeedBlock.Delivery(key("sent"), event.file))
@@ -134,6 +141,11 @@ private fun FeedDraft.applyEvent(event: AgentEvent) {
         is AgentEventSubagentTextDelta,
         is AgentEventSubagentThinkingDelta -> Unit
         is AgentEventTodosUpdated -> onTodosUpdated(event)
+        is AgentEventContractUpdated -> Unit
+        is AgentEventVerifyStatusChanged,
+        is AgentEventVerifyPromptRequested,
+        is AgentEventVerifyPromptResolved,
+        is AgentEventVerifyReportReady -> Unit
         is AgentEventHookReported -> onHookReported(event)
     }
 }

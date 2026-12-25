@@ -5,9 +5,9 @@
 //! the human attached the file, and the agent must re-read it before an
 //! edit.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::error::{CoreError, ToolError};
 
@@ -34,11 +34,11 @@ pub struct Workspace {
     /// isolated: settings, journals, memory and the shadow store belong to the
     /// project, not to one chat's checkout.
     home: PathBuf,
-    chat: bool,
-    /// Hard filesystem boundary (`resolve_existing` / `resolve_new` refuse
-    /// paths outside workspace roots). Always enabled for `Profile::Chat`.
-    confined: bool,
     read: Mutex<HashMap<PathBuf, ReadRecord>>,
+    /// Canonical paths of images outside workspace roots that were explicitly
+    /// attached by the human or read after permission approval in this session.
+    /// Shared across subagent forks so the UI can preview them too.
+    external_images: Arc<Mutex<HashSet<PathBuf>>>,
     /// The session's folder of command logs, in the chats folder
     /// (`SessionStore::logs_dir`). Outside every root, yet the tools may read
     /// it without asking: a log Bash wrote for this session is the session's
@@ -66,11 +66,10 @@ impl Workspace {
         }
         Ok(Self {
             home: canon.clone(),
-            chat: false,
-            confined: false,
             root: canon,
             extra: Vec::new(),
             read: Mutex::new(HashMap::new()),
+            external_images: Arc::new(Mutex::new(HashSet::new())),
             logs: None,
             shadow_exclude: Vec::new(),
         })
@@ -98,23 +97,6 @@ impl Workspace {
         }
         self.root = canon;
         Ok(self)
-    }
-
-    /// Marks a private conversation directory, whose files belong to the chat.
-    pub fn for_chat(mut self) -> Self {
-        self.chat = true;
-        self.confined = true;
-        self
-    }
-
-    /// Confines all tool path resolution strictly to workspace roots.
-    pub fn confined(mut self) -> Self {
-        self.confined = true;
-        self
-    }
-
-    pub fn is_chat(&self) -> bool {
-        self.chat
     }
 
     /// Adds the session's further folders, replacing any set given before.
@@ -181,9 +163,8 @@ impl Workspace {
             root: self.root.clone(),
             extra: self.extra.clone(),
             home: self.home.clone(),
-            chat: self.chat,
-            confined: self.confined,
             read: Mutex::new(HashMap::new()),
+            external_images: self.external_images.clone(),
             logs: self.logs.clone(),
             shadow_exclude: self.shadow_exclude.clone(),
         }
@@ -235,11 +216,13 @@ impl Workspace {
         if path.starts_with(&self.root) {
             return &self.root;
         }
-        self.extra
-            .iter()
-            .find(|root| path.starts_with(root))
-            .map(PathBuf::as_path)
-            .unwrap_or(&self.root)
+        if let Some(found) = self.extra.iter().find(|root| path.starts_with(root)) {
+            return found.as_path();
+        }
+        if self.is_isolated() && path.starts_with(self.own_dir()) {
+            return &self.home;
+        }
+        &self.root
     }
 
     /// The project's folder, where `.yaca` is. Not [`Workspace::root`] in an
@@ -255,7 +238,7 @@ impl Workspace {
     }
 
     fn is_isolated(&self) -> bool {
-        self.root != self.home && !self.chat
+        self.root != self.home
     }
 
     /// The path relative to the root — what the human sees in the feed.
@@ -312,8 +295,8 @@ impl Workspace {
     }
 
     /// Resolves a path strictly within workspace roots (rejecting any `..` or
-    /// symlink escaping the project). Used for `Profile::Chat` and for
-    /// security-confined internal stores (project instructions, `.yaca/memory`).
+    /// symlink escaping the project) for security-confined internal stores
+    /// (project instructions, `.yaca/memory`).
     pub fn resolve_existing_inside(&self, raw: &str) -> Result<PathBuf, ToolError> {
         let candidate = self.bounded(raw)?;
         let canon = std::fs::canonicalize(&candidate)
@@ -332,16 +315,10 @@ impl Workspace {
 
     /// Resolves a path from a tool's arguments.
     ///
-    /// In `Profile::Chat` (`self.chat`), the chat's private directory is a hard
-    /// boundary checked before existence so outside paths cannot be probed.
-    /// In `Profile::Code`, the project root is the starting directory for
-    /// relative paths, while absolute or parent paths may reach files outside
-    /// the project (governed by permissions rather than a path jail).
+    /// The project root is the starting directory for relative paths, while
+    /// absolute or parent paths may reach files outside the project (governed
+    /// by permissions rather than a path jail).
     pub fn resolve_existing(&self, raw: &str) -> Result<PathBuf, ToolError> {
-        if self.confined {
-            return self.resolve_existing_inside(raw);
-        }
-
         let candidate = self.unbounded(raw)?;
         let canon = std::fs::canonicalize(&candidate)
             .map_err(|_| ToolError::failed(format!("not found: {raw}")))?;
@@ -350,16 +327,12 @@ impl Workspace {
 
     /// The same for a path that may not exist yet.
     pub fn resolve_new(&self, raw: &str) -> Result<PathBuf, ToolError> {
-        if self.confined {
-            self.resolve_new_inside(raw)
-        } else {
-            self.unbounded(raw)
-        }
+        self.unbounded(raw)
     }
 
-    /// Normalizes a path for `Profile::Code` without confining it to workspace
-    /// roots, while still guarding against symlink loops and aligning the
-    /// nearest existing ancestor with `canonicalize` so read-tracking keys match.
+    /// Normalizes a path without confining it to workspace roots, while still
+    /// guarding against symlink loops and aligning the nearest existing ancestor
+    /// with `canonicalize` so read-tracking keys match.
     fn unbounded(&self, raw: &str) -> Result<PathBuf, ToolError> {
         let normalized = normalize(&self.join(raw));
         self.check_symlinks_unbounded(&normalized, raw)?;
@@ -524,7 +497,35 @@ impl Workspace {
         !self.contains(path)
     }
 
-    /// The boundary rule for `Profile::Chat` workspaces.
+    /// Records an external image path that was explicitly attached by the human
+    /// or read by a tool in this session so the UI viewer can load it safely.
+    pub fn allow_external_image(&self, path: &Path) {
+        let Ok(canon) = std::fs::canonicalize(path) else {
+            return;
+        };
+        let form = roots::in_root_form(&canon, &self.root);
+        if self.is_outside(&form) {
+            self.external_images.lock().unwrap().insert(form);
+        }
+    }
+
+    /// Resolves an existing path the UI may display as a picture or attachment
+    /// for this session: any file inside workspace roots (including worktree,
+    /// `.yaca`, and additional roots) or an external image explicitly
+    /// attached/read during the session.
+    pub fn resolve_readable_picture(&self, raw: &str) -> Result<PathBuf, ToolError> {
+        if let Ok(inside) = self.resolve_existing_inside(raw) {
+            return Ok(inside);
+        }
+        let abs = self.resolve_existing(raw)?;
+        let form = roots::in_root_form(&abs, &self.root);
+        if self.external_images.lock().unwrap().contains(&form) {
+            return Ok(abs);
+        }
+        Err(ToolError::rejected(format!("path outside the project: {raw}")))
+    }
+
+    /// The boundary rule for strictly confined internal stores.
     fn ensure_inside(&self, canon: &Path, raw: &str) -> Result<(), ToolError> {
         if self.contains(canon) {
             Ok(())
@@ -700,33 +701,6 @@ mod tests {
     }
 
     #[test]
-    fn leaving_the_root_is_refused_in_chat_profile_and_allowed_in_code() {
-        let (_d, ws) = temp_project();
-        let chat = ws.fork().for_chat();
-        let err = chat.resolve_existing("../..").unwrap_err();
-        assert!(matches!(err, ToolError::Rejected(_)), "got {err:?}");
-
-        let outside = TempDir::new();
-        outside.write("ext.txt", "ok\n");
-        let ext = ws
-            .resolve_existing(&as_model_sees(&outside.path().join("ext.txt")))
-            .unwrap();
-        assert!(ws.is_outside(&ext));
-        assert_eq!(ws.display(&ext), as_model_sees(&ext));
-    }
-
-    #[test]
-    fn nonexistent_path_outside_is_refused_in_chat_and_not_found_in_code() {
-        let (_d, ws) = temp_project();
-        let chat = ws.fork().for_chat();
-        let err = chat.resolve_existing("../../secrets.env").unwrap_err();
-        assert!(matches!(err, ToolError::Rejected(_)), "got {err:?}");
-
-        let err = ws.resolve_existing("../../does_not_exist_yaca.env").unwrap_err();
-        assert!(matches!(err, ToolError::Failed { .. }), "got {err:?}");
-    }
-
-    #[test]
     fn dots_inside_the_project_collapse_and_do_no_harm() {
         let (_d, ws) = temp_project();
         let p = ws.resolve_existing("sub/../a.txt").unwrap();
@@ -734,15 +708,20 @@ mod tests {
     }
 
     #[test]
-    fn new_file_outside_is_refused_in_chat_and_resolved_in_code() {
+    fn external_paths_resolve_outside_the_project() {
         let (_d, ws) = temp_project();
-        let chat = ws.fork().for_chat();
-        assert!(ws.resolve_new("sub/new.rs").is_ok());
-        assert!(matches!(
-            chat.resolve_new("../outside.rs"),
-            Err(ToolError::Rejected(_))
-        ));
         let outside = TempDir::new();
+        outside.write("ext.txt", "ok\n");
+        let ext = ws
+            .resolve_existing(&as_model_sees(&outside.path().join("ext.txt")))
+            .unwrap();
+        assert!(ws.is_outside(&ext));
+        assert_eq!(ws.display(&ext), as_model_sees(&ext));
+
+        let err = ws.resolve_existing("../../does_not_exist_yaca.env").unwrap_err();
+        assert!(matches!(err, ToolError::Failed { .. }), "got {err:?}");
+
+        assert!(ws.resolve_new("sub/new.rs").is_ok());
         let target = ws
             .resolve_new(&as_model_sees(&outside.path().join("new.rs")))
             .unwrap();
@@ -965,7 +944,7 @@ mod tests {
     fn dangling_symlink_pointing_outside_is_refused_by_resolve_new_inside() {
         let dir = TempDir::new();
         let outside = TempDir::new();
-        let ws = Workspace::open(dir.path()).unwrap().for_chat();
+        let ws = Workspace::open(dir.path()).unwrap();
 
         let link = dir.path().join("dangling.txt");
         let missing_target = outside.path().join("does_not_exist.txt");
@@ -974,10 +953,10 @@ mod tests {
             return;
         }
 
-        let err = ws.resolve_new("dangling.txt").unwrap_err();
+        let err = ws.resolve_new_inside("dangling.txt").unwrap_err();
         assert!(matches!(err, ToolError::Rejected(_)), "got {err:?}");
 
-        let err_nested = ws.resolve_new("dangling.txt/sub.txt").unwrap_err();
+        let err_nested = ws.resolve_new_inside("dangling.txt/sub.txt").unwrap_err();
         assert!(
             matches!(err_nested, ToolError::Rejected(_)),
             "got {err_nested:?}"
@@ -996,5 +975,36 @@ mod tests {
         }
         let err = ws.resolve_new("a").unwrap_err();
         assert!(matches!(err, ToolError::Rejected(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn resolve_readable_picture_covers_roots_and_allowed_external_images() {
+        let dir = TempDir::new();
+        let extra = TempDir::new();
+        let outside = TempDir::new();
+        let inside = dir.write("docs/shot.png", "png");
+        let in_extra = extra.write("mock.png", "png");
+        let ext = outside.write("desktop.png", "png");
+        let secret = outside.write("secret.png", "png");
+
+        let ws = Workspace::open(dir.path())
+            .unwrap()
+            .with_roots(&[extra.path().to_path_buf()])
+            .unwrap();
+
+        // Relative and absolute paths inside primary and additional roots succeed.
+        assert!(ws.resolve_readable_picture("docs/shot.png").is_ok());
+        assert!(ws.resolve_readable_picture(&as_model_sees(&inside)).is_ok());
+        assert!(ws.resolve_readable_picture(&as_model_sees(&in_extra)).is_ok());
+
+        // Unapproved external image is rejected; once recorded, it resolves.
+        assert!(ws.resolve_readable_picture(&as_model_sees(&ext)).is_err());
+        ws.allow_external_image(&ext);
+        assert!(ws.resolve_readable_picture(&as_model_sees(&ext)).is_ok());
+        assert!(ws.resolve_readable_picture(&as_model_sees(&secret)).is_err());
+
+        // Shared across subagent forks.
+        let forked = ws.fork();
+        assert!(forked.resolve_readable_picture(&as_model_sees(&ext)).is_ok());
     }
 }

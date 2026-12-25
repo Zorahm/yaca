@@ -140,7 +140,8 @@ impl Mcp {
             .into_iter()
             .map(|spec| {
                 let needs_approval = spec.source == McpSource::ProjectFile
-                    || (spec.source == McpSource::Project && !project_trusted);
+                    || ((spec.source == McpSource::Project || spec.requires_project_trust)
+                        && !project_trusted);
                 let approved = !needs_approval || approvals.covers(&spec);
                 let server = Server {
                     spec,
@@ -259,6 +260,7 @@ impl Mcp {
         let mut resources = false;
         for server in servers.values().filter(|s| s.status == McpStatus::Ready) {
             resources |= server.client.as_ref().is_some_and(|c| c.info.resources);
+            let computer_use = crate::computer::cua::is_cua_driver_server(&server.spec.name);
             for remote in &server.tools {
                 let name = tool::name_for(&server.spec.name, &remote.name);
                 // Two names that shorten to the same one: the first keeps it.
@@ -272,6 +274,7 @@ impl Mcp {
                     &server.spec.name,
                     name,
                     remote,
+                    computer_use,
                 )));
             }
         }
@@ -339,7 +342,7 @@ impl Mcp {
     /// once the browser comes back. A failed login leaves it waiting for
     /// another, with the reason.
     pub fn login(&self, name: &str) {
-        let (url, challenge) = {
+        let (url, challenge, attempt, shutdown) = {
             let mut servers = self.0.servers.lock().unwrap();
             let Some(server) = servers.get_mut(name) else {
                 return;
@@ -351,10 +354,16 @@ impl Mcp {
             if server.status == McpStatus::LoggingIn {
                 return;
             }
+            server.attempt += 1;
             server.status = McpStatus::LoggingIn;
             server.reason = None;
             server.login_url = None;
-            (url, server.challenge.clone())
+            (
+                url,
+                server.challenge.clone(),
+                server.attempt,
+                self.0.shutdown.clone(),
+            )
         };
         self.0.announce();
 
@@ -364,13 +373,22 @@ impl Mcp {
         tokio::spawn(async move {
             let set = |change: &dyn Fn(&mut Server)| {
                 if let Some(inner) = weak.upgrade() {
-                    {
+                    let updated = {
                         let mut servers = inner.servers.lock().unwrap();
                         if let Some(server) = servers.get_mut(&name) {
-                            change(server);
+                            if server.attempt == attempt {
+                                change(server);
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
                         }
+                    };
+                    if updated {
+                        inner.announce();
                     }
-                    inner.announce();
                 }
             };
             let failed = |why: String| {
@@ -380,17 +398,32 @@ impl Mcp {
                     server.reason = Some(format!("login failed: {why}"));
                 }
             };
-            let started = match oauth::start(store, &url, challenge.as_deref()).await {
-                Ok(started) => started,
-                Err(why) => return set(&failed(why)),
+            let started = tokio::select! {
+                _ = shutdown.cancelled() => return,
+                res = oauth::start(store, &url, challenge.as_deref()) => match res {
+                    Ok(started) => started,
+                    Err(why) => return set(&failed(why)),
+                },
             };
             let page = started.authorize_url.clone();
             set(&|server: &mut Server| server.login_url = Some(page.clone()));
-            match tokio::time::timeout(LOGIN_TIMEOUT, started.finish()).await {
+            let finished = tokio::select! {
+                _ = shutdown.cancelled() => return,
+                res = tokio::time::timeout(LOGIN_TIMEOUT, started.finish()) => res,
+            };
+            match finished {
                 Ok(Ok(())) => {
                     if let Some(inner) = weak.upgrade() {
-                        begin(&inner, &name);
-                        inner.announce();
+                        let current = inner
+                            .servers
+                            .lock()
+                            .unwrap()
+                            .get(&name)
+                            .is_some_and(|s| s.attempt == attempt);
+                        if current {
+                            begin(&inner, &name);
+                            inner.announce();
+                        }
                     }
                 }
                 Ok(Err(why)) => set(&failed(why)),
@@ -440,7 +473,7 @@ impl Mcp {
             let mut servers = self.0.servers.lock().unwrap();
             let mut to_start = Vec::new();
             for server in servers.values_mut() {
-                if server.spec.source == McpSource::Project
+                if (server.spec.source == McpSource::Project || server.spec.requires_project_trust)
                     && server.status == McpStatus::NeedsApproval
                 {
                     server.approved = true;
@@ -685,35 +718,45 @@ impl Inner {
             .lock()
             .unwrap()
             .values()
-            .map(|server| McpServerSummary {
-                name: server.spec.name.clone(),
-                source: server.spec.source,
-                transport: server.spec.transport(),
-                target: server.spec.target(),
-                status: server.status,
-                reason: server.reason.clone(),
-                label: server.client.as_ref().and_then(|c| c.info.label.clone()),
-                tools: server
-                    .tools
-                    .iter()
-                    .map(|tool| McpToolSummary {
-                        name: tool.name.clone(),
-                        description: tool.description.clone(),
-                        read_only: tool.read_only(),
-                    })
-                    .collect(),
-                resources: server.client.as_ref().is_some_and(|c| c.info.resources),
-                login_url: server.login_url.clone(),
-                logged_in: server.logged_in,
-                prompts: server
-                    .prompts
-                    .iter()
-                    .map(|prompt| super::McpPromptSummary {
-                        command: name_for(&server.spec.name, &prompt.name),
-                        description: prompt.description.clone(),
-                        arguments: prompt.arguments.iter().map(|a| a.name.clone()).collect(),
-                    })
-                    .collect(),
+            .map(|server| {
+                let computer_use = crate::computer::cua::is_cua_driver_server(&server.spec.name);
+                McpServerSummary {
+                    name: server.spec.name.clone(),
+                    source: server.spec.source,
+                    transport: server.spec.transport(),
+                    target: server.spec.target(),
+                    status: server.status,
+                    reason: server.reason.clone(),
+                    label: server.client.as_ref().and_then(|c| c.info.label.clone()),
+                    tools: server
+                        .tools
+                        .iter()
+                        .map(|tool| McpToolSummary {
+                            name: tool.name.clone(),
+                            description: tool.description.clone(),
+                            read_only: if computer_use {
+                                crate::computer::cua::is_read_only_tool(
+                                    &tool.name,
+                                    tool.read_only_hint(),
+                                )
+                            } else {
+                                tool.read_only()
+                            },
+                        })
+                        .collect(),
+                    resources: server.client.as_ref().is_some_and(|c| c.info.resources),
+                    login_url: server.login_url.clone(),
+                    logged_in: server.logged_in,
+                    prompts: server
+                        .prompts
+                        .iter()
+                        .map(|prompt| super::McpPromptSummary {
+                            command: name_for(&server.spec.name, &prompt.name),
+                            description: prompt.description.clone(),
+                            arguments: prompt.arguments.iter().map(|a| a.name.clone()).collect(),
+                        })
+                        .collect(),
+                }
             })
             .collect()
     }

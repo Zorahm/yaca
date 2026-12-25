@@ -76,8 +76,30 @@ PROVIDER_DEFAULTS: dict[str, tuple[Literal["openai", "anthropic"], str, str]] = 
 def resolve_route(model_name: str | None) -> InferenceRoute:
     if not model_name:
         raise ValueError("Harbor model_name must be set.")
+    env_proto = os.environ.get("YACA_HARBOR_PROTOCOL")
+    env_base = os.environ.get("YACA_HARBOR_BASE_URL")
+    env_token = os.environ.get("YACA_HARBOR_TOKEN_ENV")
     if model_name in ROUTES:
-        return ROUTES[model_name]
+        route = ROUTES[model_name]
+        proto: Literal["openai", "anthropic"] = (
+            "anthropic" if env_proto == "anthropic" else "openai" if env_proto == "openai" else route.protocol
+        )
+        return InferenceRoute(
+            provider_id=route.provider_id,
+            protocol=proto,
+            base_url=env_base or route.base_url,
+            token_env=env_token or route.token_env,
+            model_id=route.model_id,
+            display_name=route.display_name,
+            input_price=route.input_price,
+            output_price=route.output_price,
+            cache_read=route.cache_read,
+            context_max=route.context_max,
+            max_output=route.max_output,
+            supports_effort=route.supports_effort,
+            supports_thinking=route.supports_thinking,
+            supported_efforts=route.supported_efforts,
+        )
 
     if "/" in model_name:
         prefix, rest = model_name.split("/", 1)
@@ -86,30 +108,37 @@ def resolve_route(model_name: str | None) -> InferenceRoute:
 
     prefix_lower = prefix.lower()
     if prefix_lower in PROVIDER_DEFAULTS:
-        protocol, default_base_url, default_token_env = PROVIDER_DEFAULTS[prefix_lower]
+        default_protocol, default_base_url, default_token_env = PROVIDER_DEFAULTS[prefix_lower]
+        protocol: Literal["openai", "anthropic"] = (
+            "anthropic"
+            if env_proto == "anthropic"
+            else "openai"
+            if env_proto == "openai"
+            else default_protocol
+        )
         provider_id = "hf-harbor" if prefix_lower in ("huggingface", "hf") else prefix_lower
         model_id = rest
     else:
-        protocol = "anthropic" if os.environ.get("YACA_HARBOR_PROTOCOL") == "anthropic" else "openai"
+        protocol = "anthropic" if env_proto == "anthropic" else "openai"
         default_base_url = (
-            os.environ.get("YACA_HARBOR_BASE_URL")
+            env_base
             or os.environ.get("OPENAI_BASE_URL")
             or "https://router.huggingface.co/v1"
         )
-        default_token_env = os.environ.get("YACA_HARBOR_TOKEN_ENV") or (
+        default_token_env = env_token or (
             "ANTHROPIC_API_KEY" if protocol == "anthropic" else "HF_TOKEN"
         )
         provider_id = "harbor-custom"
         model_id = model_name
 
-    base_url = os.environ.get("YACA_HARBOR_BASE_URL") or (
+    base_url = env_base or (
         os.environ.get("ANTHROPIC_BASE_URL")
         if protocol == "anthropic" and os.environ.get("ANTHROPIC_BASE_URL")
         else os.environ.get("OPENAI_BASE_URL")
         if protocol == "openai" and prefix_lower == "openai" and os.environ.get("OPENAI_BASE_URL")
         else default_base_url
     )
-    token_env = os.environ.get("YACA_HARBOR_TOKEN_ENV") or default_token_env
+    token_env = env_token or default_token_env
 
     return InferenceRoute(
         provider_id=provider_id,
@@ -275,7 +304,7 @@ class YacaAgent(BaseAgent):
             # hit a soft turn failure (e.g. step_limit or provider error mid-run);
             # only abort the trial when the binary never started a turn at all.
             started = await environment.exec(
-                f"grep -q '\"turnStarted\"' {stdout} 2>/dev/null"
+                f"grep -q '\"type\":\"turnStarted\"' {stdout} 2>/dev/null"
             )
             if started.return_code != 0:
                 raise RuntimeError(
@@ -293,25 +322,37 @@ class YacaAgent(BaseAgent):
             return
         usage = None
         last_error = None
-        with log.open(encoding="utf-8") as events:
+        with log.open(encoding="utf-8", errors="replace") as events:
             for line in events:
                 try:
                     event = json.loads(line)
                 except json.JSONDecodeError:
                     # A timeout can leave a partial event on the last line.
                     continue
+                if not isinstance(event, dict):
+                    continue
                 if event.get("type") == "usageUpdated":
-                    usage = event.get("usage")
+                    candidate = event.get("usage")
+                    if isinstance(candidate, dict):
+                        usage = candidate
                 elif event.get("type") == "error":
-                    last_error = event.get("code")
-        if usage is None:
-            return
-
-        counts = usage["total"]
-        context.n_input_tokens = counts["input"] + counts["cacheRead"] + counts["cacheWrite"]
-        context.n_cache_tokens = counts["cacheRead"]
-        context.n_output_tokens = counts["output"]
-        metadata = {**(context.metadata or {}), "yaca_cost_estimate_usd": usage["costUsd"]}
+                    code = event.get("code")
+                    if isinstance(code, str):
+                        last_error = code
+        metadata = dict(context.metadata or {})
         if last_error:
             metadata["yaca_last_error"] = last_error
-        context.metadata = metadata
+        if isinstance(usage, dict):
+            counts = usage.get("total")
+            if isinstance(counts, dict):
+                inp = counts.get("input", 0) or 0
+                cache_read = counts.get("cacheRead", 0) or 0
+                cache_write = counts.get("cacheWrite", 0) or 0
+                out = counts.get("output", 0) or 0
+                context.n_input_tokens = inp + cache_read + cache_write
+                context.n_cache_tokens = cache_read
+                context.n_output_tokens = out
+            if "costUsd" in usage:
+                metadata["yaca_cost_estimate_usd"] = usage["costUsd"]
+        if metadata:
+            context.metadata = metadata

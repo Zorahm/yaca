@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::sync::Arc;
-use yaca_core::{tool::{lsp::LspQuery, rename::Rename, ToolRegistry}, Intent, Profile};
+use yaca_core::{tool::{lsp::LspQuery, rename::Rename, ToolRegistry}, Intent};
 
 fn inspect(value: &Value, path: &str) {
     match value {
@@ -34,26 +34,24 @@ fn main() {
         ("journal+lsp", ToolRegistry::of_session(true).with(vec![Arc::new(LspQuery), Arc::new(Rename)])),
     ] {
         for intent in [Intent::Agent, Intent::Plan] {
-            for profile in [Profile::Code, Profile::Chat] {
-                let schemas = registry.schemas(intent, profile);
-                let mut serialized = Vec::new();
-                let mut captions = 0;
-                for tool in schemas {
-                    if tool.input_schema["properties"]["description"]["maxLength"] == 60 {
-                        captions += 1;
-                    }
-                    let value = json!({"name": tool.name, "description": tool.description, "input_schema": tool.input_schema});
-                    let chars = value.to_string().chars().count();
-                    if label == "journal+lsp" && intent == Intent::Agent && profile == Profile::Code {
-                        println!("TOOL {} {chars}", value["name"].as_str().unwrap());
-                        inspect(&value, value["name"].as_str().unwrap());
-                    }
-                    serialized.push(value);
+            let schemas = registry.schemas(intent);
+            let mut serialized = Vec::new();
+            let mut captions = 0;
+            for tool in schemas {
+                if tool.input_schema["properties"]["description"]["maxLength"] == 60 {
+                    captions += 1;
                 }
-                let json = Value::Array(serialized).to_string();
-                println!("TOTAL {label} {intent:?} {profile:?} tools={} captions={captions} chars={} bytes={}",
-                    Value::from(serde_json::from_str::<Vec<Value>>(&json).unwrap().len()), json.chars().count(), json.len());
+                let value = json!({"name": tool.name, "description": tool.description, "input_schema": tool.input_schema});
+                let chars = value.to_string().chars().count();
+                if label == "journal+lsp" && intent == Intent::Agent {
+                    println!("TOOL {} {chars}", value["name"].as_str().unwrap());
+                    inspect(&value, value["name"].as_str().unwrap());
+                }
+                serialized.push(value);
             }
+            let json = Value::Array(serialized).to_string();
+            println!("TOTAL {label} {intent:?} tools={} captions={captions} chars={} bytes={}",
+                Value::from(serde_json::from_str::<Vec<Value>>(&json).unwrap().len()), json.chars().count(), json.len());
         }
     }
 }

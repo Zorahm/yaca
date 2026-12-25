@@ -64,6 +64,7 @@ pub fn usage_snapshot() -> UsageSnapshot {
             },
             other: SpendPart::default(),
         },
+        subscription_covered: false,
     }
 }
 
@@ -101,6 +102,10 @@ pub fn model_infos() -> Vec<ModelInfo> {
             fetched: None,
             overrides: None,
             enabled: true,
+            decision: false,
+            field_sources: None,
+            openrouter_routing: None,
+            priority_paygo: false,
         })
         .collect()
 }
@@ -121,6 +126,7 @@ pub fn session_metas() -> Vec<SessionMeta> {
             tokens: token_counts(4),
             files: vec!["src/greet.rs".to_owned()],
             forked_from: None,
+            pinned: false,
             additional_roots: vec![],
         },
         SessionMeta {
@@ -137,6 +143,7 @@ pub fn session_metas() -> Vec<SessionMeta> {
             tokens: TokenCounts::default(),
             files: vec![],
             forked_from: Some(ids::session(1)),
+            pinned: false,
             additional_roots: vec!["D:/shared-libs".to_owned()],
         },
     ]
@@ -160,8 +167,6 @@ pub fn session_states() -> Vec<SessionState> {
                 provider: "anthropic".to_owned(),
                 model: format!("model-{i}"),
                 mode,
-                // Every profile is written, alternating with the mode.
-                profile: variants::profiles()[i % 2],
                 effort,
                 busy: i % 2 == 0,
                 bypass: i == 3,
@@ -170,6 +175,15 @@ pub fn session_states() -> Vec<SessionState> {
                     path: format!("C:/Projects/{PROJECT}-wt"),
                 }),
                 project_trust_pending: None,
+                sandbox_trust_pending: (i == 0).then(|| yaca_core::SandboxTrustPending {
+                    manifest_hash: "0123456789abcdef".to_owned(),
+                    is_new: true,
+                    added_domains: vec!["api.example.com".to_owned()],
+                    removed_domains: vec![],
+                    added_paths: std::collections::BTreeMap::new(),
+                    added_push_branches: vec!["main".to_owned()],
+                    added_write_paths: vec!["target/out".to_owned()],
+                }),
                 auto_compact: true,
             }
         })

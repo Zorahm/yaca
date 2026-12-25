@@ -281,6 +281,8 @@ mod tests {
                 base_url: base_url.into(),
                 headers: Default::default(),
                 models: Vec::new(),
+                openrouter_routing: None,
+                priority_paygo: false,
             },
             None,
         )

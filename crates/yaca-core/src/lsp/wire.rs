@@ -142,7 +142,12 @@ pub(crate) async fn read_message(
     loop {
         let mut length: Option<usize> = None;
         let mut seen_any = false;
+        let mut header_lines = 0usize;
         loop {
+            header_lines += 1;
+            if header_lines > 64 {
+                return Err("too many LSP headers".into());
+            }
             let mut line = Vec::new();
             let n = reader
                 .take(MAX_HEADER_BYTES as u64)
@@ -242,13 +247,35 @@ async fn read_frames(mut child: Child, stdout: ChildStdout, tail: Tail, inbox: I
 }
 
 async fn keep_tail(stderr: tokio::process::ChildStderr, tail: Tail) {
+    const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
     let mut stderr = BufReader::new(stderr);
     let mut raw = Vec::new();
     loop {
         raw.clear();
-        match stderr.read_until(b'\n', &mut raw).await {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
+        let mut hit_eol = false;
+        while !hit_eol {
+            let buf = match stderr.fill_buf().await {
+                Ok([]) => {
+                    if raw.is_empty() {
+                        return;
+                    }
+                    break;
+                }
+                Ok(b) => b,
+                Err(_) => return,
+            };
+            if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                let take = pos + 1;
+                let room = MAX_STDERR_LINE_BYTES.saturating_sub(raw.len());
+                raw.extend_from_slice(&buf[..take.min(room)]);
+                stderr.consume(take);
+                hit_eol = true;
+            } else {
+                let room = MAX_STDERR_LINE_BYTES.saturating_sub(raw.len());
+                raw.extend_from_slice(&buf[..buf.len().min(room)]);
+                let len = buf.len();
+                stderr.consume(len);
+            }
         }
         let line = String::from_utf8_lossy(&raw).trim().to_string();
         if line.is_empty() {

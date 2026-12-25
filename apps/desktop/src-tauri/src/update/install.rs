@@ -11,37 +11,59 @@
 //! The manifest is addressed by the tag the check chose (`crate::update::manifest_url`),
 //! not by `releases/latest`, which is a release without prereleases. The plugin
 //! then takes any version the manifest announces, so the comparator is narrowed
-//! to exactly the version the check found: a manifest naming an older, validly
-//! signed build is refused before anything is downloaded.
+//! to exactly the version the check found, and only when it is newer than the
+//! running build: a manifest naming an older, validly signed build is refused
+//! before anything is downloaded, whatever the check said.
+//!
+//! # How long it may take
+//!
+//! The plugin's `timeout` limits a whole request, body included, so it suits
+//! the manifest and not the installer: a slow but healthy line would be cut off
+//! halfway. The download has no total limit; it is given up when no byte has
+//! arrived for a minute (`progress::STALL`).
 //!
 //! # What it does to the window
 //!
-//! On Windows the plugin starts the installer and ends the process; the
-//! installer (`/P /UPDATE /R`, the passive mode of `tauri.conf.json`) puts the
-//! new build in place and starts it again. Everywhere else the new build is on
-//! disk once the call returns, and the restart is this module's.
+//! On Windows the plugin starts the installer and ends the process with
+//! `std::process::exit`, which skips Tauri's exit hooks; what they would have
+//! saved is saved just before ([`before_exit`]). The installer
+//! (`/P /UPDATE /R`, the passive mode of `tauri.conf.json`) puts the new build in
+//! place and starts it again. Everywhere else the new build is on disk once the
+//! call returns, and the restart is this module's.
 //!
 //! A turn that is running when this starts is interrupted by the restart. The
 //! core keeps what was recorded, but the work of the half-finished call is
 //! gone, so that is the person's decision: [`install_app_update`] refuses while
-//! a chat is busy unless asked twice.
+//! a chat is busy unless asked twice. That refusal lasts only as long as its
+//! reason: when the last turn ends, the offer comes back as it was.
+//!
+//! # A failure is about one attempt
+//!
+//! A stopped install stays on screen until something makes it stale: the next
+//! answer of the check ([`forget_failure`]) or, for `busy`, the end of the turn.
+//! Otherwise a newer release would be offered under the error of the last one.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager, Url};
 use tauri_plugin_updater::{Error, UpdaterExt};
-use yaca_core::update::ReleaseInfo;
+use tauri_plugin_window_state::AppHandleExt;
+use yaca_core::update::{ReleaseInfo, Version};
 
+use super::progress::{stalled, Progress, STALL, STALL_TICK};
 use crate::state::AppState;
 
 /// The channel the install reports on. Both windows listen.
 pub const UPDATE_INSTALL_CHANNEL: &str = "yaca://update-install";
 
-/// A download is a file of tens of megabytes over someone's connection: the ten
-/// seconds a check gets would cut it short on anything but a fast line.
-const TIMEOUT: Duration = Duration::from_secs(300);
+/// The manifest is a few hundred bytes: anything longer is a dead line, and the
+/// card would sit at "downloading 0%" with no way to call it off.
+const MANIFEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The refusal code for a running turn; it clears itself when the turn ends.
+const BUSY: &str = "busy";
 
 /// Where the install has got. Kept in the shell and broadcast, like the answer
 /// of the check: the card in the sidebar and the About screen show one fact.
@@ -94,20 +116,14 @@ impl Drop for InstallGuard {
 #[tauri::command]
 pub async fn install_app_update(app: AppHandle, force: bool) -> Result<(), String> {
     // A development build has no installed bundle to replace: the installer
-    // would overwrite the release one on this machine instead.
+    // would overwrite the release one on this machine instead. Nothing can be
+    // installing in one, so this needs no guard.
     if cfg!(dev) {
         return refuse(&app, "dev_build");
     }
 
-    let release = match app.state::<AppState>().update().and_then(|check| check.latest) {
-        Some(release) => release,
-        None => return refuse(&app, "nothing"),
-    };
-
-    if !force && running_turn(&app) {
-        return refuse(&app, "busy");
-    }
-
+    // The guard comes before any refusal: a press that arrives while a download
+    // runs must not publish `failed` over the progress of that download.
     if INSTALLING
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
@@ -116,10 +132,22 @@ pub async fn install_app_update(app: AppHandle, force: bool) -> Result<(), Strin
     }
     let _guard = InstallGuard;
 
+    let release = match app.state::<AppState>().update().and_then(|check| check.latest) {
+        Some(release) => release,
+        None => return refuse(&app, "nothing"),
+    };
+
+    if !force && running_turn(&app) {
+        // Published first, so the watch that takes it back finds it in place.
+        let refused = refuse(&app, BUSY);
+        clear_busy_when_idle(&app);
+        return refused;
+    }
+
     let progress = Arc::new(Progress::default());
     publish(&app, progress.install(InstallPhase::Downloading));
 
-    match download_and_install(&app, &release, &progress).await {
+    match download_and_install(&app, &release, force, &progress).await {
         Ok(()) => {}
         Err(code) => {
             let stopped = UpdateInstall {
@@ -127,6 +155,9 @@ pub async fn install_app_update(app: AppHandle, force: bool) -> Result<(), Strin
                 ..progress.install(InstallPhase::Failed)
             };
             publish(&app, stopped);
+            if code == BUSY {
+                clear_busy_when_idle(&app);
+            }
             return Err(code);
         }
     }
@@ -179,82 +210,137 @@ fn running_turn(app: &AppHandle) -> bool {
         .any(|(chat, _)| chat.state().busy)
 }
 
+/// Takes the `busy` refusal back once no turn is running, so the card does not
+/// go on saying "a turn is running, install anyway" after it has ended.
+///
+/// `chats_changed` moves whenever a chat's busy flag does. The receiver is taken
+/// before the first look, so a turn that ends between the look and the wait
+/// still wakes it. Several of these may run after repeated presses; each only
+/// clears a refusal that is still `busy`, so they cannot undo a newer state.
+fn clear_busy_when_idle(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut changed = app.state::<AppState>().chats_changed();
+        while running_turn(&app) {
+            if changed.changed().await.is_err() {
+                return;
+            }
+        }
+        forget(&app, |install| {
+            install.phase == InstallPhase::Failed && install.error.as_deref() == Some(BUSY)
+        });
+    });
+}
+
+/// A fresh answer of the check makes the last failure stale: it was about an
+/// attempt at what may now be another release, or no release at all. A running
+/// install is not a failure and is left alone.
+pub(crate) fn forget_failure(app: &AppHandle) {
+    forget(app, |install| install.phase == InstallPhase::Failed);
+}
+
+/// Back to idle, if the current state is still the one `stale` describes. The
+/// test and the reset are one step under the state's lock, so a download that
+/// starts in between is not wiped.
+fn forget(app: &AppHandle, stale: impl FnOnce(&UpdateInstall) -> bool) {
+    if let Some(idle) = app.state::<AppState>().reset_install_if(stale) {
+        let _ = app.emit(UPDATE_INSTALL_CHANNEL, idle);
+    }
+}
+
+/// Whether the manifest describes the release the check chose, and that release
+/// is newer than this build. Both sides go through the core's parser, so
+/// spellings of one version (`1.2` and `1.2.0`) agree; anything unreadable is
+/// a no.
+fn wanted(expected: Version, running: &str, remote: &str) -> bool {
+    let newer = Version::parse(running).is_some_and(|running| expected > running);
+    newer && Version::parse(remote) == Some(expected)
+}
+
+/// What the shell does before the plugin ends the process on Windows: what
+/// `AppHandle::exit` would have run and `std::process::exit` will not.
+fn before_exit(app: &AppHandle) {
+    for (handle, _) in app.state::<AppState>().live() {
+        handle.cancel_now();
+    }
+    yaca_core::computer::native_backend().release_all_inputs();
+    app.state::<crate::computer_overlay::OverlayManager>()
+        .shutdown();
+    if let Err(why) = app.save_window_state(crate::WINDOW_STATE) {
+        eprintln!("warning: could not save the window state before updating: {why}");
+    }
+}
+
 async fn download_and_install(
     app: &AppHandle,
     release: &ReleaseInfo,
+    force: bool,
     progress: &Arc<Progress>,
 ) -> Result<(), String> {
-    let expected = release.version.clone();
-    let endpoint = Url::parse(&crate::update::manifest_url(&release.tag))
-        .map_err(|_| "no_artifact".to_string())?;
+    let expected = Version::parse(&release.version).ok_or_else(|| "no_artifact".to_string())?;
+    let raw_manifest =
+        crate::update::manifest_url(&release.tag).map_err(|_| "no_artifact".to_string())?;
+    let endpoint = Url::parse(&raw_manifest).map_err(|_| "no_artifact".to_string())?;
 
+    let exit_app = app.clone();
     let updater = app
         .updater_builder()
         .endpoints(vec![endpoint])
         .map_err(|_| "no_artifact".to_string())?
-        .timeout(TIMEOUT)
-        .version_comparator(move |_, remote| remote.version.to_string() == expected)
+        .timeout(MANIFEST_TIMEOUT)
+        .version_comparator(move |running, remote| {
+            wanted(expected, &running.to_string(), &remote.version.to_string())
+        })
+        .on_before_exit(move || before_exit(&exit_app))
         .build()
         .map_err(code)?;
 
     // `None` is the comparator saying no: this manifest does not describe the
-    // release the check offered.
-    let Some(update) = updater.check().await.map_err(code)? else {
+    // release the check offered, or that release is not newer than this build.
+    let Some(mut update) = updater.check().await.map_err(code)? else {
         return Err("no_artifact".into());
     };
+    // The manifest's limit would cut the installer off mid-way; the stall
+    // watch below takes its place.
+    update.timeout = None;
 
     let chunks = progress.clone();
     let chunks_app = app.clone();
     let finished = progress.clone();
-    let finished_app = app.clone();
 
     let mut reported = u64::MAX;
-    update
-        .download_and_install(
-            move |chunk, size| {
-                chunks.received.fetch_add(chunk as u64, Ordering::Relaxed);
-                if let Some(size) = size {
-                    chunks.total.store(size, Ordering::Relaxed);
-                }
-                // A message per chunk would be thousands for one bar.
-                let percent = chunks.percent().unwrap_or(0);
-                if percent == reported {
-                    return;
-                }
-                reported = percent;
-                publish(&chunks_app, chunks.install(InstallPhase::Downloading));
-            },
-            move || publish(&finished_app, finished.install(InstallPhase::Installing)),
-        )
-        .await
-        .map_err(code)
-}
+    let download = update.download(
+        move |chunk, size| {
+            chunks.received.fetch_add(chunk as u64, Ordering::Relaxed);
+            if let Some(size) = size {
+                chunks.total.store(size, Ordering::Relaxed);
+            }
+            // A message per chunk would be thousands for one bar.
+            let percent = chunks.percent().unwrap_or(0);
+            if percent == reported {
+                return;
+            }
+            reported = percent;
+            publish(&chunks_app, chunks.install(InstallPhase::Downloading));
+        },
+        move || {
+            finished.downloaded.store(true, Ordering::Relaxed);
+        },
+    );
 
-/// Where the download has got, shared with the two callbacks the plugin calls:
-/// one borrows the file's progress, the other reports the end of it.
-#[derive(Default)]
-struct Progress {
-    received: AtomicU64,
-    /// 0 while the server has not said how much the file weighs.
-    total: AtomicU64,
-}
+    // Dropping the download future drops its request: a stalled line is closed,
+    // not left to hang behind a card that says it failed.
+    let bytes = tokio::select! {
+        result = download => result.map_err(code)?,
+        () = stalled(progress, STALL, STALL_TICK) => return Err("offline".into()),
+    };
 
-impl Progress {
-    fn install(&self, phase: InstallPhase) -> UpdateInstall {
-        let total = self.total.load(Ordering::Relaxed);
-        UpdateInstall {
-            phase,
-            received: self.received.load(Ordering::Relaxed),
-            total: (total > 0).then_some(total),
-            error: None,
-        }
+    if !force && running_turn(app) {
+        return Err(BUSY.into());
     }
 
-    /// Whole percents, or nothing while the size is unknown.
-    fn percent(&self) -> Option<u64> {
-        let total = self.total.load(Ordering::Relaxed);
-        (total > 0).then(|| self.received.load(Ordering::Relaxed) * 100 / total)
-    }
+    publish(app, progress.install(InstallPhase::Installing));
+    update.install(&bytes).map_err(code)
 }
 
 fn publish(app: &AppHandle, install: UpdateInstall) {
@@ -309,16 +395,17 @@ mod tests {
     }
 
     #[test]
-    fn a_download_without_a_known_size_has_no_percent() {
-        let progress = Progress::default();
-        assert_eq!(progress.percent(), None, "nothing has arrived yet");
+    fn only_the_offered_release_and_only_upward() {
+        let offered = Version::parse("1.9.0-beta").unwrap();
+        assert!(wanted(offered, "1.0.9", "1.9.0-beta"));
+        assert!(wanted(offered, "1.0.9", "1.9.0-beta.0"), "one version, two spellings");
+        assert!(!wanted(offered, "1.0.9", "1.0.8"), "the manifest names another build");
 
-        progress.received.fetch_add(10, Ordering::Relaxed);
-        assert_eq!(progress.percent(), None, "no total, no percentage");
-
-        progress.total.store(100, Ordering::Relaxed);
-        assert_eq!(progress.percent(), Some(10));
-        assert_eq!(progress.install(InstallPhase::Downloading).total, Some(100));
+        // The downgrade a stale or wrong answer of the check would carry out.
+        let older = Version::parse("1.0.9").unwrap();
+        assert!(!wanted(older, "1.9.0-beta", "1.0.9"));
+        assert!(!wanted(older, "1.0.9", "1.0.9"), "not a reinstall either");
+        assert!(!wanted(offered, "soon", "1.9.0-beta"));
     }
 
     #[test]

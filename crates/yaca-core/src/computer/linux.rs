@@ -134,7 +134,7 @@ impl ComputerBackend for LinuxBackend {
             let geom = format!("{},{} {}x{}", rect.x, rect.y, rect.width, rect.height);
             run_cmd("grim", &["-g", &geom, &tmp_str]).map(|_| ())
         } else if command_exists("import") {
-            let geom = format!("{}x{}+{}+{}", rect.width, rect.height, rect.x, rect.y);
+            let geom = format!("{}x{}{:+}{:+}", rect.width, rect.height, rect.x, rect.y);
             run_cmd("import", &["-window", "root", "-crop", &geom, &tmp_str]).map(|_| ())
         } else if command_exists("scrot") {
             let area = format!("{},{},{},{}", rect.x, rect.y, rect.width, rect.height);
@@ -199,7 +199,7 @@ impl ComputerBackend for LinuxBackend {
     fn move_mouse(&self, x: i32, y: i32) -> Result<(), ComputerError> {
         run_cmd(
             "xdotool",
-            &["mousemove", "--sync", &x.to_string(), &y.to_string()],
+            &["mousemove", "--sync", "--", &x.to_string(), &y.to_string()],
         )
         .map(|_| ())
     }
@@ -219,17 +219,25 @@ impl ComputerBackend for LinuxBackend {
         button: MouseButton,
         clicks: u8,
         modifiers: &[Modifier],
+        abort: &dyn Fn() -> bool,
     ) -> Result<(), ComputerError> {
+        if abort() {
+            return Err(ComputerError::Escaped);
+        }
         self.move_mouse(x, y)?;
         for &m in modifiers {
             let _ = run_cmd("xdotool", &["keydown", m.x11_name()]);
         }
-        let repeat = clicks.clamp(1, 3).to_string();
-        let res = run_cmd(
-            "xdotool",
-            &["click", "--repeat", &repeat, xdotool_button(button)],
-        )
-        .map(|_| ());
+        let res = if abort() {
+            Err(ComputerError::Escaped)
+        } else {
+            let repeat = clicks.clamp(1, 3).to_string();
+            run_cmd(
+                "xdotool",
+                &["click", "--repeat", &repeat, xdotool_button(button)],
+            )
+            .map(|_| ())
+        };
         for &m in modifiers.iter().rev() {
             let _ = run_cmd("xdotool", &["keyup", m.x11_name()]);
         }
@@ -337,6 +345,8 @@ impl ComputerBackend for LinuxBackend {
                 let mut child = Command::new("xclip")
                     .args(["-selection", "clipboard"])
                     .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
                     .spawn()
                     .map_err(|e| ComputerError::Failed(format!("xclip failed: {e}")))?;
                 if let Some(mut stdin) = child.stdin.take() {
@@ -349,14 +359,19 @@ impl ComputerBackend for LinuxBackend {
     }
 
     fn launch_app(&self, app: &str, args: &[String]) -> Result<Option<u32>, ComputerError> {
-        let child = Command::new(app)
+        let mut child = Command::new(app)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| ComputerError::Failed(format!("failed to launch \"{app}\": {e}")))?;
-        Ok(Some(child.id()))
+        let pid = child.id();
+        // Reap launched GUI child in a background thread so exited apps do not stay zombies.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(Some(pid))
     }
 
     fn window_action(&self, id: WindowId, action: WindowAction) -> Result<(), ComputerError> {
@@ -385,6 +400,8 @@ impl ComputerBackend for LinuxBackend {
         run_cmd("wmctrl", &["-i", "-r", &hex, "-e", &spec]).map(|_| ())
     }
 
+    // Hardware Escape polling and forced modifier release are unimplemented on Linux (X11/Wayland);
+    // desktop/session cancellation and tool abort closures still stop sequences between steps.
     fn escape_pressed(&self) -> bool {
         false
     }

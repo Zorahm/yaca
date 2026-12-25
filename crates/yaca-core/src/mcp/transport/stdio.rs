@@ -120,22 +120,62 @@ async fn write_lines(mut stdin: ChildStdin, mut lines: mpsc::UnboundedReceiver<S
     }
 }
 
-/// The next line, whatever bytes it holds. `None` at the end of the stream.
-///
-/// Bytes and not `lines()`: that one stops at the first byte that is not
-/// UTF-8, and on Windows a program's complaint arrives in the console's
-/// codepage. A line of mojibake is worth more than a stream cut short.
-async fn next_line(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<String> {
+const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
+
+/// The next line, whatever bytes it holds, up to `limit` bytes.
+/// `None` at the end of the stream (or if a protocol line exceeds `limit`).
+async fn next_line(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    limit: usize,
+    drop_if_oversized: bool,
+) -> Option<String> {
     let mut raw = Vec::new();
-    match reader.read_until(b'\n', &mut raw).await {
-        Ok(0) | Err(_) => None,
-        Ok(_) => Some(String::from_utf8_lossy(&raw).trim().to_string()),
+    let mut truncated = false;
+    loop {
+        let buf = match reader.fill_buf().await {
+            Ok([]) => {
+                if truncated && drop_if_oversized {
+                    return None;
+                }
+                return (!raw.is_empty()).then(|| String::from_utf8_lossy(&raw).trim().to_string());
+            }
+            Ok(b) => b,
+            Err(_) => return None,
+        };
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if !truncated {
+                let room = limit.saturating_sub(raw.len());
+                if pos > room {
+                    truncated = true;
+                } else {
+                    raw.extend_from_slice(&buf[..take.min(room)]);
+                }
+            }
+            reader.consume(take);
+            if truncated && drop_if_oversized {
+                return None;
+            }
+            return Some(String::from_utf8_lossy(&raw).trim().to_string());
+        }
+        if !truncated {
+            let room = limit.saturating_sub(raw.len());
+            if buf.len() > room {
+                truncated = true;
+                raw.extend_from_slice(&buf[..room]);
+            } else {
+                raw.extend_from_slice(buf);
+            }
+        }
+        let len = buf.len();
+        reader.consume(len);
     }
 }
 
 async fn read_lines(mut child: Child, stdout: ChildStdout, tail: Tail, inbox: Inbox) {
     let mut stdout = BufReader::new(stdout);
-    while let Some(line) = next_line(&mut stdout).await {
+    while let Some(line) = next_line(&mut stdout, MAX_LINE_BYTES, true).await {
         if line.is_empty() {
             continue;
         }
@@ -179,7 +219,7 @@ async fn read_lines(mut child: Child, stdout: ChildStdout, tail: Tail, inbox: In
 
 async fn keep_tail(stderr: tokio::process::ChildStderr, tail: Tail) {
     let mut stderr = BufReader::new(stderr);
-    while let Some(line) = next_line(&mut stderr).await {
+    while let Some(line) = next_line(&mut stderr, MAX_STDERR_LINE_BYTES, false).await {
         if line.is_empty() {
             continue;
         }

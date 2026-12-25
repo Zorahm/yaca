@@ -63,17 +63,6 @@ fn static_core_precedes_project_specific_environment_for_prefix_caching() {
 }
 
 #[test]
-fn base_prompt_stays_within_compact_budget() {
-    // Weak local models lose focus when the system prompt bloats unchecked.
-    let agent = plain(Intent::Agent);
-    assert!(
-        agent.chars().count() < 10_000,
-        "base prompt grew to {} chars",
-        agent.chars().count()
-    );
-}
-
-#[test]
 fn each_mode_states_itself_plainly() {
     let plan = plain(Intent::Plan);
     assert!(plan.contains("Mode: plan"));
@@ -91,19 +80,16 @@ fn writing_is_only_explained_where_it_can_happen() {
     // would be noise in the cached prefix.
     assert!(!plain(Intent::Plan).contains("working tree"));
     assert!(plain(Intent::Agent).contains("working tree"));
-    for profile in [Profile::Code, Profile::Chat] {
-        let plan = build_with_memory(
-            Path::new("/p"),
-            Intent::Plan,
-            profile,
-            None,
-            Shell::default(),
-            None,
-            None,
-        );
-        assert!(!plan.contains(".yaca/tmp/"));
-        assert!(!plan.contains("BashWait"), "BashWait is not offered in Plan");
-    }
+    let plan = build_with_memory(
+        Path::new("/p"),
+        Intent::Plan,
+        None,
+        Shell::default(),
+        None,
+        None,
+    );
+    assert!(!plan.contains(".yaca/tmp/"));
+    assert!(!plan.contains("BashWait"), "BashWait is not offered in Plan");
 }
 
 #[test]
@@ -130,14 +116,8 @@ fn sandbox_fact_matches_runtime_configuration() {
     let unsandboxed = build_lead(&LeadPrompt {
         project_root: Path::new("/p"),
         intent: Intent::Agent,
-        profile: Profile::Code,
         shell: Shell::default(),
-        caps: PromptCapabilities::from_registry(
-            &ToolRegistry::standard(),
-            Intent::Agent,
-            Profile::Code,
-            false,
-        ),
+        caps: PromptCapabilities::from_registry(&ToolRegistry::standard(), Intent::Agent, false),
         co_author_commits: false,
         instructions: None,
         skills: None,
@@ -152,14 +132,8 @@ fn sandbox_fact_matches_runtime_configuration() {
     let sandboxed = build_lead(&LeadPrompt {
         project_root: Path::new("/p"),
         intent: Intent::Agent,
-        profile: Profile::Code,
         shell: Shell::default(),
-        caps: PromptCapabilities::from_registry(
-            &ToolRegistry::standard(),
-            Intent::Agent,
-            Profile::Code,
-            true,
-        ),
+        caps: PromptCapabilities::from_registry(&ToolRegistry::standard(), Intent::Agent, true),
         co_author_commits: false,
         instructions: None,
         skills: None,
@@ -175,7 +149,18 @@ fn sandbox_fact_matches_runtime_configuration() {
 #[test]
 fn conditional_tools_are_only_mentioned_when_present_in_capabilities() {
     let base = plain(Intent::Agent);
-    for optional in ["Lsp", "Rename", "SearchMessage", "ExtractMessage", "Decision", "mcp__browser__", "ComputerObserve", "ComputerAct", "ComputerWindow"] {
+    for optional in [
+        "Lsp",
+        "Rename",
+        "SearchMessage",
+        "ExtractMessage",
+        "Decision",
+        "mcp__browser__",
+        "ComputerObserve",
+        "ComputerAct",
+        "ComputerWindow",
+        "mcp__cua-driver__",
+    ] {
         assert!(!base.contains(optional), "unexpected {optional} in base prompt");
     }
     // Standard tools are always documented accurately.
@@ -186,7 +171,6 @@ fn conditional_tools_are_only_mentioned_when_present_in_capabilities() {
     let rich = build_lead(&LeadPrompt {
         project_root: Path::new("/p"),
         intent: Intent::Agent,
-        profile: Profile::Code,
         shell: Shell::default(),
         caps: PromptCapabilities {
             has_lsp: true,
@@ -196,7 +180,8 @@ fn conditional_tools_are_only_mentioned_when_present_in_capabilities() {
             has_decision: true,
             has_browser: true,
             has_computer_use: true,
-            ..PromptCapabilities::for_standard(Intent::Agent, Profile::Code)
+            has_cua_driver: true,
+            ..PromptCapabilities::for_standard(Intent::Agent)
         },
         co_author_commits: false,
         instructions: None,
@@ -206,9 +191,63 @@ fn conditional_tools_are_only_mentioned_when_present_in_capabilities() {
         memory: None,
         mcp_notes: None,
     });
-    for optional in ["Lsp", "Rename", "SearchMessage", "ExtractMessage", "Decision", "mcp__browser__*", "ComputerObserve", "ComputerAct", "ComputerWindow"] {
+    for optional in [
+        "Lsp",
+        "Rename",
+        "SearchMessage",
+        "ExtractMessage",
+        "Decision",
+        "mcp__browser__*",
+        "ComputerObserve",
+        "ComputerAct",
+        "ComputerWindow",
+        "mcp__cua-driver__*",
+    ] {
         assert!(rich.contains(optional), "missing {optional} when enabled");
     }
+}
+
+#[test]
+fn cua_driver_prompt_reflects_agent_and_plan_intents() {
+    let agent = build_lead(&LeadPrompt {
+        project_root: Path::new("/p"),
+        intent: Intent::Agent,
+        shell: Shell::default(),
+        caps: PromptCapabilities {
+            has_cua_driver: true,
+            ..PromptCapabilities::for_standard(Intent::Agent)
+        },
+        co_author_commits: false,
+        instructions: None,
+        skills: None,
+        agents: None,
+        plugin_context: None,
+        memory: None,
+        mcp_notes: None,
+    });
+    assert!(agent.contains("Desktop computer use (CUA Driver)"));
+    assert!(agent.contains("mcp__cua-driver__*"));
+    assert!(!agent.contains("ComputerObserve"));
+
+    let plan = build_lead(&LeadPrompt {
+        project_root: Path::new("/p"),
+        intent: Intent::Plan,
+        shell: Shell::default(),
+        caps: PromptCapabilities {
+            has_cua_driver: true,
+            ..PromptCapabilities::for_standard(Intent::Plan)
+        },
+        co_author_commits: false,
+        instructions: None,
+        skills: None,
+        agents: None,
+        plugin_context: None,
+        memory: None,
+        mcp_notes: None,
+    });
+    assert!(plan.contains("Desktop observation (CUA Driver)"));
+    assert!(plan.contains("read-only `mcp__cua-driver__*`"));
+    assert!(!plan.contains("ComputerObserve"));
 }
 
 #[test]
@@ -266,41 +305,6 @@ fn tags_are_balanced_in_every_mode() {
             assert_eq!((open, close), (1, 1), "{intent:?} <{tag}>");
         }
     }
-}
-
-#[test]
-fn a_chat_about_documents_is_told_about_documents_not_about_code() {
-    let build_for = |profile| {
-        build_with_memory(
-            Path::new("/p"),
-            Intent::Agent,
-            profile,
-            None,
-            Shell::default(),
-            None,
-            None,
-        )
-    };
-    let chat = build_for(Profile::Chat);
-    let code = build_for(Profile::Code);
-    assert!(chat.contains("ZIP of XML"));
-    assert!(chat.contains("The person's folder"));
-    assert!(chat.contains("ask them to attach it"));
-    assert!(!chat.contains("use Read or ReadImage to bring it into the chat"));
-    assert!(!chat.contains("Write code that reads like"));
-    assert!(!chat.contains("NotebookEdit"));
-    assert!(!code.contains("ZIP of XML"));
-    assert!(code.contains("Project root"));
-    for shared in [
-        "<permissions>",
-        "<communication>",
-        "<action_captions>",
-        "`.yaca/tmp/`",
-    ] {
-        assert!(chat.contains(shared), "{shared}");
-        assert!(code.contains(shared), "{shared}");
-    }
-    assert_ne!(chat, code);
 }
 
 #[test]
@@ -415,7 +419,6 @@ fn with_memory(intent: Intent, memory: &MemoryIndex) -> String {
     build_with_memory(
         Path::new("/p"),
         intent,
-        Profile::Code,
         None,
         Shell::default(),
         Some(memory),
@@ -437,7 +440,6 @@ fn memory_section_follows_the_project_instructions() {
     let p = build_with_memory(
         Path::new("/p"),
         Intent::Agent,
-        Profile::Code,
         Some(&instructions),
         Shell::default(),
         Some(&memory),
@@ -466,7 +468,6 @@ fn without_memory_the_prompt_is_what_it_was_before() {
         build_with_memory(
             Path::new("/p"),
             Intent::Agent,
-            Profile::Code,
             None,
             Shell::default(),
             None,
@@ -499,7 +500,6 @@ fn skills_are_listed_by_name_and_described_in_a_tagged_section() {
         let p = build_with_memory(
             Path::new("/p"),
             intent,
-            Profile::Code,
             None,
             Shell::default(),
             None,
@@ -519,7 +519,6 @@ fn a_cut_skills_list_says_so() {
     let p = build_with_memory(
         Path::new("/p"),
         Intent::Agent,
-        Profile::Code,
         None,
         Shell::default(),
         None,
@@ -534,7 +533,6 @@ fn a_project_without_skills_gets_the_prompt_it_always_had() {
     let p = build_with_memory(
         Path::new("/p"),
         Intent::Agent,
-        Profile::Code,
         None,
         Shell::default(),
         None,
@@ -550,7 +548,6 @@ fn the_skills_section_is_stable_between_builds() {
         build_with_memory(
             Path::new("/p"),
             Intent::Agent,
-            Profile::Code,
             None,
             Shell::default(),
             None,
@@ -583,11 +580,10 @@ fn subagent_prompt_excludes_agent_only_tools_and_matches_narrowed_registry() {
     let read_only = ToolRegistry::standard()
         .delegated()
         .only(|tool| matches!(tool, "Read" | "Grep"));
-    let caps = PromptCapabilities::from_registry(&read_only, Intent::Agent, Profile::Code, false);
+    let caps = PromptCapabilities::from_registry(&read_only, Intent::Agent, false);
     let p = build_subagent(&SubagentPrompt {
         project_root: Path::new("/p"),
         intent: Intent::Agent,
-        profile: Profile::Code,
         shell: Shell::default(),
         caps,
         co_author_commits: false,

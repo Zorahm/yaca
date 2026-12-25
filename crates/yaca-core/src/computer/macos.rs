@@ -27,6 +27,7 @@ impl ComputerBackend for MacOsBackend {
 ObjC.import('AppKit');
 const screens = $.NSScreen.screens;
 const out = [];
+const primaryH = screens.count > 0 ? screens.objectAtIndex(0).frame.size.height : 0;
 for (let i = 0; i < screens.count; i++) {
   const s = screens.objectAtIndex(i);
   const f = s.frame;
@@ -36,11 +37,11 @@ for (let i = 0; i < screens.count; i++) {
     index: i,
     name: ObjC.unwrap(s.localizedName) || ('Display ' + (i + 1)),
     x: Math.round(f.origin.x),
-    y: Math.round(f.origin.y),
+    y: Math.round(primaryH - (f.origin.y + f.size.height)),
     w: Math.round(f.size.width),
     h: Math.round(f.size.height),
     vx: Math.round(v.origin.x),
-    vy: Math.round(v.origin.y),
+    vy: Math.round(primaryH - (v.origin.y + v.size.height)),
     vw: Math.round(v.size.width),
     vh: Math.round(v.size.height),
     scale: scale,
@@ -285,12 +286,16 @@ JSON.stringify(out);
         y: i32,
         button: MouseButton,
         clicks: u8,
-        _modifiers: &[Modifier],
+        modifiers: &[Modifier],
+        abort: &dyn Fn() -> bool,
     ) -> Result<(), ComputerError> {
         let count = clicks.clamp(1, 3);
         for c in 1..=count {
-            post_mouse_event(x, y, button, true, c)?;
-            post_mouse_event(x, y, button, false, c)?;
+            if abort() {
+                return Err(ComputerError::Escaped);
+            }
+            post_mouse_event_with_mods(x, y, button, true, c, modifiers)?;
+            post_mouse_event_with_mods(x, y, button, false, c, modifiers)?;
         }
         Ok(())
     }
@@ -359,14 +364,27 @@ JSON.stringify(out);
     ) -> Result<(), ComputerError> {
         let count = repeat.clamp(1, 50);
         let mods = applescript_modifiers(&chord.modifiers);
-        let stmt = applescript_key_stmt(chord.key, &mods)?;
+        let action = applescript_key_action(chord.key, &mods)?;
         for _ in 0..count {
             if abort() {
                 return Err(ComputerError::Escaped);
             }
-            run_applescript(&format!(
-                "tell application \"System Events\" to {stmt}"
-            ))?;
+            match &action {
+                KeyAction::Script(stmt) => {
+                    run_applescript(&format!("tell application \"System Events\" to {stmt}"))?;
+                }
+                KeyAction::Char(ch) => {
+                    let s = ch.to_string();
+                    run_applescript_with_args(
+                        &format!(
+                            "on run argv\n\
+                             tell application \"System Events\" to keystroke (item 1 of argv){mods}\n\
+                             end run"
+                        ),
+                        &[&s],
+                    )?;
+                }
+            }
         }
         Ok(())
     }
@@ -421,12 +439,12 @@ JSON.stringify(out);
                 }
                 Ok(())
             }
-            TypeMethod::Unicode => {
-                let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
-                run_applescript(&format!(
-                    "tell application \"System Events\" to keystroke \"{escaped}\""
-                ))
-            }
+            TypeMethod::Unicode => run_applescript_with_args(
+                "on run argv\n\
+                 tell application \"System Events\" to keystroke (item 1 of argv)\n\
+                 end run",
+                &[text],
+            ),
         }
     }
 
@@ -453,20 +471,40 @@ JSON.stringify(out);
             .into_iter()
             .find(|w| w.id == id)
             .ok_or_else(|| ComputerError::NotFound(format!("window {} not found", id.0)))?;
-        let proc_name = target.process_name.replace('"', "\\\"");
-        match action {
-            WindowAction::Focus | WindowAction::Restore => run_applescript(&format!(
-                "tell application \"System Events\" to set frontmost of process \"{proc_name}\" to true"
-            )),
-            WindowAction::Minimize => run_applescript(&format!(
-                "tell application \"System Events\" to tell process \"{proc_name}\" to set value of attribute \"AXMinimized\" of window 1 to true"
-            )),
-            WindowAction::Maximize => run_applescript(&format!(
-                "tell application \"System Events\" to tell process \"{proc_name}\" to click (first button of window 1 whose subrole is \"AXFullScreenButton\")"
-            )),
-            WindowAction::Close => run_applescript(&format!(
-                "tell application \"System Events\" to tell process \"{proc_name}\" to click (first button of window 1 whose subrole is \"AXCloseButton\")"
-            )),
+        let proc_expr = if target.pid > 0 {
+            format!("(first process whose unix id is {})", target.pid)
+        } else {
+            "(first process whose name is (item 1 of argv))".to_string()
+        };
+        let body = match action {
+            WindowAction::Focus => {
+                format!("tell application \"System Events\" to set frontmost of {proc_expr} to true")
+            }
+            WindowAction::Restore => format!(
+                "tell application \"System Events\"\n\
+                 tell {proc_expr}\n\
+                 set value of attribute \"AXMinimized\" of window 1 to false\n\
+                 set frontmost to true\n\
+                 end tell\n\
+                 end tell"
+            ),
+            WindowAction::Minimize => format!(
+                "tell application \"System Events\" to tell {proc_expr} to set value of attribute \"AXMinimized\" of window 1 to true"
+            ),
+            WindowAction::Maximize => format!(
+                "tell application \"System Events\" to tell {proc_expr} to click (first button of window 1 whose subrole is \"AXZoomButton\")"
+            ),
+            WindowAction::Close => format!(
+                "tell application \"System Events\" to tell {proc_expr} to click (first button of window 1 whose subrole is \"AXCloseButton\")"
+            ),
+        };
+        if target.pid > 0 {
+            run_applescript(&body)
+        } else {
+            run_applescript_with_args(
+                &format!("on run argv\n{body}\nend run"),
+                &[&target.process_name],
+            )
         }
     }
 
@@ -476,20 +514,35 @@ JSON.stringify(out);
             .into_iter()
             .find(|w| w.id == id)
             .ok_or_else(|| ComputerError::NotFound(format!("window {} not found", id.0)))?;
-        let proc_name = target.process_name.replace('"', "\\\"");
-        run_applescript(&format!(
-            "tell application \"System Events\" to tell process \"{proc_name}\" to tell window 1\n\
+        let proc_expr = if target.pid > 0 {
+            format!("(first process whose unix id is {})", target.pid)
+        } else {
+            "(first process whose name is (item 1 of argv))".to_string()
+        };
+        let body = format!(
+            "tell application \"System Events\" to tell {proc_expr} to tell window 1\n\
              set position to {{{}, {}}}\n\
              set size to {{{}, {}}}\n\
              end tell",
             rect.x, rect.y, rect.width, rect.height
-        ))
+        );
+        if target.pid > 0 {
+            run_applescript(&body)
+        } else {
+            run_applescript_with_args(
+                &format!("on run argv\n{body}\nend run"),
+                &[&target.process_name],
+            )
+        }
     }
 
     fn escape_pressed(&self) -> bool {
-        false
+        let script = "ObjC.import('CoreGraphics'); \
+                      $.CGEventSourceKeyState($.kCGEventSourceStateHIDSystemState, 53) ? '1' : '0';";
+        run_jxa(script).is_ok_and(|out| out == "1")
     }
 
+    // macOS backend uses one-shot CGEvent/osascript calls without persistent held keys.
     fn release_all_inputs(&self) {}
 }
 
@@ -508,6 +561,17 @@ fn post_mouse_event(
     down: bool,
     click_count: u8,
 ) -> Result<(), ComputerError> {
+    post_mouse_event_with_mods(x, y, button, down, click_count, &[])
+}
+
+fn post_mouse_event_with_mods(
+    x: i32,
+    y: i32,
+    button: MouseButton,
+    down: bool,
+    click_count: u8,
+    modifiers: &[Modifier],
+) -> Result<(), ComputerError> {
     let ev_type = match (button, down) {
         (MouseButton::Left, true) => "$.kCGEventLeftMouseDown",
         (MouseButton::Left, false) => "$.kCGEventLeftMouseUp",
@@ -517,13 +581,31 @@ fn post_mouse_event(
         (MouseButton::Middle, false) => "$.kCGEventOtherMouseUp",
     };
     let btn = cg_button(button);
+    let flags = cg_modifier_expr(modifiers);
     let script = format!(
         "ObjC.import('CoreGraphics'); const pt = $.CGPointMake({x}, {y}); \
          const ev = $.CGEventCreateMouseEvent(null, {ev_type}, pt, {btn}); \
          $.CGEventSetIntegerValueField(ev, $.kCGMouseEventClickState, {click_count}); \
+         if ({flags} !== 0) {{ $.CGEventSetFlags(ev, {flags}); }} \
          $.CGEventPost($.kCGHIDEventTap, ev);"
     );
     run_jxa(&script).map(|_| ())
+}
+
+fn cg_modifier_expr(mods: &[Modifier]) -> String {
+    if mods.is_empty() {
+        return "0".to_string();
+    }
+    let parts: Vec<&str> = mods
+        .iter()
+        .map(|m| match m {
+            Modifier::Ctrl => "$.kCGEventFlagMaskControl",
+            Modifier::Shift => "$.kCGEventFlagMaskShift",
+            Modifier::Alt => "$.kCGEventFlagMaskAlternate",
+            Modifier::Meta => "$.kCGEventFlagMaskCommand",
+        })
+        .collect();
+    format!("({})", parts.join(" | "))
 }
 
 fn capture_with_screencapture(args: &[&str], bounds: Rect) -> Result<RawScreenshot, ComputerError> {
@@ -543,14 +625,13 @@ fn capture_with_screencapture(args: &[&str], bounds: Rect) -> Result<RawScreensh
     let png = std::fs::read(&tmp)
         .map_err(|e| ComputerError::Failed(format!("failed to read screenshot: {e}")))?;
     let _ = std::fs::remove_file(&tmp);
-    let (width, height) = image::image_dimensions_from_memory(&png)
-        .or_else(|_| image::load_from_memory(&png).map(|img| (img.width(), img.height())))
+    let img = image::load_from_memory(&png)
         .map_err(|e| ComputerError::Failed(format!("invalid PNG screenshot: {e}")))?;
     Ok(RawScreenshot {
         png,
         bounds,
-        width,
-        height,
+        width: img.width(),
+        height: img.height(),
     })
 }
 
@@ -568,8 +649,16 @@ fn run_jxa(script: &str) -> Result<String, ComputerError> {
 }
 
 fn run_applescript(script: &str) -> Result<(), ComputerError> {
-    let output = Command::new("osascript")
-        .args(["-e", script])
+    run_applescript_with_args(script, &[])
+}
+
+fn run_applescript_with_args(script: &str, args: &[&str]) -> Result<(), ComputerError> {
+    let mut cmd = Command::new("osascript");
+    cmd.args(["-e", script]);
+    if !args.is_empty() {
+        cmd.arg("--").args(args);
+    }
+    let output = cmd
         .output()
         .map_err(|e| ComputerError::Failed(format!("osascript failed: {e}")))?;
     if !output.status.success() {
@@ -596,7 +685,12 @@ fn applescript_modifiers(mods: &[Modifier]) -> String {
     format!(" using {{{}}}", items.join(", "))
 }
 
-fn applescript_key_stmt(key: Key, mods: &str) -> Result<String, ComputerError> {
+enum KeyAction {
+    Script(String),
+    Char(char),
+}
+
+fn applescript_key_action(key: Key, mods: &str) -> Result<KeyAction, ComputerError> {
     let code = match key {
         Key::Enter => Some(36),
         Key::Tab => Some(48),
@@ -627,15 +721,10 @@ fn applescript_key_stmt(key: Key, mods: &str) -> Result<String, ComputerError> {
         _ => None,
     };
     if let Some(c) = code {
-        return Ok(format!("key code {c}{mods}"));
+        return Ok(KeyAction::Script(format!("key code {c}{mods}")));
     }
     if let Key::Char(c) = key {
-        let escaped = match c {
-            '\\' => "\\\\".to_string(),
-            '"' => "\\\"".to_string(),
-            other => other.to_string(),
-        };
-        return Ok(format!("keystroke \"{escaped}\"{mods}"));
+        return Ok(KeyAction::Char(c));
     }
     Err(ComputerError::InvalidInput(format!(
         "key \"{}\" is not mapped on macOS",

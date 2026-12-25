@@ -16,7 +16,7 @@
  * settings window exists — an interim step recorded in §16.
  */
 
-import { List } from "@phosphor-icons/react";
+import { Files, List } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -38,7 +38,6 @@ import { hasOpenModal, inComposer } from "./keyboard";
 import { MODES } from "./ModeMenu";
 import { YakMascot } from "./YakMascot";
 import { PanelLeft } from "./yaca-icons";
-import type { Profile } from "../core/client";
 
 export function Home({
   models,
@@ -48,28 +47,29 @@ export function Home({
   selectedProject,
   projectEntry,
   projects,
-  profile,
   error,
   onStart,
   onSelectProject,
   onCreateProject,
   onOpenSettings,
+  onOpenPlugins,
+  bypass = false,
   onMenu,
   onToggleSidebar,
   sidebarOpen = true,
   reserveWindowControls = false,
+  files = null,
 }: {
   models: ModelInfo[];
   /** The project's slash commands §7.3 — the same composer, the same menu. */
   commands: MenuCommand[];
   onRefreshCommands: () => void;
-  /** The directory the session will start in: a project, `scratchRoot`, or `chatRoot`. */
+  /** The directory the session will start in: a project or `scratchRoot`. */
   project: string | null;
-  /** The user-picked project path in Code mode, or `null` when No Project is selected. */
+  /** The user-picked project path, or `null` when No Project is selected. */
   selectedProject: string | null;
   projectEntry: import("../core/client").ProjectEntry | null;
   projects: import("../core/client").ProjectEntry[];
-  profile: Profile;
   /** A session start error: it comes from the window, not from here. */
   error: string | null;
   onStart: (
@@ -82,6 +82,10 @@ export function Home({
   onCreateProject: () => void;
   /** The "Set up a provider" button leads to the settings window §10. */
   onOpenSettings: () => void;
+  /** `/plugins` opens the plugins settings section directly from Home. */
+  onOpenPlugins?: () => void;
+  /** Initial permission bypass preference applied to new sessions. */
+  bypass?: boolean;
   /** Opens the drawer the sidebar is in a narrow window; absent where it is a column. */
   onMenu?: () => void;
   /** Toggles the sidebar column on desktop. */
@@ -90,6 +94,8 @@ export function Home({
   sidebarOpen?: boolean;
   /** Reserve trailing space for the Windows overlay buttons. */
   reserveWindowControls?: boolean;
+  /** Workspace files side panel toggle when a project is selected. */
+  files?: { open: boolean; onToggle: () => void } | null;
 }) {
   const [name, setName] = useState<string | null>(null);
   const [startup, setStartup] = useState<Startup | null>(null);
@@ -114,7 +120,7 @@ export function Home({
     projectStartup(project).then(
       (defaults) => {
         if (current) {
-          setStartup({ ...defaults, profile });
+          setStartup(defaults);
           setFailure(null);
         }
       },
@@ -125,17 +131,15 @@ export function Home({
     return () => {
       current = false;
     };
-  }, [project, models, profile]);
+  }, [project, models]);
 
   const ready = project !== null && startup !== null;
   const settings: ComposerSettings = {
     mode: startup?.mode ?? "auto",
-    profile,
     provider: startup?.provider ?? "",
     model: startup?.model ?? "",
     effort: startup?.effort ?? "extra",
-    // Bypassing permissions is a decision about a running session, and there is nothing to bypass here.
-    bypass: false,
+    bypass,
   };
 
   // A pick is remembered for the next new chat, in this project or another.
@@ -170,7 +174,7 @@ export function Home({
   const actions: ComposerActions = {
     send: (text, attachments) => {
       if (project !== null && startup !== null) {
-        onStart(project, text, { ...startup, profile }, attachments);
+        onStart(project, text, startup, attachments);
       }
     },
     // There is no stop button here: `busy` on the home screen is always false.
@@ -178,7 +182,6 @@ export function Home({
     // A count rather than a flag: every keystroke must play the mascot's reaction again.
     typed: () => setKeystrokes((count) => count + 1),
     setMode: (mode) => change({ mode }),
-    setProfile: (profile) => change({ profile }),
     setModel: (model, providerId) =>
       change(providerId ? { model, provider: providerId } : { model }),
     setEffort: (effort) => change({ effort }),
@@ -193,7 +196,8 @@ export function Home({
       : undefined,
     // Plugins do not need a session: what a new chat will load is already known.
     // MCP servers do, and there is no row for them on this screen.
-    listPlugins: hasFileDialogs ? enabledPlugins : undefined,
+    listPlugins: hasFileDialogs ? () => enabledPlugins(project) : undefined,
+    openPlugins: onOpenPlugins,
     ...imageActions(project),
     // `@` file search (`searchFiles` / `found`) is currently session-scoped in core,
     // so `found` stays `null` on Home until a non-session file search API is wired.
@@ -224,7 +228,7 @@ export function Home({
           onToggleSidebar && (
             <button
               type="button"
-              className="top-icon"
+              className="top-icon top-icon-sidebar"
               aria-pressed={sidebarOpen}
               onClick={onToggleSidebar}
               aria-label={t("side.toggle")}
@@ -235,6 +239,18 @@ export function Home({
           )
         )}
         <div className="top-gap" data-tauri-drag-region />
+        {files !== null && (
+          <button
+            type="button"
+            className="top-icon"
+            aria-pressed={files.open}
+            onClick={files.onToggle}
+            aria-label={t("files.toggle")}
+            title={`${t("files.toggle")} (Ctrl+Shift+E)`}
+          >
+            <Files size={16} />
+          </button>
+        )}
       </header>
 
       <div className="home-body">
@@ -245,7 +261,7 @@ export function Home({
               <div className="home-greeting">
                 <h1>{name === null ? t("home.greeting") : t("home.greeting_named", { name })}</h1>
               </div>
-              <p className="home-lead">{t(profile === "chat" ? "home.lead_chat" : "home.lead")}</p>
+              <p className="home-lead">{t("home.lead")}</p>
             </div>
           </div>
 
@@ -265,7 +281,7 @@ export function Home({
           {shown !== null && <div className="home-error">{shown}</div>}
 
           <Composer
-            key={`home:${profile}`}
+            key="home"
             settings={settings}
             busy={false}
             usage={null}
@@ -274,19 +290,15 @@ export function Home({
             queued={[]}
             found={null}
             actions={actions}
-            projectPicker={
-              profile === "code"
-                ? {
-                    selected: selectedProject,
-                    entry: projectEntry,
-                    projects,
-                    onSelect: onSelectProject,
-                    onCreate: onCreateProject,
-                  }
-                : undefined
-            }
+            projectPicker={{
+              selected: selectedProject,
+              entry: projectEntry,
+              projects,
+              onSelect: onSelectProject,
+              onCreate: onCreateProject,
+            }}
             disabled={!ready}
-            draftKey={`yaca.draft.home.${profile}`}
+            draftKey="yaca.draft.home"
           />
 
         </div>

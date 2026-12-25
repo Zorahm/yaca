@@ -34,7 +34,7 @@ crates/yaca-evals/         Evaluation runner (`evals/` holds tasks & Harbor inte
 apps/desktop/src-tauri/    Tauri shell: bridge, prefs, settings, providers, browser/, computer_overlay/
 apps/desktop/src/          Frontend client & reducer (`core/`), components & CSS (`ui/`), locales (`i18n/`)
 apps/android/              Kotlin/JVM `core/` + Compose Material 3 `app/` (`res/values*/strings_*.xml`)
-docs/                      Design system (`DESIGN.md`), product intent (`PRODUCT.md`), screenshots
+docs/                      Design system (`DESIGN.md`), product intent (`PRODUCT.md`), System One guide (`SYSTEM_ONE.md`), screenshots
 .scratch/                  Local logs and experiment output (gitignored)
 ```
 
@@ -68,18 +68,18 @@ docs/                      Design system (`DESIGN.md`), product intent (`PRODUCT
 
 ## Subsystem Gotchas
 
-- **Decision models (`SystemOne` vs chat):**
-  - `crates/yaca-core/src/provider/systemone.rs` tries `POST {base_url}/v1/systemone` first; `POST {base_url}/v1/chat/completions` is fallback-only. Only `404`/`405`/`501` marks the typed route absent for the session; `400` is a protocol rejection and is never retried in chat.
-  - Model selection: `routing.json` `decisionModel`, else the first model of the `decision` provider preset (`crates/yaca-core/src/router/attach.rs`).
+- **Decision models (`SystemOne` vs chat) — see [`docs/SYSTEM_ONE.md`](docs/SYSTEM_ONE.md):**
+  - `crates/yaca-core/src/provider/systemone.rs` tries `POST {base_url}/v1/systemone` first; `POST {base_url}/v1/chat/completions` is fallback-only (gated by `decision.json` `allowChatFallback`). Only `404`/`405`/`501` on non-`Protocol::Decision` providers marks the typed route absent for the session; `Protocol::Decision` never falls back to chat, and `400` is a protocol rejection never retried in chat.
+  - Model selection (`crates/yaca-core/src/decision.rs` `resolve_model`): disabled -> `decision.json` `model` (strict, no silent substitution) -> `routing.json` `decisionModel` -> `decision` preset -> other `Protocol::Decision` providers -> `decision: true` models on mixed providers.
   - Callers: **Router signals** (`router/decision_model.rs`, `timeoutMs` default `1000`) -> `Unknown` / `default` on any failure; **Auto reviewer** (`permission/review.rs`, `noul >= 0.6`, 15 s timeout) -> ask human on anything not clearly safe; **`Decision` tool** (`tool/decision.rs`, 30 s timeout) -> tool error telling the agent to decide itself.
   - Never send chat-shaped tasks (`web_fetch_setup`, summaries, titles) to `decisionModel` (typed-only servers return `405 Method Not Allowed`).
-- **Windows-only & platform surfaces:** Browser column uses WebView2 (Windows-only). Computer Use (`crates/yaca-core/src/computer/`, `apps/desktop/src-tauri/src/computer_overlay/`) has Windows UIA and overlay support while macOS/Linux backends are untested; preserve per-action permission prompts and the `Esc` / `Ctrl+Alt+F12` emergency stop.
+- **Windows-only & platform surfaces:** Browser column uses WebView2 (Windows-only). Computer Use (`crates/yaca-core/src/computer/`, `apps/desktop/src-tauri/src/computer_overlay/`) has Windows UIA and overlay support while macOS/Linux backends are untested; actions run through the Decision/session safety auto-reviewer even in `Mode::Manual` (escalating ambiguous or risky actions to human confirmation; see `crates/yaca-core/src/session/asking.rs`), and the `Esc` / `Ctrl+Alt+F12` emergency stop is preserved.
 - **Windows installer & releases:**
   - Config lives in `apps/desktop/src-tauri/tauri.conf.json`, Windows overrides in `tauri.windows.conf.json`, CI updater flags in `tauri.updater.conf.json`, art via `apps/desktop/scripts/installer_art.py`.
   - `apps/desktop/src-tauri/windows/hooks.nsh` **must** stay UTF-8 **with BOM** so NSIS reads Russian installer strings properly.
   - Keep `tauri-plugin-updater` pinned to `~2.12` and `tauri-plugin-window-state` to `~2.4.1` (newer `wry` breaks the WebView2 browser column).
   - Keep Tauri's default release asset names (`crates/yaca-core/src/update.rs` matches by suffix and arch). Linux builds need `libdbus-1-dev` (keyring Secret Service).
-  - Bump versions together in `Cargo.toml`, `Cargo.lock`, `apps/desktop/package.json`, `apps/desktop/package-lock.json`, and `apps/desktop/src-tauri/tauri.conf.json`. Pushing a matching `v*` tag triggers `.github/workflows/release.yml` (creates a draft release; `TAURI_SIGNING_PRIVATE_KEY` has no password; macOS/Linux bundles are untested).
+  - Bump versions together in `Cargo.toml`, `Cargo.lock`, `apps/desktop/package.json`, `apps/desktop/package-lock.json`, `apps/desktop/src-tauri/tauri.conf.json`, and `apps/android/app/build.gradle.kts`. Pushing a matching `v*` tag triggers `.github/workflows/release.yml` (creates a draft release; `TAURI_SIGNING_PRIVATE_KEY` has no password; macOS/Linux bundles are untested).
 
 ## Testing
 

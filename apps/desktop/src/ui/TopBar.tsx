@@ -21,7 +21,7 @@
  * there, and wears the menu icon a phone expects in that corner.
  */
 
-import { ArrowLeft, ArrowRight, Globe, List } from "@phosphor-icons/react";
+import { ArrowLeft, ArrowRight, Files, Globe, List } from "@phosphor-icons/react";
 import { useRef, useState } from "react";
 
 import { t } from "../i18n";
@@ -48,6 +48,7 @@ export function TopBar({
   onToggleSidebar,
   onTogglePanel,
   browser,
+  files,
 }: {
   title: string;
   projectRoot: string | null;
@@ -75,6 +76,8 @@ export function TopBar({
   onTogglePanel: () => void;
   /** `null` where this build has no browser. */
   browser: { open: boolean; busy: boolean; onToggle: () => void } | null;
+  /** Workspace files side panel button; `null` when no project folder is open. */
+  files?: { open: boolean; onToggle: () => void } | null;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const canceled = useRef(false);
@@ -114,7 +117,7 @@ export function TopBar({
       ) : (
         <button
           type="button"
-          className="top-icon"
+          className="top-icon top-icon-sidebar"
           aria-pressed={sidebarOpen}
           onClick={onToggleSidebar}
           aria-label={t("side.toggle")}
@@ -203,6 +206,21 @@ export function TopBar({
             <Globe size={16} />
           </button>
           {browser.busy && !browser.open && <span className="top-dot top-dot-accent" aria-hidden="true" />}
+        </div>
+      )}
+
+      {files != null && (
+        <div className="top-icon-wrap">
+          <button
+            type="button"
+            className="top-icon"
+            aria-pressed={files.open}
+            onClick={files.onToggle}
+            aria-label={t("files.toggle")}
+            title={`${t("files.toggle")} (Ctrl+Shift+E)`}
+          >
+            <Files size={16} />
+          </button>
         </div>
       )}
 

@@ -26,12 +26,14 @@ export function HeadersEditor({
 }) {
   return (
     <div className="prov-rows">
-      <div className="prov-headers-grid prov-headers-head" aria-hidden="true">
-        <span>{t("prov.form_header_name")}</span>
-        <span>{t("prov.form_header_value")}</span>
-        <span />
-        <span />
-      </div>
+      {headers.length > 0 && (
+        <div className="prov-headers-grid prov-headers-head" aria-hidden="true">
+          <span>{t("prov.form_header_name")}</span>
+          <span>{t("prov.form_header_value")}</span>
+          <span />
+          <span />
+        </div>
+      )}
 
       {headers.map((header, index) => (
         <div className="prov-headers-grid prov-headers-row" key={index}>

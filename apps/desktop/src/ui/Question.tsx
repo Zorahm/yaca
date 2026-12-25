@@ -61,8 +61,16 @@ function Open({
   useLayoutEffect(() => {
     const el = customRef.current;
     if (!el) return;
+    const parent = el.parentElement;
+    const prevHeight = el.offsetHeight;
+    if (parent && prevHeight > 0) {
+      parent.style.minHeight = `${prevHeight}px`;
+    }
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+    if (parent) {
+      parent.style.minHeight = "";
+    }
   }, [text]);
 
   const submit = () => {

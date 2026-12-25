@@ -124,6 +124,12 @@ data class AgentEventTodosUpdated(
 ) : AgentEvent
 
 @Serializable
+@SerialName("contractUpdated")
+data class AgentEventContractUpdated(
+    val contract: ContractState? = null,
+) : AgentEvent
+
+@Serializable
 @SerialName("hookReported")
 data class AgentEventHookReported(
     val plugin: String,

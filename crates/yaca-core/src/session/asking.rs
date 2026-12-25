@@ -66,42 +66,78 @@ impl Caller {
     ///   while unsafe, irreversible, or ambiguous actions still ask the human.
     /// - Invariants, unsaved deletions, and plugin `Ask` hooks always ask the human.
     pub(super) fn reviewable(&self, need: &PermissionNeed) -> bool {
+        // Invariant 1 of yaca-sandbox: ZERO LLMs or Decision models in sandbox
+        // security decisions.
+        if self.shared.sandbox_runtime.is_some()
+            && matches!(
+                need.kind,
+                crate::permission::PermissionKind::RunCommand
+                    | crate::permission::PermissionKind::SandboxNetwork
+                    | crate::permission::PermissionKind::SandboxGitPush
+            )
+        {
+            return false;
+        }
         let policy = self.shared.policy();
         let computer_use = need.kind == crate::permission::PermissionKind::ComputerUse;
+        let blocked_by_contract = need.tool == "Bash"
+            && self
+                .shared
+                .contract
+                .compiled()
+                .is_some_and(|c| c.has_path_walls());
         (policy.trust == TrustMode::Auto || computer_use)
             && !policy.bypass
             && need.invariant.is_none()
             && need.unsaved.is_none()
+            && !blocked_by_contract
     }
 
     /// Asks the Decision model whether the call is safe, or the session's own
-    /// model when there is no Decision model. `AskHuman` means ask the human.
+    /// model when there is no Decision model (if chat fallback is enabled).
+    /// `AskHuman` means ask the human.
     pub(super) async fn review_call(
         &self,
         need: &PermissionNeed,
         cancel: &CancellationToken,
     ) -> review::ReviewVerdict {
-        let (provider, model, systemone) = match &self.shared.decision {
+        let decision_cfg = &self.shared.decision_config;
+        let options = review::ReviewOptions {
+            threshold: decision_cfg.review_threshold,
+            timeout: decision_cfg.review_timeout(),
+            allow_chat_fallback: decision_cfg.allow_chat_fallback,
+        };
+        let decision_setup = decision_cfg
+            .enabled
+            .then_some(self.shared.decision.as_ref())
+            .flatten();
+        let (provider, model, systemone, pricing) = match decision_setup {
             Some(setup) => (
                 setup.provider.clone(),
                 setup.model.clone(),
                 setup.systemone.clone(),
+                self.shared.decision_pricing.unwrap_or_default(),
             ),
-            None => (self.provider.clone(), self.model().id, None),
-        };
-        let pricing = if self.shared.decision.is_some() {
-            self.shared.decision_pricing.unwrap_or_default()
-        } else {
-            self.model().effective_pricing()
+            None => {
+                if !options.allow_chat_fallback {
+                    return review::ReviewVerdict::AskHuman;
+                }
+                (
+                    self.provider.clone(),
+                    self.model().id,
+                    None,
+                    self.model().effective_pricing(),
+                )
+            }
         };
         tokio::select! {
             _ = cancel.cancelled() => review::ReviewVerdict::AskHuman,
-            verdict = review::review_recording(
+            verdict = review::review_with_options(
                 systemone.as_deref(),
                 provider.as_ref(),
                 &model,
                 need,
-                review::TIMEOUT,
+                options,
                 Some((&self.shared.ledger, pricing)),
             ) => verdict,
         }
@@ -183,7 +219,7 @@ impl Caller {
             .rest
             .iter()
             .filter(|call| {
-                let Some(tool) = self.registry.get(&call.name, self.intent(), self.profile())
+                let Some(tool) = self.registry.get(&call.name, self.intent())
                 else {
                     return false;
                 };

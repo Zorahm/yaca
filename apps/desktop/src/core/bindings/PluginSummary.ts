@@ -3,8 +3,9 @@ import type { PluginContents } from "./PluginContents";
 import type { PluginDuplicate } from "./PluginDuplicate";
 import type { PluginFormat } from "./PluginFormat";
 import type { PluginOrigin } from "./PluginOrigin";
+import type { PluginScope } from "./PluginScope";
 
 /**
  * A plugin as the settings window and the CLI show it.
  */
-export type PluginSummary = { id: string, name: string, version: string | null, description: string | null, origin: PluginOrigin, format: PluginFormat, enabled: boolean, path: string, skills: number, commands: number, mcpServers: number, hooks: number, notes: Array<string>, contents: PluginContents, duplicates: Array<PluginDuplicate>, };
+export type PluginSummary = { id: string, name: string, version: string | null, description: string | null, origin: PluginOrigin, scope: PluginScope, source: string | null, format: PluginFormat, enabled: boolean, path: string, skills: number, agents: number, commands: number, mcpServers: number, lspServers: number, hooks: number, notes: Array<string>, contents: PluginContents, duplicates: Array<PluginDuplicate>, };

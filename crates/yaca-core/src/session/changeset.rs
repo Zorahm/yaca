@@ -80,6 +80,7 @@ pub(super) async fn read_view(shared: &Arc<Shared>, path: String) {
 /// Reverts one diff hunk of a session-changed file on disk, refreshes the
 /// tracked `ChangeSet`, and emits the updated `FileViewLoaded` for the panel.
 pub(super) async fn revert_hunk(shared: &Arc<Shared>, path: String, hunk_index: u32) {
+    let _lane = shared.lane.lock().await;
     let shared = shared.clone();
     tokio::task::spawn_blocking(move || {
         // Resolve alternative spellings (e.g. `./src/a.rs`) to the canonical
@@ -145,6 +146,8 @@ pub(super) async fn revert_hunk(shared: &Arc<Shared>, path: String, hunk_index: 
         }
         if plan.new_after.is_some() {
             shared.ws.mark_read(&plan.abs);
+        } else {
+            shared.ws.forget(&plan.abs);
         }
         shared.changes.apply_reverted(&plan.abs, plan.new_after);
         emit_view(&shared, &path);

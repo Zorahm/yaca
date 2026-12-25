@@ -23,11 +23,23 @@ import { baseName } from "./format";
 import { useLook } from "./look";
 import { useOpenImage } from "./viewer/context";
 
-export function Attachment({ path, onRemove }: { path: string; onRemove?: () => void }) {
+export function Attachment({
+  path,
+  onRemove,
+  onOpenFile,
+}: {
+  path: string;
+  onRemove?: () => void;
+  onOpenFile?: (path: string) => void;
+}) {
   const look = useLook(path);
   const open = useOpenImage();
   const name = baseName(path);
   const small = onRemove !== undefined;
+  const canOpenFile =
+    onOpenFile !== undefined &&
+    look !== undefined &&
+    look.kind === "file";
 
   return (
     <span className={small ? "tile tile-small" : "tile"}>
@@ -39,6 +51,17 @@ export function Attachment({ path, onRemove }: { path: string; onRemove?: () => 
           onClick={() => open(path)}
         >
           <img src={look.preview} alt="" />
+        </button>
+      ) : canOpenFile ? (
+        <button
+          type="button"
+          className="tile-face tile-file-open"
+          title={path}
+          aria-label={t("viewer.open", { name })}
+          onClick={() => onOpenFile(path)}
+        >
+          <Icon kind={look.kind} size={small ? 16 : 20} />
+          <span className="tile-name">{name}</span>
         </button>
       ) : (
         <span

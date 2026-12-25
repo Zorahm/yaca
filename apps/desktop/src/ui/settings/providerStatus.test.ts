@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderSpec } from "../../core/client";
-import { providerAddress, providerStatus, pollAge, pollErrorLabel } from "./providerStatus";
+import { providerAddress, providerStatus, pollAge, pollErrorHint, pollErrorLabel } from "./providerStatus";
 
 const spec: ProviderSpec = { id: "test", displayName: "Test", protocol: "openai", baseUrl: "http://localhost:8080", headers: {}, models: [] };
 const oldModels = { ...spec, models: [{ id: "cached" }] } as ProviderSpec;
@@ -38,8 +38,18 @@ describe("provider metadata", () => {
     expect(pollAge(1, 3_600_001)).not.toBe(pollAge(1, 300_001));
     expect(pollAge(1, 86_400_001)).not.toBe(pollAge(1, 3_600_001));
   });
-  it("gives authentication and connection failures different visible labels", () => {
+  it("gives authentication, not-found and connection failures different visible labels", () => {
     expect(pollErrorLabel("HTTP 401: bad token")).not.toBe(pollErrorLabel("network: connection refused"));
     expect(pollErrorLabel("HTTP 403: denied")).not.toBe(pollErrorLabel("HTTP 401: bad token"));
+    expect(pollErrorLabel("HTTP 404: endpoint not found")).not.toBe(pollErrorLabel("HTTP 403: denied"));
+  });
+  it("returns cloud-specific troubleshooting hints for Vertex and Yandex errors", () => {
+    expect(pollErrorHint("HTTP 401: API_KEY_SERVICE_BLOCKED", "google-vertex")).toContain("x-goog-api-key");
+    expect(pollErrorHint("HTTP 403: denied", "google-vertex")).toContain("aiplatform.endpoints.predict");
+    expect(pollErrorHint("HTTP 404: not found", "google-vertex")).toContain("GET /models");
+    expect(pollErrorHint("HTTP 401: unauthorized", "yandex-ai-studio")).toContain("Api-Key");
+    expect(pollErrorHint("HTTP 403: denied", "yandex-ai-studio")).toContain("Folder ID");
+    expect(pollErrorHint("HTTP 404: not found", "yandex-ai-studio")).toContain("apps.ai.api.cloud.yandex.net/v1");
+    expect(pollErrorHint("HTTP 401: bad key", "openai")).toBeNull();
   });
 });

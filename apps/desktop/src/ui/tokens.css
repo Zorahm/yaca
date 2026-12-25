@@ -90,6 +90,8 @@
   --preview-dark-line: rgb(255 255 255 / 0.12);
   --preview-dark-ink: rgb(231 235 233 / 0.26);
   --preview-dark-accent: #229690;
+  /* Document canvas for HTML and PDF iframes that expect a light page surface. */
+  --preview-canvas: #ffffff;
 
   /* --- type ----------------------------------------------------------- */
 
@@ -133,6 +135,7 @@
   --gutter: 52px;
 
   --shadow-pop: 0 8px 24px -6px rgb(27 32 36 / 0.2), 0 1px 2px rgb(27 32 36 / 0.1);
+  --shadow-chip: 0 1px 2px rgb(27 32 36 / 0.06);
   /* The edge of the right panel when the window is too narrow to seat it
      beside the feed and it lies over the feed instead. */
   --shadow-panel: -12px 0 24px -20px rgb(27 32 36 / 0.35);
@@ -159,7 +162,13 @@
   --dur-enter: 260ms;
   --dur-leave: 180ms;
   /* A menu is small and close to the finger: it is there almost at once. */
-  --dur-pop: 140ms;
+  /* Windows' own close-button red. */
+  --win-close-hover: #c42b1c;
+  --accent-hover: color-mix(in srgb, var(--accent) 86%, var(--ink));
+  --stage-dark-bg: #121518;
+  --stage-dark-ink: #e7ebe9;
+  --stage-light-bg: #f4f6f5;
+  --stage-light-ink: #1b2024;
 }
 
 /* Dark. Same names, other values: components do not know the edition. */
@@ -218,9 +227,11 @@
   --syntax-property: #b5c2c9;
 
   --shadow-pop: 0 10px 28px -6px rgb(0 0 0 / 0.6), 0 1px 2px rgb(0 0 0 / 0.5);
+  --shadow-chip: 0 1px 2px rgb(0 0 0 / 0.35);
   --shadow-panel: -12px 0 24px -14px rgb(0 0 0 / 0.7);
   --shadow-drawer: 12px 0 24px -14px rgb(0 0 0 / 0.7);
   --scrim: rgb(0 0 0 / 0.5);
+  --preview-canvas: #ffffff;
 
   --press: rgb(231 235 233 / 0.1);
 }
@@ -432,17 +443,49 @@ textarea {
   }
 }
 
-/* Monochrome luminance pulse for a live work summary or running step.
-   Uses opacity only so it stays on the GPU compositor without per-frame
-   main-thread text repaints or WebView2 background-clip tearing. */
+/* Text shimmer for a live work summary or running step: a soft highlight
+   sweeps across the text. Colors come from tokens so each theme keeps the
+   text readable — the base is a muted grey and the sweep is darker in the
+   light theme, lighter in the dark one (never pure white). The gradient is
+   clipped to the glyphs, so it must sit on the element that owns the
+   ellipsis clipping or inline text, never on a flex row's span itself. */
 @keyframes yacaShimmer {
-  0%,
-  100% {
-    opacity: 0.5;
+  from {
+    background-position: 200% 0;
   }
-  50% {
-    opacity: 1;
+  to {
+    background-position: -200% 0;
   }
+}
+
+:root {
+  --shimmer-base: var(--faint);
+  --shimmer-sweep: #1b2024; /* the light theme's --ink: a contrast sweep, not a white hole */
+}
+
+:root[data-theme="dark"] {
+  --shimmer-base: var(--faint);
+  --shimmer-sweep: #e7ebe9; /* the dark theme's --ink */
+}
+
+.text-shimmer {
+  color: transparent;
+  background-image: linear-gradient(
+    100deg,
+    var(--shimmer-base) 0%,
+    var(--shimmer-base) 38%,
+    var(--shimmer-sweep) 50%,
+    var(--shimmer-base) 62%,
+    var(--shimmer-base) 100%
+  );
+  background-size: 200% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  animation: yacaShimmer 2s linear infinite;
+}
+
+.text-shimmer > * {
+  color: inherit;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -451,8 +494,9 @@ textarea {
     opacity: 0.7;
   }
 
-  .shimmer {
+  .text-shimmer {
     animation: none;
-    opacity: 1;
+    background: none;
+    color: var(--muted);
   }
 }

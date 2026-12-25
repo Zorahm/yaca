@@ -136,22 +136,52 @@ impl Tool for BashRestart {
         &[Intent::Agent]
     }
 
+    fn refusal_need(
+        &self,
+        ws: &crate::workspace::Workspace,
+        processes: &crate::process::Processes,
+        input: &Value,
+    ) -> Option<crate::permission::PermissionNeed> {
+        let id = process_id(input).ok()?;
+        let summary = processes.summary(id)?;
+        let head = summary.command.split_whitespace().next().unwrap_or("");
+        let cwd = super::bash_cwd::resolve(ws, &summary.cwd)
+            .unwrap_or_else(|_| ws.root().to_path_buf());
+        Some(
+            crate::permission::PermissionNeed::new(
+                crate::permission::PermissionKind::RunCommand,
+                "Bash",
+                head,
+            )
+            .detail(&summary.command)
+            .note(cwd.to_string_lossy())
+            .command(&summary.command),
+        )
+    }
+
+    fn checkpoint(&self, input: &Value) -> Option<crate::checkpoint::CheckpointReason> {
+        let label = input["id"]
+            .as_u64()
+            .map_or_else(|| "restart".to_string(), |id| format!("restart:{id}"));
+        Some(crate::checkpoint::CheckpointReason::Command { command: label })
+    }
+
     async fn run(&self, ctx: &ToolCtx, input: Value) -> Result<ToolOutput, ToolError> {
         let id = process_id(&input)?;
         let summary = ctx
             .processes
             .summary(id)
             .ok_or_else(|| ToolError::failed(format!("no background command with id {id}")))?;
-        // A commit or push can act on different changes after a restart.
-        // Route it through Bash so the current permission policy applies.
-        if invariant::of_command(&summary.command).is_some() {
+        let dir = super::bash_cwd::resolve(&ctx.ws, &summary.cwd)?;
+        // A commit, push, or secret-touching command must re-enter through Bash
+        // so the current permission policy and invariants apply.
+        if invariant::of_command(&summary.command).is_some()
+            || crate::permission::secrets::command_touches_secret(&summary.command, &dir)
+        {
             return Err(ToolError::failed(format!(
-                "command {id} cannot be restarted: run the Git command again via Bash so the current permission policy applies"
+                "command {id} cannot be restarted: run the command again via Bash so the current permission policy applies"
             )));
         }
-        // Resolved before anything is killed: a directory that is gone should
-        // leave the running command alone rather than end it and then fail.
-        let dir = super::bash_cwd::resolve(&ctx.ws, &summary.cwd)?;
 
         if summary.state == ProcessState::Running && !stop(ctx, id).await {
             return Err(ToolError::failed(format!(
@@ -161,24 +191,38 @@ impl Tool for BashRestart {
         }
 
         let head = summary.command.split_whitespace().next().unwrap_or("");
+        let spawned = if let Some(runtime) = &ctx.sandbox_runtime {
+            shell::spawn_in_sandbox(runtime, &summary.command, &dir)
+        } else {
+            shell::spawn_sandboxed(ctx.shell, &summary.command, &dir, &ctx.sandbox_policy())
+        }
+        .map_err(|e| ToolError::failed(format!("failed to start \"{head}\": {e}")))?;
         let shell::Spawned {
-            child,
+            mut child,
             pid,
             output,
             job,
-        } = shell::spawn_sandboxed(ctx.shell, &summary.command, &dir, &ctx.sandbox_policy())
-            .map_err(|e| ToolError::failed(format!("failed to start \"{head}\": {e}")))?;
+            kill_hook,
+        } = spawned;
 
         if !ctx.processes.restart(id, pid) {
             // Someone else restarted it first, or the row is gone. The process
-            // just started belongs to nobody and must not be left running.
-            if let Some(pid) = pid {
-                let _ = tokio::task::spawn_blocking(move || kill::tree(pid)).await;
-            }
+            // just started belongs to nobody and must not be left running or
+            // unreaped as a zombie.
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(hook) = kill_hook {
+                    hook();
+                } else if let Some(pid) = pid {
+                    kill::tree(pid);
+                }
+            })
+            .await;
+            let _ = child.wait().await;
             return Err(ToolError::failed(format!(
                 "command {id} has already been restarted"
             )));
         }
+        ctx.processes.set_kill_hook(id, kill_hook);
         tokio::spawn(collect(ctx.processes.downgrade(), id, child, output, job));
 
         Ok(ToolOutput::new(format!(

@@ -54,15 +54,17 @@ function ids(groups: ReturnType<typeof groupsOf>): string[] {
 }
 
 describe("chat models", () => {
-  it("excludes Decision from provider groups, search and recent picks", () => {
+  it("excludes Decision preset, custom Decision providers, and Decision-flagged LLM models from chat picks", () => {
     const decision = model("decision", "qwen3:1.7b");
-    const models = [...MODELS, decision, model("router", "auto")];
+    const customDecision = { ...model("jev-cloud", "jev-2b"), decision: true };
+    const mixedDecision = { ...model("local", "jev-local"), decision: true };
+    const models = [...MODELS, decision, customDecision, mixedDecision, model("router", "auto")];
     const choices = chatModels(models);
     expect(choices.map((m) => m.providerId)).toEqual([
       "openai", "openai", "openrouter", "openrouter", "local", "router",
     ]);
     expect(groupsOf(choices, nameOf, "decision")).toEqual([]);
-    expect(recentOf(choices, [modelKey(decision), modelKey(MODELS[0])])).toEqual([MODELS[0]]);
+    expect(recentOf(choices, [modelKey(decision), modelKey(customDecision), modelKey(mixedDecision), modelKey(MODELS[0])])).toEqual([MODELS[0]]);
     expect(models).toContain(decision);
   });
 });

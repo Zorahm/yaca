@@ -28,6 +28,8 @@ fn spec(base: impl Into<String>) -> ProviderSpec {
         base_url: base.into(),
         headers: BTreeMap::new(),
         models: vec![],
+        openrouter_routing: None,
+        priority_paygo: false,
     }
 }
 

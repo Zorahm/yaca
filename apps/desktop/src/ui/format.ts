@@ -7,6 +7,7 @@
  */
 
 import { locale, t } from "../i18n";
+import { sentImage } from "../core/sentImage";
 
 /** `14:32` in a checkpoint divider (§5.8). */
 export function timeOf(ms: number): string {
@@ -91,6 +92,8 @@ export function baseName(path: string): string {
  * two versions of where a file lives would diverge on the first comparison.
  */
 export function plainPath(path: string): string {
+  const delivery = sentImage(path);
+  if (delivery !== null) return delivery.name;
   // `\\?\UNC\server\share` is `\\server\share`, not `server\share`.
   return path.replace(/^\\\\\?\\(UNC\\)?/, (_, unc: string | undefined) =>
     unc ? "\\\\" : "",
@@ -108,7 +111,7 @@ export function plainPath(path: string): string {
  * because lying about where a file lives is worse than showing it at length.
  */
 export function relativeTo(root: string, path: string): string {
-  const flat = (s: string) => s.replace(/\\/g, "/").replace(/\/+$/, "");
+  const flat = (s: string) => plainPath(s).replace(/\\/g, "/").replace(/\/+$/, "");
   const base = flat(root);
   const full = flat(path);
   const inside = full.toLowerCase().startsWith(`${base.toLowerCase()}/`);

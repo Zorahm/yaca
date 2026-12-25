@@ -106,14 +106,16 @@ pub(crate) struct RemoteTool {
 }
 
 impl RemoteTool {
+    /// Explicit `annotations.readOnlyHint` as reported by the server, if present.
+    pub(crate) fn read_only_hint(&self) -> Option<bool> {
+        self.annotations.as_ref().and_then(|a| a.read_only_hint)
+    }
+
     /// The server says the tool changes nothing. Its own claim, and a hint by
     /// the protocol's wording; taken because the human chose the server, and
     /// because the alternative is a question before every search.
     pub(crate) fn read_only(&self) -> bool {
-        self.annotations
-            .as_ref()
-            .and_then(|a| a.read_only_hint)
-            .unwrap_or(false)
+        self.read_only_hint().unwrap_or(false)
     }
 }
 

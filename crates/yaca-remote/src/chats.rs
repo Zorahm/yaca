@@ -36,6 +36,12 @@ struct Watched {
     stop: CancellationToken,
 }
 
+impl Drop for Watched {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
 impl ChatsWatch {
     /// Subscribes before the first snapshot is taken: a change that lands between
     /// the two would otherwise never be published.
@@ -53,7 +59,7 @@ impl ChatsWatch {
         self.follow(&live, conn);
         let chats = live.iter().map(summary).collect();
         conn.outbox
-            .send(ServerMessage::ChatsChanged { chats })
+            .send_until(ServerMessage::ChatsChanged { chats }, &conn.token)
             .await
     }
 

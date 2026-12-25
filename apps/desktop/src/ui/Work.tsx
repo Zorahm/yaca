@@ -24,10 +24,9 @@ import { actionNotices } from "./editNotices";
 import { activityPath, pathKey, uniqueFileNames } from "./fileActivity";
 import { LspBadge } from "./LspBadge";
 import { Checkpoint } from "./Blocks";
-import { liveSystemStatus, summary } from "./captions";
+import { liveSystemStatus, liveWorkStatus, summary } from "./captions";
 import type { FeedActions } from "./Feed";
 import { MarkdownContent } from "./MarkdownContent";
-import { Spinner } from "./RowSign";
 import type { CheckpointChange } from "../core/client";
 
 export function Work({
@@ -53,6 +52,7 @@ export function Work({
   })) : new Map<string, string>();
   const head = summary(rows);
   const liveStatus = live ? liveSystemStatus(rows) : null;
+  const activeStatus = head.parts.length === 0 ? liveWorkStatus(rows) : null;
   const failed = head.failed > 0;
   const notices = flatRows(rows).flatMap(actionNotices).filter((notice) => notice.kind !== "lsp-clean");
   const lspIssues = notices.length > 0;
@@ -64,9 +64,7 @@ export function Work({
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
-        {live ? (
-          <Spinner />
-        ) : failed ? (
+        {failed ? (
           <span className="group-state-failed" aria-hidden="true">
             <WarningCircle size={14} />
           </span>
@@ -77,9 +75,9 @@ export function Work({
             </span>
           )
         )}
-        <span className={live ? "group-title shimmer" : "group-title"}>
-          {/* Nothing was called: show live system status if running, else thinking/thought. */}
-          {head.parts.length === 0 && (liveStatus ?? t(live ? "work.thinking" : "work.thought"))}
+        <span className={live ? "group-title text-shimmer" : "group-title"}>
+          {/* Nothing finished yet: show live action/system status if running, else thinking/thought. */}
+          {head.parts.length === 0 && (liveStatus ?? activeStatus ?? t(live ? "work.thinking" : "work.thought"))}
           {head.parts.map((part, index) => (
             <span key={index}>
               {index > 0 && ", "}
@@ -177,11 +175,13 @@ function Thought({
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
-        <span className={live ? "sign pulse" : "sign"} aria-hidden="true">
+        <span className={live ? "sign sign-live" : "sign"} aria-hidden="true">
           <Brain size={14} />
         </span>
         <span className="row-caption thought-line">
-          {summaryLine || t(live ? "work.thinking" : "work.thought")}
+          <span className={live ? "row-caption-text text-shimmer" : "row-caption-text"}>
+            {summaryLine || t(live ? "work.thinking" : "work.thought")}
+          </span>
         </span>
         <span className="caret" aria-hidden="true"><CaretRight size={12} /></span>
       </button>

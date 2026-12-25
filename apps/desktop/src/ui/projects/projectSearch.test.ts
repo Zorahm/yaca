@@ -11,9 +11,9 @@ import {
 } from "./projectSearch";
 
 const PROJECTS: ProjectEntry[] = [
-  { path: "C:/Kod/Yaca", name: "Yaca", folders: ["C:/Kod/Yaca", "C:/Kod/shared"] },
-  { path: "D:/Work/ai", name: "AI", folders: ["D:/Work/ai"] },
-  { path: "D:/Sites/zorahm", name: "zorahm.com", folders: ["D:/Sites/zorahm"] },
+  { path: "C:/Kod/Yaca", name: "Yaca", folders: ["C:/Kod/Yaca", "C:/Kod/shared"], pinned: false },
+  { path: "D:/Work/ai", name: "AI", folders: ["D:/Work/ai"], pinned: false },
+  { path: "D:/Sites/zorahm", name: "zorahm.com", folders: ["D:/Sites/zorahm"], pinned: false },
 ];
 
 describe("projectSearch", () => {

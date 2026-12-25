@@ -1,13 +1,15 @@
-import { CaretLeft } from "@phosphor-icons/react";
+import { ArrowsClockwise, CaretLeft } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   discardPluginPreview,
   installReviewedPlugin,
   marketplaceCatalog,
   previewPlugin,
+  refreshMarketplace,
   type CatalogEntry,
+  type PluginPreview,
+  type PluginScope,
 } from "../../core/client";
-import type { PluginPreview } from "../../core/bindings/PluginPreview";
 import { t } from "../../i18n";
 import { useBackClose } from "../back";
 import {
@@ -16,23 +18,29 @@ import {
   PluginCounts,
   PluginDescription,
   PluginOriginal,
+  PluginScopePicker,
 } from "./PluginParts";
-import { SearchInput, SettingsHeader } from "./Primitives";
+import { FilterPills, SearchInput, SettingsHeader } from "./Primitives";
 
 export function PluginCatalog({
   name,
+  project,
   onInstalled,
   onClose,
   onRegisterEscape,
 }: {
   name: string;
+  project?: string | null;
   onInstalled: () => void;
   onClose: () => void;
   onRegisterEscape?: (fn: (() => boolean) | null) => void;
 }) {
   const [entries, setEntries] = useState<CatalogEntry[] | null>(null);
   const [query, setQuery] = useState("");
+  const [category, setCategory] = useState("all");
+  const [scope, setScope] = useState<PluginScope>("user");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [review, setReview] = useState<{ id: string; preview: PluginPreview } | null>(null);
   const mounted = useRef(true);
@@ -58,9 +66,9 @@ export function PluginCatalog({
   }, []);
 
   const load = useCallback(async () => {
-    const list = await marketplaceCatalog(name);
+    const list = await marketplaceCatalog(name, project);
     if (mounted.current) setEntries(list);
-  }, [name]);
+  }, [name, project]);
 
   useEffect(() => {
     void load().catch((e: unknown) => {
@@ -68,10 +76,37 @@ export function PluginCatalog({
     });
   }, [load]);
 
+  const categories = useMemo(() => {
+    const set = new Set<string>();
+    for (const e of entries ?? []) {
+      if (e.category?.trim()) set.add(e.category.trim());
+    }
+    return ["all", ...Array.from(set).sort((a, b) => a.localeCompare(b))];
+  }, [entries]);
+
+  const activeCategory = categories.includes(category) ? category : "all";
+
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return entries?.filter((e) => `${e.name} ${e.description ?? ""}`.toLowerCase().includes(q));
-  }, [entries, query]);
+    return entries?.filter((e) => {
+      if (activeCategory !== "all" && e.category?.trim() !== activeCategory) return false;
+      return `${e.name} ${e.category ?? ""} ${e.description ?? ""}`.toLowerCase().includes(q);
+    });
+  }, [entries, query, activeCategory]);
+
+  const refresh = async () => {
+    if (refreshing || busyId !== null) return;
+    setRefreshing(true);
+    setError(null);
+    try {
+      await refreshMarketplace(name, project);
+      await load();
+    } catch (e) {
+      if (mounted.current) setError(String(e));
+    } finally {
+      if (mounted.current) setRefreshing(false);
+    }
+  };
 
   const inspect = async (id: string) => {
     if (busyId !== null) return;
@@ -81,12 +116,13 @@ export function PluginCatalog({
       if (token.current) await discardPluginPreview(token.current);
       token.current = null;
       setReview(null);
-      const preview = await previewPlugin(id);
+      const preview = await previewPlugin(id, project);
       if (!mounted.current) {
         await discardPluginPreview(preview.token);
         return;
       }
       token.current = preview.token;
+      setScope("user");
       setReview({ id, preview });
     } catch (e) {
       if (mounted.current) setError(String(e));
@@ -120,7 +156,7 @@ export function PluginCatalog({
     const installingToken = token.current;
     token.current = null;
     try {
-      await installReviewedPlugin(installingToken);
+      await installReviewedPlugin(installingToken, scope, project);
       if (mounted.current) {
         setReview(null);
         await load();
@@ -142,7 +178,20 @@ export function PluginCatalog({
         <CaretLeft size={13} aria-hidden="true" /> {t("mkt.title")}
       </button>
 
-      <SettingsHeader title={t("mkt.catalog", { name })} />
+      <SettingsHeader
+        title={t("mkt.catalog", { name })}
+        actions={
+          <button
+            type="button"
+            className="btn btn-small"
+            disabled={refreshing || busyId !== null}
+            onClick={() => void refresh()}
+          >
+            <ArrowsClockwise size={14} className={refreshing ? "spin" : undefined} aria-hidden="true" />
+            {t("mkt.refresh")}
+          </button>
+        }
+      />
 
       <div className="plugin-catalog-search">
         <SearchInput
@@ -153,6 +202,20 @@ export function PluginCatalog({
           clearLabel={t("set.clear_search")}
         />
       </div>
+
+      {categories.length > 2 && (
+        <div className="plugin-category-bar">
+          <FilterPills<string>
+            label={t("mkt.catalog", { name })}
+            value={activeCategory}
+            onChange={setCategory}
+            options={categories.map((cat) => ({
+              value: cat,
+              label: cat === "all" ? t("plug.discover_all_categories") : cat,
+            }))}
+          />
+        </div>
+      )}
 
       {error && (
         <div className="set-error" role="alert">
@@ -174,13 +237,14 @@ export function PluginCatalog({
       <div className="plugin-list">
         {shown?.map((entry) => {
           const preview = review?.id === entry.id ? review.preview : null;
-          const busy = busyId !== null;
+          const busy = busyId !== null || refreshing;
           return (
             <article className="plugin-card" key={entry.id}>
               <div className="plugin-card-header">
                 <div className="plugin-identity">
                   <h3>{entry.name}</h3>
                   {entry.version && <span className="plugin-version">{entry.version}</span>}
+                  {entry.category && <PluginChip>{entry.category}</PluginChip>}
                   {entry.installed !== null && (
                     <PluginChip tone="accent">
                       {t("mkt.installed", { version: entry.installed })}
@@ -218,7 +282,8 @@ export function PluginCatalog({
               {preview && (
                 <div className="plugin-review">
                   {(preview.contents.hooks.length > 0 ||
-                    preview.contents.mcpServers.length > 0) && (
+                    preview.contents.mcpServers.length > 0 ||
+                    preview.contents.lspServers.length > 0) && (
                     <div className="plugin-warning">
                       <strong>{t("plug.launch_warning")}</strong>
                     </div>
@@ -230,6 +295,12 @@ export function PluginCatalog({
                       <PluginOriginal text={preview.notes.join("\n")} />
                     </div>
                   )}
+                  <PluginScopePicker
+                    value={scope}
+                    onChange={setScope}
+                    hasProject={project !== null && project !== undefined}
+                    disabled={busy}
+                  />
                   <div className="plugin-actions">
                     {entry.installed === null && (
                       <button

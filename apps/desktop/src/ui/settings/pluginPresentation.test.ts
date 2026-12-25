@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { compactPluginPath, marketplaceSourceTarget, newerPluginVersion, showMarketplaceSource } from "./pluginPresentation";
+import {
+  catalogEntryRepoUrl,
+  categoryIconKind,
+  compactPluginPath,
+  detectInstallSourceKind,
+  hasExecutableComponents,
+  marketplaceSourceTarget,
+  newerPluginVersion,
+  pluginMonogram,
+  showMarketplaceSource,
+  showPluginSourceBadge,
+} from "./pluginPresentation";
 
 describe("plugin presentation", () => {
   it("abbreviates the home directory and keeps the plugin name", () => {
@@ -25,5 +36,50 @@ describe("plugin presentation", () => {
     expect(showMarketplaceSource("claude-plugins-official", "anthropics/claude-plugins-official")).toBe(false);
     expect(showMarketplaceSource("impeccable", "https://github.com/owner/another.git")).toBe(true);
     expect(showMarketplaceSource("impeccable", "https://github.com/owner/impeccable.git")).toBe(true);
+  });
+  it("detects omni-input source kinds live", () => {
+    expect(detectInstallSourceKind("")).toBeNull();
+    expect(detectInstallSourceKind("owner/repo")).toBe("github");
+    expect(detectInstallSourceKind("https://github.com/anthropics/skills")).toBe("github");
+    expect(detectInstallSourceKind("git@github.com:owner/repo.git")).toBe("github");
+    expect(detectInstallSourceKind("npx skills add vercel-labs/agent-skills")).toBe("skills");
+    expect(detectInstallSourceKind("npx -y skills add https://github.com/a/b")).toBe("skills");
+    expect(detectInstallSourceKind("https://skills.sh/foo/bar")).toBe("skills");
+    expect(detectInstallSourceKind("/plugin install foo@bar")).toBe("cli");
+    expect(detectInstallSourceKind("/plugin marketplace add owner/repo")).toBe("cli");
+    expect(detectInstallSourceKind("claude plugin install foo")).toBe("cli");
+    expect(detectInstallSourceKind("C:\\Plugins\\demo")).toBe("local");
+    expect(detectInstallSourceKind("~/plugins/demo")).toBe("local");
+    expect(detectInstallSourceKind("./local-plugin")).toBe("local");
+    expect(detectInstallSourceKind("/home/user/plugins/demo")).toBe("local");
+    expect(detectInstallSourceKind("https://example.com/marketplace.json")).toBe("url");
+    expect(detectInstallSourceKind("just-a-word")).toBeNull();
+  });
+  it("suppresses redundant source badges that match the plugin name", () => {
+    expect(showPluginSourceBadge("impeccable", "impeccable")).toBe(false);
+    expect(showPluginSourceBadge("zowork", "owner/zowork")).toBe(false);
+    expect(showPluginSourceBadge("zowork", "owner/zowork.git")).toBe(false);
+    expect(showPluginSourceBadge("zowork", "claude-plugins-official")).toBe(true);
+    expect(showPluginSourceBadge("zowork", null)).toBe(false);
+  });
+  it("resolves catalog entry repository links and executable component checks", () => {
+    expect(
+      catalogEntryRepoUrl(
+        { homepage: "https://example.com/plugin", source: "./plugin", marketplace: "mkt" },
+        [{ name: "mkt", source: "anthropics/mkt" }],
+      ),
+    ).toBe("https://example.com/plugin");
+    expect(
+      catalogEntryRepoUrl(
+        { homepage: null, source: "./plugin", marketplace: "mkt" },
+        [{ name: "mkt", source: "anthropics/mkt" }],
+      ),
+    ).toBe("https://github.com/anthropics/mkt");
+    expect(hasExecutableComponents({ hooks: [], mcpServers: [], lspServers: [] })).toBe(false);
+    expect(hasExecutableComponents({ hooks: [{}], mcpServers: [], lspServers: [] })).toBe(true);
+    expect(categoryIconKind("Security")).toBe("security");
+    expect(categoryIconKind("UI Design")).toBe("design");
+    expect(categoryIconKind("CustomStuff")).toBe("monogram");
+    expect(pluginMonogram("superpowers")).toBe("S");
   });
 });

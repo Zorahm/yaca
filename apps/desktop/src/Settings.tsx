@@ -26,12 +26,13 @@ import {
   type ProjectEntry,
 } from "./core/client";
 import { t, type Key } from "./i18n";
-import { McpMark } from "./ui/brand";
+import { DecisionMark, McpMark } from "./ui/brand";
 import { ProjectEditor } from "./ui/projects/ProjectEditor";
 import { AboutSection } from "./ui/settings/AboutSection";
 import { AppearanceSection } from "./ui/settings/AppearanceSection";
 import { McpSection, type McpServers } from "./ui/settings/McpSection";
 import { ContextSection } from "./ui/settings/ContextSection";
+import { DecisionSection } from "./ui/settings/DecisionSection";
 import { useModelDefaults } from "./ui/settings/useModelDefaults";
 import { useUpdate } from "./ui/update";
 import { ModelChoices, ModelsSection } from "./ui/settings/ModelsSection";
@@ -39,7 +40,7 @@ import { PluginsSection } from "./ui/settings/PluginsSection";
 import { ProjectSection } from "./ui/settings/ProjectSection";
 import { ProvidersSection } from "./ui/settings/ProvidersSection";
 import { Segments, Select } from "./ui/settings/Row";
-import { RowDisclosure, SettingsHeader } from "./ui/settings/Primitives";
+import { SettingsHeader } from "./ui/settings/Primitives";
 import { RulesSection } from "./ui/settings/RulesSection";
 import { ToolsSection } from "./ui/settings/ToolsSection";
 import { useProjectSettings } from "./ui/settings/useProjectSettings";
@@ -57,6 +58,7 @@ export type Section =
   | "notices"
   | "about"
   | "models"
+  | "decision"
   | "rules"
   | "projectMcp"
   | "project"
@@ -69,6 +71,7 @@ const GROUPS: { name: Key; items: Item[] }[] = [
   { name: "settings.ai_group", items: [
     { id: "providers", name: "prov.title", icon: <Plugs size={15} /> },
     { id: "models", name: "settings.models", icon: <Cube size={15} /> },
+    { id: "decision", name: "settings.decision", icon: <DecisionMark size={15} /> },
   ] },
   { name: "settings.tools_group", items: [
     { id: "tools", name: "settings.environment", icon: <Wrench size={15} /> },
@@ -236,6 +239,7 @@ export default function Settings({
   const defaults = useModelDefaults(refreshModels);
   const update = useUpdate();
   const [mcpScope, setMcpScope] = useState<"global" | "project">("global");
+  const [modelsScope, setModelsScope] = useState<"global" | "project">("global");
   const ownMcp = useOwnMcp();
   const mcpFile = useMcpFile(project);
 
@@ -275,6 +279,30 @@ export default function Settings({
         onChange={(scope) => setMcpScope(scope as "global" | "project")}
       />
       {project && activeMcpScope === "project" && (
+        <Select
+          align="start"
+          label={t("set.project")}
+          value={project}
+          options={projects.map((item) => ({ value: item.path, label: item.name }))}
+          onChange={setProject}
+        />
+      )}
+    </div>
+  );
+
+  const activeModelsScope = project ? modelsScope : "global";
+  const modelsScopeBar = (
+    <div className="set-scope-bar">
+      <Segments
+        label={t("settings.models")}
+        value={activeModelsScope}
+        options={[
+          { value: "global", label: t("settings.mcp_global") },
+          ...(project ? [{ value: "project", label: t("settings.mcp_project") }] : []),
+        ]}
+        onChange={(scope) => setModelsScope(scope as "global" | "project")}
+      />
+      {project && activeModelsScope === "project" && (
         <Select
           align="start"
           label={t("set.project")}
@@ -406,20 +434,53 @@ export default function Settings({
                     onRegisterEscape={registerSubEscape}
                   />
                 ))}
-              {shown === "models" && (
-                <ModelsSection
-                  values={defaults.values}
-                  error={defaults.error}
-                  onRetry={defaults.retry}
+              {shown === "models" &&
+                (activeModelsScope === "global" || !project ? (
+                  <ModelsSection
+                    values={defaults.values}
+                    error={defaults.error}
+                    onRetry={defaults.retry}
+                    models={models}
+                    scopeBar={modelsScopeBar}
+                    onPatch={defaults.patch}
+                  />
+                ) : (
+                  <>
+                    <SettingsHeader title={t("settings.models")} lede={t("settings.override_hint")} />
+                    {modelsScopeBar}
+                    {projectSettings.error !== null && (
+                      <div className="set-error" role="alert">
+                        {projectSettings.error}
+                      </div>
+                    )}
+                    {projectSettings.settings !== null ? (
+                      <div className="set-section">
+                        <ModelChoices
+                          inherited
+                          values={projectSettings.settings}
+                          models={models}
+                          onPatch={(change) => projectSettings.patch((now) => ({ ...now, ...change }))}
+                        />
+                      </div>
+                    ) : projectSettings.error === null ? (
+                      <p className="set-empty" role="status">
+                        {t("mkt.loading")}
+                      </p>
+                    ) : null}
+                  </>
+                ))}
+              {shown === "decision" && (
+                <DecisionSection
                   models={models}
-                  onPatch={defaults.patch}
                   onChanged={refreshModels}
                   routingDraft={routingDraft}
                   onRoutingDraftChange={setRoutingDraft}
+                  onRegisterEscape={registerSubEscape}
                 />
               )}
               {shown === "plugins" && (
                 <PluginsSection
+                  project={project}
                   onNewChat={project && onNewChat ? () => onNewChat(project) : undefined}
                   onRegisterEscape={registerSubEscape}
                 />
@@ -455,25 +516,11 @@ export default function Settings({
                         </div>
                       )}
                       {shown === "rules" && (
-                        <>
-                          <RulesSection
-                            key={project}
-                            settings={projectSettings.settings}
-                            onPatch={projectSettings.patch}
-                          />
-                          <div className="set-section">
-                            <div className="set-rows">
-                              <RowDisclosure label={t("settings.override")} hint={t("settings.override_hint")}>
-                                <ModelChoices
-                                  inherited
-                                  values={projectSettings.settings}
-                                  models={models}
-                                  onPatch={(change) => projectSettings.patch((now) => ({ ...now, ...change }))}
-                                />
-                              </RowDisclosure>
-                            </div>
-                          </div>
-                        </>
+                        <RulesSection
+                          key={project}
+                          settings={projectSettings.settings}
+                          onPatch={projectSettings.patch}
+                        />
                       )}
                       {shown === "project" && (
                         <ProjectSection

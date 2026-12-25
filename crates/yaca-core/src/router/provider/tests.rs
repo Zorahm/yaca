@@ -46,6 +46,8 @@ fn spec(id: &str, model: ModelInfo) -> ProviderSpec {
         base_url: format!("https://{id}.example.com"),
         headers: BTreeMap::new(),
         models: vec![model],
+        openrouter_routing: None,
+        priority_paygo: false,
     }
 }
 
@@ -303,6 +305,7 @@ async fn a_turn_asks_the_decision_model_once_and_keeps_its_target() {
         id: "c1".into(),
         name: "Bash".into(),
         input: serde_json::json!({}),
+        thought_signature: None,
     }]);
     let results = Message::tool_results(vec![ContentBlock::ToolResult {
         tool_use_id: "c1".into(),
@@ -608,6 +611,7 @@ async fn tool_results_with_internal_notes_do_not_reroute_mid_turn() {
         id: "c1".into(),
         name: "Bash".into(),
         input: serde_json::json!({}),
+        thought_signature: None,
     }]);
     let results = Message::tool_results(vec![
         ContentBlock::ToolResult {

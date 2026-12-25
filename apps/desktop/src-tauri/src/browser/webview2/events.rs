@@ -1,8 +1,8 @@
 //! What the page tells the engine as it goes: where it is, whether it is
 //! loading, what it logged, and the dialogs nobody is there to answer.
 
-use std::sync::atomic::Ordering;
-use std::sync::Weak;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 
 use serde_json::{json, Value};
 use tauri::Url;
@@ -20,11 +20,16 @@ pub(crate) async fn follow(
     mut events: mpsc::UnboundedReceiver<Event>,
 ) {
     let mut document = None;
+    let popup_inflight = Arc::new(AtomicUsize::new(0));
     while let Some((name, params)) = events.recv().await {
         let Some(shared) = shared.upgrade() else {
             return;
         };
-        let main = shared.main_frame.lock().unwrap().clone();
+        let main = shared
+            .main_frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let is_main = |frame: &Value| frame.as_str() == Some(main.as_str());
         match name {
             "Page.frameNavigated" => {
@@ -33,16 +38,16 @@ pub(crate) async fn follow(
                     continue;
                 }
                 if let Some(id) = frame["id"].as_str() {
-                    *shared.main_frame.lock().unwrap() = id.to_string();
+                    *shared.main_frame.lock().unwrap_or_else(|e| e.into_inner()) = id.to_string();
                 }
                 let url = format!(
                     "{}{}",
                     frame["url"].as_str().unwrap_or_default(),
                     frame["urlFragment"].as_str().unwrap_or_default()
                 );
-                *shared.world.lock().unwrap() = None;
+                *shared.world.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 {
-                    let mut location = shared.location.lock().unwrap();
+                    let mut location = shared.location.lock().unwrap_or_else(|e| e.into_inner());
                     if frame.get("unreachableUrl").is_some() || url.starts_with("chrome-error:") {
                         if location.error.is_none() {
                             location.error = Some(PageError::Network);
@@ -62,34 +67,48 @@ pub(crate) async fn follow(
                 spawn_history(&shared, &cdp);
             }
             "Page.navigatedWithinDocument" if is_main(&params["frameId"]) => {
-                shared.location.lock().unwrap().url =
-                    params["url"].as_str().unwrap_or_default().into();
+                shared
+                    .location
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .url = params["url"].as_str().unwrap_or_default().into();
                 spawn_history(&shared, &cdp);
             }
             "Page.frameStartedLoading" if is_main(&params["frameId"]) => {
                 shared.started.fetch_add(1, Ordering::SeqCst);
-                shared.location.lock().unwrap().loading = true;
+                shared
+                    .location
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .loading = true;
                 shared.changed();
             }
             "Page.frameStoppedLoading" if is_main(&params["frameId"]) => {
                 shared.stopped.send_replace(shared.started.load(Ordering::SeqCst));
-                shared.location.lock().unwrap().loading = false;
+                shared
+                    .location
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .loading = false;
                 shared.changed();
             }
             "Fetch.requestPaused" => {
-                let top = params["resourceType"] == "Document" && is_main(&params["frameId"]);
-                tokio::spawn(intercept(shared, cdp.clone(), params, top));
+                let is_doc = params["resourceType"] == "Document";
+                let is_top = is_doc && is_main(&params["frameId"]);
+                tokio::spawn(intercept(shared, cdp.clone(), params, is_doc, is_top));
             }
             "Page.javascriptDialogOpening" => {
-                // Nobody is at the page to answer it, and an open dialog
-                // freezes it. A prompt is refused: there is no text to give.
-                // Spawned so a dialog opening mid-navigation never blocks
-                // incoming CDP events behind an in-flight history call.
+                // Never auto-confirm `confirm`, `beforeunload`, or `prompt`, and never
+                // auto-accept while paused/user-controlled. Answering `accept: false`
+                // prevents modal dialogs from deadlocking CDP while refusing confirmations.
                 let kind = params["type"].as_str().unwrap_or("alert").to_string();
                 let message = params["message"].as_str().unwrap_or_default().to_string();
+                let user_driving = shared.browser.upgrade().is_some_and(|b| {
+                    b.paused.load(Ordering::SeqCst) || b.taken.load(Ordering::SeqCst)
+                });
+                let accept = kind == "alert" && !user_driving;
                 let cdp = cdp.clone();
                 tokio::spawn(async move {
-                    let accept = kind != "prompt";
                     let _ = cdp
                         .call("Page.handleJavaScriptDialog", json!({ "accept": accept }))
                         .await;
@@ -100,7 +119,7 @@ pub(crate) async fn follow(
                 });
             }
             "Runtime.executionContextsCleared" => {
-                *shared.world.lock().unwrap() = None;
+                *shared.world.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
             "Runtime.consoleAPICalled" => {
                 let args = params["args"]
@@ -164,19 +183,26 @@ pub(crate) async fn follow(
                 }
             }
             "yaca.title" => {
-                shared.location.lock().unwrap().title =
-                    params["title"].as_str().unwrap_or_default().into();
+                shared
+                    .location
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .title = params["title"].as_str().unwrap_or_default().into();
                 shared.changed();
             }
             "yaca.zoom" => {
                 if let Some(percent) = params["percent"].as_u64() {
-                    shared.location.lock().unwrap().zoom = percent as u32;
+                    shared
+                        .location
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .zoom = percent as u32;
                     shared.changed();
                 }
             }
             "yaca.favicon" => {
                 {
-                    let mut location = shared.location.lock().unwrap();
+                    let mut location = shared.location.lock().unwrap_or_else(|e| e.into_inner());
                     if location.url != params["url"] {
                         continue;
                     }
@@ -189,10 +215,26 @@ pub(crate) async fn follow(
             }
             "yaca.open" => {
                 if let (Some(browser), Some(url)) = (shared.browser.upgrade(), params["url"].as_str()) {
+                    // Cap concurrent/queued popups so `window.open()` floods cannot starve `browser.calls`.
+                    if popup_inflight.fetch_add(1, Ordering::SeqCst) >= 2 {
+                        popup_inflight.fetch_sub(1, Ordering::SeqCst);
+                        shared.logs.note("Blocked popup due to too many simultaneous popups.".into());
+                        continue;
+                    }
                     let agent = params["agent"].as_bool() == Some(true);
                     let url = url.to_string();
+                    let inflight = popup_inflight.clone();
                     tokio::spawn(async move {
-                        let _turn = browser.calls.lock().await;
+                        struct InfligtDrop(Arc<AtomicUsize>);
+                        impl Drop for InfligtDrop {
+                            fn drop(&mut self) {
+                                self.0.fetch_sub(1, Ordering::SeqCst);
+                            }
+                        }
+                        let _drop_guard = InfligtDrop(inflight);
+                        let Ok(_turn) = browser.calls.try_lock() else {
+                            return;
+                        };
                         let paused = browser.paused.load(Ordering::SeqCst);
                         let taken = browser.taken.load(Ordering::SeqCst);
                         if !should_open_popup(&url, agent, paused, taken) {
@@ -229,7 +271,7 @@ fn spawn_history(shared: &std::sync::Arc<Shared>, cdp: &Cdp) {
             if shared.history_seq.load(Ordering::SeqCst) == seq {
                 let at = history["currentIndex"].as_i64().unwrap_or(0);
                 let count = history["entries"].as_array().map_or(0, Vec::len) as i64;
-                let mut location = shared.location.lock().unwrap();
+                let mut location = shared.location.lock().unwrap_or_else(|e| e.into_inner());
                 location.can_go_back = at > 0;
                 location.can_go_forward = at + 1 < count;
             }
@@ -250,7 +292,7 @@ pub(super) fn classify(error: &str) -> PageError {
 
 pub(super) fn fail(shared: &Shared, url: &str, error: PageError) {
     {
-        let mut location = shared.location.lock().unwrap();
+        let mut location = shared.location.lock().unwrap_or_else(|e| e.into_inner());
         // Chromium can send a generic loading failure after our policy denial.
         if location.error == Some(PageError::Policy) && location.url == url && !location.loading {
             return;
@@ -265,15 +307,23 @@ pub(super) fn fail(shared: &Shared, url: &str, error: PageError) {
     shared.changed();
 }
 
-async fn intercept(shared: std::sync::Arc<Shared>, cdp: Cdp, params: Value, top: bool) {
+async fn intercept(
+    shared: std::sync::Arc<Shared>,
+    cdp: Cdp,
+    params: Value,
+    is_doc: bool,
+    is_top: bool,
+) {
     let raw_url = params["request"]["url"].as_str().unwrap_or_default();
-    let allowed = !top || Url::parse(raw_url).ok().as_ref().is_some_and(crate::browser::allowed);
+    let allowed = !is_doc || Url::parse(raw_url).ok().as_ref().is_some_and(crate::browser::allowed);
     let id = &params["requestId"];
     if allowed {
         let _ = cdp.call("Fetch.continueRequest", json!({ "requestId": id })).await;
     } else {
-        if top {
+        if is_top {
             fail(&shared, raw_url, PageError::Policy);
+        } else {
+            shared.logs.note(format!("Blocked iframe navigation to {raw_url}."));
         }
         let _ = cdp.call("Fetch.failRequest", json!({ "requestId": id, "errorReason": "BlockedByClient" })).await;
     }

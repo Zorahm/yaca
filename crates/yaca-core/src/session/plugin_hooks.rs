@@ -73,6 +73,9 @@ impl Shared {
         cancel: &CancellationToken,
     ) -> Vec<Said> {
         let mode = self.state.lock().unwrap().mode;
+        let trusted = self
+            .settings_trusted
+            .load(std::sync::atomic::Ordering::Acquire);
         let ctx = Context {
             project: self.ws.root(),
             session_id: &self.plugins.session_id,
@@ -81,8 +84,15 @@ impl Shared {
         };
         self.plugins
             .hooks
-            .fire(event, subject, extra, &ctx, cancel)
+            .fire_active(event, subject, extra, &ctx, cancel, trusted)
             .await
+    }
+
+    pub(super) fn has_active_plugin_hooks(&self, event: HookEvent) -> bool {
+        let trusted = self
+            .settings_trusted
+            .load(std::sync::atomic::Ordering::Acquire);
+        self.plugins.hooks.has_active(event, trusted)
     }
 
     /// Runs the project's hooks of `event`. `None` when the turn was stopped
@@ -121,7 +131,7 @@ impl Shared {
                 self.report(PROJECT, event, why, false);
             }
         }
-        if !self.plugins.hooks.has(event) {
+        if !self.has_active_plugin_hooks(event) {
             return;
         }
         for Said { plugin, verdict } in self
@@ -138,7 +148,7 @@ impl Shared {
     /// whatever waits, never in its way.
     pub(super) fn notify(self: &Arc<Self>, kind: &'static str, message: String) {
         let has_project = !self.active_hooks().notification.is_empty();
-        if !has_project && !self.plugins.hooks.has(HookEvent::Notification) {
+        if !has_project && !self.has_active_plugin_hooks(HookEvent::Notification) {
             return;
         }
         let shared = self.clone();
@@ -198,7 +208,7 @@ impl Shared {
                 }
             }
         }
-        if self.plugins.hooks.has(event) {
+        if self.has_active_plugin_hooks(event) {
             for Said { plugin, verdict } in
                 self.fire(event, Subject::Nothing, payload, cancel).await
             {
@@ -313,7 +323,7 @@ impl Worker {
                 }
             }
         }
-        if !self.shared.plugins.hooks.has(HookEvent::SessionStart) {
+        if !self.shared.has_active_plugin_hooks(HookEvent::SessionStart) {
             if !section.is_empty() {
                 self.plugin_context = Some(format!("{PLUGIN_CONTEXT_INTRO}{section}").into());
             }
@@ -356,18 +366,6 @@ impl Worker {
         attachments: Vec<String>,
         cancel: &CancellationToken,
     ) -> Option<Message> {
-        let attachments = if self.ws.is_chat() {
-            attachments
-                .into_iter()
-                .map(|raw| {
-                    self.attached(&raw)
-                        .map(|path| path.to_string_lossy().into_owned())
-                        .unwrap_or(raw)
-                })
-                .collect()
-        } else {
-            attachments
-        };
         // §5.1, ahead of the hooks, the snapshot and §15's `TurnStarted`: the
         // card is the human's message taken, and the session is already busy
         // with it. Hooks run processes and the first snapshot of a big tree
@@ -405,7 +403,7 @@ impl Worker {
                 .report(PROJECT, HookEvent::UserPromptSubmit, why, true);
             return None;
         }
-        if self.shared.plugins.hooks.has(HookEvent::UserPromptSubmit) {
+        if self.shared.has_active_plugin_hooks(HookEvent::UserPromptSubmit) {
             let said = self
                 .shared
                 .fire(
@@ -509,7 +507,7 @@ impl Caller {
         input: &mut serde_json::Value,
         cancel: &CancellationToken,
     ) -> PluginPre {
-        if !self.shared.plugins.hooks.has(HookEvent::PreToolUse) {
+        if !self.shared.has_active_plugin_hooks(HookEvent::PreToolUse) {
             return PluginPre::Go(Vec::new());
         }
         let extra = json!({
@@ -569,7 +567,7 @@ impl Caller {
         mut text: String,
         cancel: &CancellationToken,
     ) -> String {
-        if !self.shared.plugins.hooks.has(HookEvent::PostToolUse) {
+        if !self.shared.has_active_plugin_hooks(HookEvent::PostToolUse) {
             return text;
         }
         let extra = json!({

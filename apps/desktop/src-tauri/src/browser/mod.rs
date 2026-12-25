@@ -129,7 +129,9 @@ impl Tabs {
 
 pub struct Browser {
     app: AppHandle,
+    #[cfg_attr(not(windows), allow(dead_code))]
     me: Weak<Browser>,
+    #[cfg_attr(not(windows), allow(dead_code))]
     label: String,
     session: Mutex<Option<SessionId>>,
     /// Held while the page is being made, so two first calls make one.
@@ -172,12 +174,12 @@ impl Browser {
     }
 
     pub fn live(&self) -> Option<Arc<dyn Engine>> {
-        let tabs = self.tabs.lock().unwrap();
+        let tabs = self.tabs.lock().unwrap_or_else(|e| e.into_inner());
         tabs.pages.get(tabs.active)?.live.clone()
     }
 
     pub fn plan(&self) -> Plan {
-        let place = self.place.lock().unwrap();
+        let place = self.place.lock().unwrap_or_else(|e| e.into_inner());
         layout::plan(place.shown, place.forced)
     }
 
@@ -188,12 +190,12 @@ impl Browser {
             return Ok(engine);
         }
         let id = {
-            let tabs = self.tabs.lock().unwrap();
+            let tabs = self.tabs.lock().unwrap_or_else(|e| e.into_inner());
             tabs.pages.get(tabs.active).ok_or("the browser is closed")?.id
         };
         let engine = self.make(layout::plan(None, None), id).await?;
         {
-            let mut tabs = self.tabs.lock().unwrap();
+            let mut tabs = self.tabs.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(tab) = tabs.pages.iter_mut().find(|tab| tab.id == id) {
                 tab.live = Some(engine.clone());
             } else {
@@ -227,7 +229,7 @@ impl Browser {
         let _placing = self.placing.lock().await;
         let plan = self.plan();
         let changes = {
-            let mut tabs = self.tabs.lock().unwrap();
+            let mut tabs = self.tabs.lock().unwrap_or_else(|e| e.into_inner());
             let active = tabs.active;
             let away = layout::plan(None, None);
             tabs.pages.iter_mut().enumerate().filter_map(|(index, tab)| {
@@ -256,7 +258,7 @@ impl Browser {
     /// The column shows this page at `shown`, or not at all.
     async fn show(&self, shown: Option<Rect>) {
         let same = {
-            let mut place = self.place.lock().unwrap();
+            let mut place = self.place.lock().unwrap_or_else(|e| e.into_inner());
             let same = place.shown == shown;
             place.shown = shown;
             same
@@ -268,7 +270,10 @@ impl Browser {
 
     /// The size the model asked for; `None` follows the column again.
     pub async fn force(&self, forced: Option<Forced>) -> Result<(), String> {
-        self.place.lock().unwrap().forced = forced;
+        self.place
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .forced = forced;
         self.apply().await;
         Ok(())
     }
@@ -281,9 +286,13 @@ impl Browser {
     }
 
     pub fn state(&self) -> Option<BrowserState> {
-        let session = self.session.lock().unwrap().clone()?;
+        let session = self
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()?;
         let plan = self.plan();
-        let mut tabs = self.tabs.lock().unwrap();
+        let mut tabs = self.tabs.lock().unwrap_or_else(|e| e.into_inner());
         let tab = tabs.pages.get(tabs.active)?;
         let active_tab = tab.id;
         let location = tab.live.as_ref().map(|engine| engine.location());
@@ -341,7 +350,7 @@ impl Browser {
 
     fn close(&self) {
         let pages = {
-            let mut tabs = self.tabs.lock().unwrap();
+            let mut tabs = self.tabs.lock().unwrap_or_else(|e| e.into_inner());
             tabs.closed = true;
             std::mem::take(&mut tabs.pages)
         };
@@ -353,7 +362,7 @@ impl Browser {
     }
 
     fn new_tab(&self) -> Result<(), String> {
-        let mut tabs = self.tabs.lock().unwrap();
+        let mut tabs = self.tabs.lock().unwrap_or_else(|e| e.into_inner());
         if tabs.closed || tabs.pages.len() >= 16 {
             return Err("tab_limit".into());
         }
@@ -382,7 +391,7 @@ impl Drop for Busy<'_> {
 
 impl Browser {
     fn focus_page(&self) {
-        if self.place.lock().unwrap().shown.is_some() {
+        if self.place.lock().unwrap_or_else(|e| e.into_inner()).shown.is_some() {
             if let Some(engine) = self.live().filter(|engine| !engine.location().hides_page()) {
                 let _ = engine.focus();
             }
@@ -391,6 +400,7 @@ impl Browser {
 }
 
 /// Where the browsers keep their cookies and storage.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn profile() -> Result<PathBuf, String> {
     Ok(crate::config_dir()?.join("browser"))
 }
@@ -420,15 +430,25 @@ impl Browsers {
 
     /// The session exists now: the browser is its chat's.
     pub fn bind(&self, id: SessionId, browser: Arc<Browser>) {
-        *browser.session.lock().unwrap() = Some(id.clone());
-        if let Some(old) = self.chats.lock().unwrap().insert(id, browser) {
+        *browser.session.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.clone());
+        if let Some(old) = self
+            .chats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, browser)
+        {
             old.close();
         }
     }
 
     /// The chat is closed, and its page with it.
     pub fn forget(&self, id: &SessionId) {
-        if let Some(browser) = self.chats.lock().unwrap().remove(id) {
+        if let Some(browser) = self
+            .chats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id)
+        {
             browser.close();
         }
     }
@@ -436,14 +456,19 @@ impl Browsers {
     fn get(&self, session: &str) -> Result<Arc<Browser>, String> {
         self.chats
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(&SessionId::from(session.to_string()))
             .cloned()
             .ok_or_else(|| format!("the chat {session} has no browser"))
     }
 
     fn all(&self) -> Vec<Arc<Browser>> {
-        self.chats.lock().unwrap().values().cloned().collect()
+        self.chats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect()
     }
 }
 
@@ -500,17 +525,27 @@ pub fn normalize(input: &str) -> Result<String, String> {
 pub fn allowed(url: &Url) -> bool {
     match url.scheme() {
         "http" | "https" => {
-            let host = url.host_str().unwrap_or_default();
+            let host = url
+                .host_str()
+                .unwrap_or_default()
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
             if matches!(
-                host,
-                "tauri.localhost" | "ipc.localhost" | "asset.localhost"
-            ) {
+                host.as_str(),
+                "tauri.localhost" | "ipc.localhost" | "asset.localhost" | "sent.localhost"
+            ) || host.ends_with(".tauri.localhost")
+            {
                 return false;
             }
             // The window's dev server, in a build that loads from one.
-            !(cfg!(debug_assertions) && host == "127.0.0.1" && url.port() == Some(1420))
+            !(cfg!(debug_assertions)
+                && url.port() == Some(1420)
+                && matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1"))
         }
-        "about" | "data" | "blob" => true,
+        "about" => matches!(url.as_str(), "about:blank" | "about:srcdoc"),
+        "data" | "blob" => true,
         _ => false,
     }
 }
@@ -559,12 +594,19 @@ mod tests {
         assert!(ok("http://localhost:5173/"));
         assert!(ok("https://example.com/"));
         assert!(ok("about:blank"));
+        assert!(ok("about:srcdoc"));
+        assert!(!ok("about:config"));
         assert!(!ok("http://tauri.localhost/index.html"));
+        assert!(!ok("http://tauri.localhost./index.html"));
+        assert!(!ok("http://sub.tauri.localhost/index.html"));
+        assert!(!ok("http://sent.localhost/file"));
         assert!(!ok("http://ipc.localhost/plugin:event|listen"));
         assert!(!ok("tauri://localhost/"));
         assert!(!ok("javascript:alert(1)"));
         assert!(!ok("file:///etc/passwd"));
         assert!(!ok("file:///C:/Windows/win.ini"));
         assert_eq!(ok("http://127.0.0.1:1420/"), !cfg!(debug_assertions));
+        assert_eq!(ok("http://localhost:1420/"), !cfg!(debug_assertions));
+        assert_eq!(ok("http://[::1]:1420/"), !cfg!(debug_assertions));
     }
 }

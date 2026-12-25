@@ -35,13 +35,6 @@ data class CommandSetMode(
     val mode: Mode,
 ) : Command
 
-/** What the chat is for, switched the way the mode is. */
-@Serializable
-@SerialName("setProfile")
-data class CommandSetProfile(
-    val profile: Profile,
-) : Command
-
 @Serializable
 @SerialName("setModel")
 data class CommandSetModel(
@@ -74,4 +67,36 @@ data class CommandEditSummary(
 @SerialName("updateTodos")
 data class CommandUpdateTodos(
     val items: List<TodoItem>,
+) : Command
+
+@Serializable
+@SerialName("setContract")
+data class CommandSetContract(
+    val contract: TaskContract? = null,
+) : Command
+
+@Serializable
+@SerialName("approveSandboxManifest")
+data object CommandApproveSandboxManifest : Command
+
+@Serializable
+@SerialName("rejectSandboxManifest")
+data object CommandRejectSandboxManifest : Command
+
+@Serializable
+@SerialName("startVerify")
+data class CommandStartVerify(
+    val prompt: String? = null,
+    val strict: Boolean = false,
+) : Command
+
+@Serializable
+@SerialName("abortVerify")
+data object CommandAbortVerify : Command
+
+@Serializable
+@SerialName("resolveVerifyPrompt")
+data class CommandResolveVerifyPrompt(
+    val requestId: RequestId,
+    val reply: VerifyPromptReply,
 ) : Command

@@ -6,51 +6,29 @@ import { Check } from "@phosphor-icons/react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import {
-  computerOverlayPreview,
-  computerOverlayPreviewActive,
-  computerOverlaySupported,
   forgetApiKey,
   installedShells,
-  onComputerOverlayPreview,
+  sandboxStatus,
   searchKeySource,
   SEARCH_KEY_ITEM,
   setApiKey,
-  type GlowBrightness,
-  type GlowStyle,
   type KeySource,
-  type OverlayBarDock,
+  type NetworkMode,
   type Preferences,
+  type SandboxStatus,
   type ShellChoice,
 } from "../../core/client";
 import { t, type Key } from "../../i18n";
+import { ComputerUseSection } from "./ComputerUseSection";
+import { VerifySection } from "./VerifySection";
 import { Badge, InlineConfirm, SettingsHeader, SettingsSection } from "./Primitives";
-import { Row, Segments, Select, Switch } from "./Row";
+import { Row, Segments, Switch } from "./Row";
 
 const SHELL_NAME: Record<ShellChoice, Key> = {
   auto: "tools.shell_auto",
   pwsh: "tools.shell_pwsh",
   windowsPowerShell: "tools.shell_windows",
 };
-
-const BRIGHTNESS_OPTIONS: { value: GlowBrightness; key: Key }[] = [
-  { value: "soft", key: "tools.cu_brightness_soft" },
-  { value: "medium", key: "tools.cu_brightness_medium" },
-  { value: "bright", key: "tools.cu_brightness_bright" },
-];
-
-const STYLE_OPTIONS: { value: GlowStyle; key: Key }[] = [
-  { value: "aurora", key: "tools.cu_style_aurora" },
-  { value: "teal", key: "tools.cu_style_teal" },
-];
-
-const DOCK_OPTIONS: { value: OverlayBarDock; key: Key }[] = [
-  { value: "top-left", key: "tools.cu_dock_top_left" },
-  { value: "top-center", key: "tools.cu_dock_top_center" },
-  { value: "top-right", key: "tools.cu_dock_top_right" },
-  { value: "bottom-left", key: "tools.cu_dock_bottom_left" },
-  { value: "bottom-center", key: "tools.cu_dock_bottom_center" },
-  { value: "bottom-right", key: "tools.cu_dock_bottom_right" },
-];
 
 export function ToolsSection({
   prefs,
@@ -64,8 +42,7 @@ export function ToolsSection({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [shells, setShells] = useState<ShellChoice[]>([]);
-  const [overlaySupported, setOverlaySupported] = useState(false);
-  const [previewing, setPreviewing] = useState(false);
+  const [sandboxInfo, setSandboxInfo] = useState<SandboxStatus | null>(null);
   const mounted = useRef(true);
   const keyInputId = useId();
 
@@ -76,36 +53,15 @@ export function ToolsSection({
       (list) => live && setShells(list),
       () => live && setShells([]),
     );
-    void computerOverlaySupported().then(
-      (ok) => live && setOverlaySupported(ok),
-      () => live && setOverlaySupported(false),
+    void sandboxStatus().then(
+      (info) => live && setSandboxInfo(info),
+      () => live && setSandboxInfo(null),
     );
-    void computerOverlayPreviewActive().then(
-      (active) => live && setPreviewing(active),
-      () => undefined,
-    );
-    const offPreview = onComputerOverlayPreview((active) => {
-      if (live) setPreviewing(active);
-    });
     return () => {
       live = false;
       mounted.current = false;
-      void offPreview.then((stop) => stop());
     };
   }, []);
-
-  const togglePreview = () => {
-    const next = !previewing;
-    setPreviewing(next);
-    void computerOverlayPreview(next).then(
-      (actual) => {
-        if (mounted.current) setPreviewing(actual);
-      },
-      () => {
-        if (mounted.current) setPreviewing(false);
-      },
-    );
-  };
 
   const refresh = useCallback((clearError = false) => {
     void searchKeySource().then(
@@ -166,6 +122,18 @@ export function ToolsSection({
         </div>
       )}
 
+      <SettingsSection title={t("settings.bypass_section")}>
+        <div className="set-rows">
+          <Row name={t("mode.bypass")} hint={t("tools.bypass_hint")}>
+            <Switch
+              on={prefs.bypassPermissions}
+              label={t("mode.bypass")}
+              onChange={(bypassPermissions) => onPatch({ bypassPermissions })}
+            />
+          </Row>
+        </div>
+      </SettingsSection>
+
       <SettingsSection title={t("settings.terminal_git")}>
         <div className="set-rows">
           {shells.length > 0 && (
@@ -198,6 +166,37 @@ export function ToolsSection({
             />
           </Row>
 
+          {prefs.sandbox && (
+            <Row
+              name={t("tools.sandbox_network")}
+              hint={
+                sandboxInfo
+                  ? `${t("tools.sandbox_network_hint")} ${t("tools.sandbox_backend_status", {
+                      backend: sandboxInfo.backend,
+                      shell: sandboxInfo.shell,
+                    })}`
+                  : t("tools.sandbox_network_hint")
+              }
+            >
+              {sandboxInfo && (
+                <Badge>
+                  {sandboxInfo.networkBrokerReady
+                    ? t("tools.sandbox_broker_ready")
+                    : t("tools.sandbox_broker_missing")}
+                </Badge>
+              )}
+              <Segments<NetworkMode>
+                label={t("tools.sandbox_network")}
+                value={prefs.sandboxNetwork}
+                options={[
+                  { value: "offline", label: t("tools.sandbox_network_offline") },
+                  { value: "allowlist-proxy", label: t("tools.sandbox_network_proxy") },
+                ]}
+                onChange={(sandboxNetwork) => onPatch({ sandboxNetwork })}
+              />
+            </Row>
+          )}
+
           <Row name={t("tools.auto_compact")} hint={t("tools.auto_compact_hint")}>
             <Switch
               on={prefs.autoCompact}
@@ -208,123 +207,19 @@ export function ToolsSection({
         </div>
       </SettingsSection>
 
-      <SettingsSection title={t("settings.computer_use")}>
-        <div className="set-rows">
-          <Row name={t("tools.computer_use")} hint={t("tools.computer_use_hint")}>
-            <Switch
-              on={prefs.computerUse}
-              label={t("tools.computer_use")}
-              onChange={(computerUse) => {
-                onPatch({ computerUse });
-                if (!computerUse && previewing) {
-                  setPreviewing(false);
-                  void computerOverlayPreview(false);
-                }
-              }}
-            />
-          </Row>
-
-          {prefs.computerUse && overlaySupported && (
-            <>
-              <Row name={t("tools.cu_glow")} hint={t("tools.cu_glow_hint")}>
-                <Switch
-                  on={prefs.computerUseGlow}
-                  label={t("tools.cu_glow")}
-                  onChange={(computerUseGlow) => onPatch({ computerUseGlow })}
-                />
-              </Row>
-
-              {prefs.computerUseGlow && (
-                <>
-                  <Row name={t("tools.cu_brightness")} hint={t("tools.cu_brightness_hint")}>
-                    <Segments<GlowBrightness>
-                      label={t("tools.cu_brightness")}
-                      value={prefs.computerUseGlowBrightness}
-                      options={BRIGHTNESS_OPTIONS.map((opt) => ({
-                        value: opt.value,
-                        label: t(opt.key),
-                      }))}
-                      onChange={(computerUseGlowBrightness) =>
-                        onPatch({ computerUseGlowBrightness })
-                      }
-                    />
-                  </Row>
-
-                  <Row name={t("tools.cu_style")} hint={t("tools.cu_style_hint")}>
-                    <Segments<GlowStyle>
-                      label={t("tools.cu_style")}
-                      value={prefs.computerUseGlowStyle}
-                      options={STYLE_OPTIONS.map((opt) => ({
-                        value: opt.value,
-                        label: t(opt.key),
-                      }))}
-                      onChange={(computerUseGlowStyle) => onPatch({ computerUseGlowStyle })}
-                    />
-                  </Row>
-                </>
-              )}
-
-              <Row name={t("tools.cu_bar")} hint={t("tools.cu_bar_hint")}>
-                <Switch
-                  on={prefs.computerUseBar}
-                  label={t("tools.cu_bar")}
-                  onChange={(computerUseBar) => onPatch({ computerUseBar })}
-                />
-              </Row>
-
-              {prefs.computerUseBar && (
-                <Row name={t("tools.cu_dock")} hint={t("tools.cu_dock_hint")}>
-                  <Select<OverlayBarDock>
-                    label={t("tools.cu_dock")}
-                    value={prefs.computerUseBarDock}
-                    options={[
-                      ...DOCK_OPTIONS.map((opt) => ({ value: opt.value, label: t(opt.key) })),
-                      ...(prefs.computerUseBarDock === "free"
-                        ? [{ value: "free" as const, label: t("tools.cu_dock_free") }]
-                        : []),
-                    ]}
-                    onChange={(computerUseBarDock) =>
-                      onPatch({
-                        computerUseBarDock,
-                        ...(computerUseBarDock !== "free"
-                          ? { computerUseBarX: null, computerUseBarY: null }
-                          : {}),
-                      })
-                    }
-                  />
-                </Row>
-              )}
-
-              <Row name={t("tools.cu_ripple")} hint={t("tools.cu_ripple_hint")}>
-                <Switch
-                  on={prefs.computerUseClickRipple}
-                  label={t("tools.cu_ripple")}
-                  onChange={(computerUseClickRipple) => onPatch({ computerUseClickRipple })}
-                />
-              </Row>
-
-              <Row name={t("tools.cu_recordings")} hint={t("tools.cu_recordings_hint")}>
-                <Switch
-                  on={prefs.computerUseShowInRecordings}
-                  label={t("tools.cu_recordings")}
-                  onChange={(computerUseShowInRecordings) =>
-                    onPatch({ computerUseShowInRecordings })
-                  }
-                />
-              </Row>
-
-              <Row name={t("tools.cu_preview")} hint={t("tools.cu_preview_hint")}>
-                <button type="button" className="btn btn-small" onClick={togglePreview}>
-                  {t(previewing ? "tools.cu_preview_stop" : "tools.cu_preview_start")}
-                </button>
-              </Row>
-            </>
-          )}
-        </div>
-      </SettingsSection>
+      <ComputerUseSection prefs={prefs} onPatch={onPatch} />
+      <VerifySection />
 
       <SettingsSection title={t("settings.web_access")}>
         <div className="set-rows">
+          <Row name={t("tools.web_search")} hint={t("tools.web_search_hint")}>
+            <Switch
+              on={prefs.webSearch}
+              label={t("tools.web_search")}
+              onChange={(webSearch) => onPatch({ webSearch })}
+            />
+          </Row>
+
           <Row name={t("tools.web_summary")} hint={t("tools.web_summary_hint")}>
             <Switch
               on={prefs.summarizeWebFetch}

@@ -108,8 +108,13 @@ impl Tool for SearchMessage {
             .map_err(|e| ToolError::failed(format!("failed to read transcript: {e}")))?;
 
         if let Some(number) = input["number"].as_u64() {
-            let offset = input["offset"].as_u64().unwrap_or(0) as usize;
-            return whole(&entries, number as usize, offset);
+            let number = usize::try_from(number).unwrap_or(usize::MAX);
+            let offset = input["offset"]
+                .as_u64()
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(usize::MAX);
+            let offset = if input["offset"].is_null() { 0 } else { offset };
+            return whole(&entries, number, offset);
         }
 
         let Some(needle) = input["query"].as_str().and_then(Needle::new) else {
@@ -178,12 +183,12 @@ fn whole(entries: &[Entry], number: usize, offset: usize) -> Result<ToolOutput, 
 
     let chars: Vec<char> = entry.text.chars().collect();
     let total = chars.len();
-    if offset >= total && total > 0 {
+    if offset > 0 && offset >= total {
         return Err(ToolError::failed(format!(
             "message #{number} has {total} characters, requested offset {offset}"
         )));
     }
-    let end = (offset + DEFAULT_LIMIT).min(total);
+    let end = offset.saturating_add(DEFAULT_LIMIT).min(total);
     let body: String = chars[offset..end].iter().collect();
 
     let mut text = format!(

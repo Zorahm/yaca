@@ -215,6 +215,35 @@ describe("feed", () => {
     expect(feed.blocks[0].items[0].status).toBe("completed");
   });
 
+  it("tracks active task contract snapshots and plan proposals with contracts", () => {
+    const sample = {
+      goal: "Migrate routes",
+      scope: ["api/**"],
+      never: ["auth/**"],
+      constraints: [],
+      checks: [{ command: "cargo test", cwd: null, timeoutSecs: null }],
+      criteria: [],
+    };
+    const feed = run(
+      { type: "planProposed", plan: "1. Migrate", contract: sample },
+      {
+        type: "contractUpdated",
+        contract: {
+          contract: sample,
+          results: [{ command: "cargo test", status: "passed", exitCode: 0, output: null }],
+        },
+      },
+    );
+
+    expect(feed.blocks[0].kind).toBe("plan");
+    if (feed.blocks[0].kind !== "plan") throw new Error("not a plan");
+    expect(feed.blocks[0].contract?.goal).toBe("Migrate routes");
+    expect(feed.contract?.results[0].status).toBe("passed");
+
+    const cleared = reduceAll(feed, [{ type: "contractUpdated", contract: null }]);
+    expect(cleared.contract).toBeNull();
+  });
+
   it("an answered permission request leaves the feed but not the history", () => {
     const request = {
       id: "req_1",
@@ -673,9 +702,43 @@ describe("turn time", () => {
   });
 
   it("a running turn carries its start time, a finished one clears it", () => {
-    expect(run(begin).turn).toEqual({ startedAt: 1_000, blockStart: 0 });
+    expect(run(begin).turn).toEqual({
+      startedAt: 1_000,
+      blockStart: 0,
+      retry: null,
+      retries: [],
+      retryTotal: 0,
+      inferenceProvider: null,
+    });
     const done = run(begin, { type: "turnFinished", turnId: "t1", stopReason: "endTurn", at: 5_000 });
     expect(done.turn).toBeNull();
+  });
+
+  const retry = (attempt: number): AgentEvent => ({
+    type: "retryScheduled", attempt, of: 5, delayMs: 4_000, reason: "HTTP 429: slow down",
+  });
+
+  it("keeps a retry as one live state on the turn, not as blocks", () => {
+    const waiting = run(begin, retry(2), retry(3));
+    expect(waiting.blocks).toEqual([]);
+    expect(waiting.turn?.retry).toMatchObject({ attempt: 3, of: 5 });
+    expect(waiting.turn?.retries.map((r) => r.attempt)).toEqual([2, 3]);
+  });
+
+  it("drops the live retry on the first answer and counts retries under it", () => {
+    const feed = run(begin, retry(2), retry(3), wrote("b1", "ok"), {
+      type: "turnFinished", turnId: "t1", stopReason: "endTurn", at: 9_000,
+    });
+    expect(feed.blocks.map((b) => b.kind)).toEqual(["agent", "turnTime"]);
+    expect(feed.blocks[1]).toMatchObject({ kind: "turnTime", retries: 2 });
+  });
+
+  it("leaves only the error card, with the attempts inside, when the retries run out", () => {
+    const feed = run(begin, retry(2), retry(3), {
+      type: "error", code: "http_503", message: "down", retryable: true,
+    });
+    expect(feed.turn?.retry).toBeNull();
+    expect(feed.blocks).toMatchObject([{ kind: "error", attempts: [{ attempt: 2 }, { attempt: 3 }] }]);
   });
 
   it("a line with the duration and the end time stands under the answer", () => {
@@ -908,5 +971,73 @@ describe("concurrent permissions and questions", () => {
     expect(c2.decisionReviewed).toBe(false);
     expect(task.decisionReviewed).toBe(false);
     expect(task.children[0].decisionReviewed).toBe(true);
+  });
+
+  it("attaches OpenRouter inferenceProvider to the finished turnTime block", () => {
+    const feed = run(
+      { type: "turnStarted", turnId: "1", at: 1_000 },
+      { type: "inferenceProvider", turnId: "1", provider: "Anthropic" },
+      { type: "turnFinished", turnId: "1", stopReason: "endTurn", at: 4_500 },
+    );
+    const timeBlock = feed.blocks.find((b) => b.kind === "turnTime");
+    expect(timeBlock).toBeDefined();
+    if (timeBlock?.kind !== "turnTime") throw new Error("expected turnTime");
+    expect(timeBlock.inferenceProvider).toBe("Anthropic");
+  });
+});
+
+describe("Yaca Verify events", () => {
+  it("tracks verifyStatusChanged, prompt lifecycle, and journaled verifyReportReady", () => {
+    const promptReq = {
+      id: "vp1",
+      kind: {
+        type: "remote_db_uri" as const,
+        findings: [{ key: "DATABASE_URL", scheme: "postgres", host: "db.prod", file: ".env" }],
+      },
+    };
+    const report = {
+      session_id: "ver-1",
+      status: "PASSED" as const,
+      rounds_used: 2,
+      duration_ms: 4200,
+      checks: [{ name: "GET /health", category: "http", passed: true, detail: "HTTP 200" }],
+      watchdog_errors: [],
+      egress_blocked: ["api.stripe.com"],
+      artifacts: [],
+      pr_markdown_summary: "## Yaca Verify — **PASSED**",
+    };
+
+    const active = run(
+      {
+        type: "verifyStatusChanged",
+        active: true,
+        sessionId: "ver-1",
+        round: 1,
+        maxRounds: 3,
+        strict: true,
+      },
+      { type: "verifyPromptRequested", request: promptReq },
+    );
+    expect(active.verify.active).toBe(true);
+    expect(active.verify.round).toBe(1);
+    expect(active.verify.strict).toBe(true);
+    expect(active.verify.prompt?.id).toBe("vp1");
+
+    const done = reduceAll(active, [
+      { type: "verifyPromptResolved", requestId: "vp1" },
+      { type: "verifyReportReady", report },
+      {
+        type: "verifyStatusChanged",
+        active: false,
+        sessionId: null,
+        round: 0,
+        maxRounds: 0,
+        strict: false,
+      },
+    ]);
+    expect(done.verify.active).toBe(false);
+    expect(done.verify.prompt).toBeNull();
+    expect(done.verify.lastReport?.status).toBe("PASSED");
+    expect(done.blocks.some((b) => b.kind === "verifyReport")).toBe(true);
   });
 });

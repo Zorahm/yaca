@@ -11,18 +11,23 @@
 
 import { describe, expect, it } from "vitest";
 
-import type { ProviderSpec } from "../../core/client";
+import type { OpenRouterEndpoint, ProviderSpec } from "../../core/client";
+import { isOfficialUrl } from "../../core/provider";
 import {
   DEFAULT_CONTEXT_MAX,
   DEFAULT_MAX_OUTPUT,
+  collectInferredCatalogs,
   draftFromSpec,
   draftProblems,
   draftToSpec,
   editContext,
   editCache,
+  editDecision,
   editEffort,
   editMaxOutput,
   editPrice,
+  getEffectiveFieldSource,
+  getInferredPriceCatalog,
   hasEdits,
   isEdited,
   mergeAnswer,
@@ -37,9 +42,17 @@ import {
   getModelPriceStatus,
   getModelCapabilities,
   extractVendor,
+  inferVendor,
+  compareModelsByName,
+  endpointPreview,
+  trimVendorPrefix,
   extractDateAlias,
   resetField,
   resetModelToProvider,
+  normalizeOpenRouterRouting,
+  normalizeOpenRouterModelRouting,
+  findIgnoredConflicts,
+  applyOpenRouterEndpoint,
   type ProviderDraft,
   type ProviderModelItem,
 } from "./provider";
@@ -55,6 +68,11 @@ describe("needsKey", () => {
 
   it("is true for the openai defaults", () => {
     expect(needsKey("openai", [])).toBe(true);
+  });
+
+  it("is true for the decision defaults, and false when authorization is emptied", () => {
+    expect(needsKey("decision", [])).toBe(true);
+    expect(needsKey("decision", [{ name: "authorization", value: "" }])).toBe(false);
   });
 
   it("is false when a custom header overrides the key away", () => {
@@ -91,6 +109,14 @@ describe("needsKey", () => {
 describe("mergedHeaders", () => {
   it("lets spec headers replace protocol defaults, not only extend them", () => {
     expect(mergedHeaders("openai", [{ name: "authorization", value: "" }])).toEqual([
+      ["accept", "text/event-stream"],
+      ["authorization", ""],
+      ["content-type", "application/json"],
+    ]);
+  });
+
+  it("overrides protocol defaults case-insensitively", () => {
+    expect(mergedHeaders("openai", [{ name: "Authorization", value: "" }])).toEqual([
       ["accept", "text/event-stream"],
       ["authorization", ""],
       ["content-type", "application/json"],
@@ -398,6 +424,38 @@ describe("model card data parsers and helpers", () => {
     expect(caps).toContain("structured");
   });
 
+  it("previews the endpoint the way the core joins it", () => {
+    expect(endpointPreview("openai", "https://api.openai.com")).toBe("https://api.openai.com/v1/chat/completions");
+    expect(endpointPreview("openai", "https://api.openai.com/v1/")).toBe("https://api.openai.com/v1/chat/completions");
+    expect(endpointPreview("anthropic", "https://api.anthropic.com")).toBe("https://api.anthropic.com/v1/messages");
+    expect(endpointPreview("decision", "https://jev.zorahm.com")).toBe("https://jev.zorahm.com/v1/systemone");
+    expect(endpointPreview("decision", "http://localhost:11434/v1/")).toBe("http://localhost:11434/v1/systemone");
+    expect(endpointPreview("openai", "https://h.example/v1beta/openai")).toBe("https://h.example/v1beta/openai/chat/completions");
+    expect(endpointPreview("openai", "https://v2.example.com")).toBe("https://v2.example.com/v1/chat/completions");
+    expect(endpointPreview("openai", "  ")).toBeNull();
+  });
+
+  it("toggles and preserves a manual Decision flag on an LLM provider model", () => {
+    const edited = editDecision(specModel("jev-in-ollama"), true);
+    expect(edited.decision).toBe(true);
+    expect(isEdited(edited, "decision")).toBe(true);
+    expect(getModelCapabilities(edited)).toContain("decision");
+
+    const merged = mergeAnswer([edited], [specModel("jev-in-ollama")])[0];
+    expect(merged.decision).toBe(true);
+
+    const reset = resetField(merged, "decision");
+    expect(reset.decision).toBeUndefined();
+    expect(isEdited(reset, "decision")).toBe(false);
+  });
+
+  it("trims a repeated vendor prefix regardless of case", () => {
+    expect(trimVendorPrefix("chaoliangUNSW/Jev-Style-2B", "chaoliangunsw/Jev-Style-2B")).toBe("Jev-Style-2B");
+    expect(trimVendorPrefix("unsloth/Qwen", "unsloth/Qwen")).toBe("Qwen");
+    expect(trimVendorPrefix("Qwen", "unsloth/Qwen")).toBe("Qwen");
+    expect(trimVendorPrefix("gpt-4o", "gpt-4o")).toBe("gpt-4o");
+  });
+
   it("extracts vendor and date aliases", () => {
     expect(extractVendor("anthropic/claude-3-opus")).toBe("anthropic");
     expect(extractVendor("gpt-4o")).toBe("");
@@ -411,6 +469,28 @@ describe("model card data parsers and helpers", () => {
       date: "2024-08-06",
     });
     expect(extractDateAlias("qwen3-coder")).toEqual({ base: "qwen3-coder" });
+  });
+
+  it("infers vendor for bare proxy model IDs and sorts naturally by name", () => {
+    expect(inferVendor("anthropic/claude-opus-5.5")).toBe("anthropic");
+    expect(inferVendor("claude-opus-5.5")).toBe("anthropic");
+    expect(inferVendor("cursor-claude-opus-5.5")).toBe("anthropic");
+    expect(inferVendor("gpt-6.3-astra")).toBe("openai");
+    expect(inferVendor("gemini-4-carbon")).toBe("google");
+    expect(inferVendor("grok-4.7")).toBe("x-ai");
+    expect(inferVendor("kimi-k3.1-pro")).toBe("moonshotai");
+    expect(inferVendor("glm-5.4")).toBe("z-ai");
+    expect(inferVendor("minimax-m4")).toBe("minimax");
+    expect(inferVendor("muse-ember-1.1")).toBe("meta");
+    expect(inferVendor("mistral-5-flash")).toBe("mistralai");
+    expect(inferVendor("ergo-1.0")).toBe("amazon");
+
+    const sorted = [
+      { id: "gpt-6.3-astra", displayName: "GPT-6.3 Astra" },
+      { id: "gpt-6.1-terra", displayName: "GPT-6.1 Terra" },
+      { id: "gpt-6.2-sol", displayName: "GPT-6.2 Sol" },
+    ].sort(compareModelsByName);
+    expect(sorted.map((m) => m.id)).toEqual(["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"]);
   });
 
   it("resets overrides back to provider fetched data", () => {
@@ -521,6 +601,182 @@ describe("model card data parsers and helpers", () => {
   });
 });
 
+describe("field provenance and unofficial provider helpers", () => {
+  it("prioritizes manual edits over provider_api, catalog_exact, catalog_inferred, and default", () => {
+    const model: ProviderModelItem = {
+      ...specModel("claude-sonnet-4-5"),
+      fieldSources: {
+        context: { kind: "provider_api" },
+        maxOutput: { kind: "catalog_exact", catalog: "models.dev" },
+        inputPrice: { kind: "catalog_inferred", catalog: "OpenRouter" },
+        outputPrice: { kind: "catalog_inferred", catalog: "OpenRouter" },
+        cacheRead: { kind: "default" },
+      },
+    };
+
+    expect(getEffectiveFieldSource(model, "context")).toEqual({ kind: "provider_api" });
+    expect(getEffectiveFieldSource(model, "maxOutput")).toEqual({
+      kind: "catalog_exact",
+      catalog: "models.dev",
+    });
+    expect(getEffectiveFieldSource(model, "inputPrice")).toEqual({
+      kind: "catalog_inferred",
+      catalog: "OpenRouter",
+    });
+    expect(getEffectiveFieldSource(model, "cacheRead")).toEqual({ kind: "default" });
+
+    // Manual override suppresses catalog_inferred warning for that field only.
+    const inputEdited = editPrice(model, "input", 3);
+    expect(getEffectiveFieldSource(inputEdited, "inputPrice")).toEqual({ kind: "manual" });
+    expect(getEffectiveFieldSource(inputEdited, "outputPrice")).toEqual({
+      kind: "catalog_inferred",
+      catalog: "OpenRouter",
+    });
+    expect(getInferredPriceCatalog(inputEdited)).toBe("OpenRouter");
+
+    // Editing both sides clears the inferred price indicator completely.
+    const bothEdited = editPrice(inputEdited, "output", 15);
+    expect(getEffectiveFieldSource(bothEdited, "outputPrice")).toEqual({ kind: "manual" });
+    expect(getInferredPriceCatalog(bothEdited)).toBeNull();
+  });
+
+  it("falls back cleanly for legacy configs without fieldSources", () => {
+    const legacy: ProviderModelItem = {
+      ...specModel("gpt-4o"),
+      contextSource: "provider_reported",
+      fetched: { contextMax: 128_000, pricing: { input: 2.5, output: 10 } },
+    };
+
+    expect(getEffectiveFieldSource(legacy, "context")).toEqual({ kind: "provider_api" });
+    expect(getEffectiveFieldSource(legacy, "inputPrice")).toEqual({ kind: "provider_api" });
+    expect(getEffectiveFieldSource(legacy, "cacheRead")).toEqual({ kind: "default" });
+    expect(getInferredPriceCatalog(legacy)).toBeNull();
+  });
+
+  it("collects distinct catalogs from unconfirmed catalog_inferred fields only", () => {
+    const m1: ProviderModelItem = {
+      ...specModel("m1"),
+      fieldSources: {
+        context: { kind: "catalog_inferred", catalog: "models.dev" },
+        inputPrice: { kind: "catalog_inferred", catalog: "OpenRouter" },
+      },
+    };
+    const m2: ProviderModelItem = {
+      ...specModel("m2"),
+      fieldSources: {
+        context: { kind: "catalog_exact", catalog: "models.dev" },
+        inputPrice: { kind: "provider_api" },
+      },
+    };
+
+    expect(collectInferredCatalogs([m1, m2])).toEqual(["models.dev", "OpenRouter"]);
+
+    const m1Confirmed = editPrice(editContext(m1, 200_000), "input", 1);
+    expect(collectInferredCatalogs([m1Confirmed, m2])).toEqual([]);
+  });
+
+  it("distinguishes built-in official provider URLs from custom proxy URLs", () => {
+    expect(isOfficialUrl("https://api.openai.com")).toBe(true);
+    expect(isOfficialUrl("https://api.anthropic.com/v1/")).toBe(true);
+    expect(isOfficialUrl("https://openrouter.ai/api/v1")).toBe(true);
+    expect(isOfficialUrl("https://generativelanguage.googleapis.com/v1beta/openai")).toBe(true);
+    expect(isOfficialUrl("https://api.tokenator.example/v1")).toBe(false);
+    expect(isOfficialUrl("http://localhost:11434")).toBe(false);
+  });
+});
+
+describe("OpenRouter provider routing helpers", () => {
+  it("drops default global routing and trims/deduplicates ignored provider slugs", () => {
+    expect(normalizeOpenRouterRouting(undefined)).toBeUndefined();
+    expect(
+      normalizeOpenRouterRouting({
+        sort: "auto",
+        denyDataCollection: false,
+        zdr: false,
+        ignore: ["  ", ""],
+      }),
+    ).toBeUndefined();
+
+    expect(
+      normalizeOpenRouterRouting({
+        sort: "price",
+        denyDataCollection: true,
+        zdr: false,
+        ignore: [" DeepInfra ", "together", "deepinfra", ""],
+      }),
+    ).toEqual({
+      sort: "price",
+      denyDataCollection: true,
+      zdr: false,
+      ignore: ["DeepInfra", "together"],
+    });
+  });
+
+  it("normalizes per-model routing and preserves explicit allowFallbacks=false", () => {
+    expect(normalizeOpenRouterModelRouting({ providers: [" "], allowFallbacks: true })).toBeUndefined();
+    expect(
+      normalizeOpenRouterModelRouting({
+        providers: [" Anthropic ", "anthropic", "google-vertex"],
+        allowFallbacks: false,
+      }),
+    ).toEqual({
+      providers: ["Anthropic", "google-vertex"],
+      allowFallbacks: false,
+    });
+  });
+
+  it("detects case-insensitive conflicts between selected providers and global ignore list", () => {
+    expect(findIgnoredConflicts(["Anthropic", "DeepInfra"], ["deepinfra", "together"])).toEqual([
+      "DeepInfra",
+    ]);
+    expect(findIgnoredConflicts(["Anthropic"], ["together"])).toEqual([]);
+  });
+
+  it("applies pinned endpoint pricing and context without overwriting manual overrides", () => {
+    const base: ProviderModelItem = {
+      ...specModel("anthropic/claude-sonnet-4.5"),
+      contextMax: 200_000,
+      maxOutput: 16_000,
+      pricing: { input: 3, output: 15 },
+      cacheRead: 0.3,
+    };
+    const edited = editPrice(editContext(base, 150_000), "input", 4.5);
+    const endpoint: OpenRouterEndpoint = {
+      name: "Anthropic | claude-sonnet-4.5",
+      providerName: "Anthropic",
+      tag: "anthropic",
+      quantization: "fp16",
+      contextLength: 1_000_000,
+      maxCompletionTokens: 64_000,
+      pricing: { input: 2.5, output: 12, cacheRead: 0.25, cacheWrite: 3.125 },
+    };
+
+    const applied = applyOpenRouterEndpoint(edited, endpoint);
+    expect(applied.contextMax).toBe(150_000);
+    expect(applied.maxOutput).toBe(64_000);
+    expect(applied.pricing).toEqual({ input: 4.5, output: 12 });
+    expect(applied.cacheRead).toBe(0.25);
+    expect(applied.cacheWrite).toBe(3.125);
+    expect(applied.fetched?.contextMax).toBe(1_000_000);
+    expect(applied.fetched?.pricing?.input).toBe(2.5);
+  });
+
+  it("preserves per-model openrouterRouting across provider catalog refreshes", () => {
+    const saved: ProviderModelItem = {
+      ...specModel("anthropic/claude-sonnet-4.5"),
+      openrouterRouting: { providers: ["anthropic"], allowFallbacks: false },
+    };
+    const fresh: ProviderModelItem = {
+      ...specModel("anthropic/claude-sonnet-4.5"),
+      contextMax: 1_000_000,
+    };
+
+    const merged = mergeAnswer([saved], [fresh])[0];
+    expect(merged.contextMax).toBe(1_000_000);
+    expect(merged.openrouterRouting).toEqual({ providers: ["anthropic"], allowFallbacks: false });
+  });
+});
+
 /** One row with nothing stated about it, for the helpers above. */
 function specModel(id: string): ProviderModelItem {
   return {
@@ -539,3 +795,4 @@ function specModel(id: string): ProviderModelItem {
     enabled: true,
   };
 }
+

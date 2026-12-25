@@ -23,6 +23,7 @@ import {
   bottomGap,
   canScroll,
   followTarget,
+  shiftCommandedForViewport,
   shouldHold,
   shouldStick,
   STICK_PX,
@@ -110,6 +111,35 @@ describe("shouldHold", () => {
     // under the stick margin: the tail is in view and the feed may keep
     // following.
     expect(shouldHold(state(4860, 5440), 5000 + 240)).toBe(true);
+  });
+
+  it("holds when the viewport grows and clamps scrollTop downward", () => {
+    // Composer shrank by 120px (e.g. exiting/clearing input): viewport grew
+    // from 600 to 720, browser clamped offset from 4000 to 3880, and an
+    // unmeasured older item simultaneously expanded scrollSize from 4600 to 5200.
+    const adjusted = shiftCommandedForViewport(4000, 600, 720);
+    expect(adjusted).toBe(3880);
+    expect(
+      shouldHold({ offset: 3880, scrollSize: 5200, viewportSize: 720 }, adjusted),
+    ).toBe(true);
+    // Genuine upward scroll past the adjusted anchor still releases.
+    expect(
+      shouldHold({ offset: 3700, scrollSize: 5200, viewportSize: 720 }, adjusted),
+    ).toBe(false);
+  });
+
+  it("holds when the scrollable tail shrinks below the previous command", () => {
+    // Live row unmounted, dropping max offset from 4000 to 3960.
+    expect(shouldHold(state(3960, 3960 + VIEWPORT), 4000)).toBe(true);
+  });
+
+  it("never releases on involuntary scroll events without a user scroll gesture", () => {
+    // Panel tab switch widens/narrows the feed, causing virtua to reflow item
+    // heights and shift scrollTop far away from the old commanded spot. Without
+    // a user scroll gesture (`userDriven = false`), the pin must stay held.
+    expect(shouldHold(state(2400, 9000), 8400, undefined, false)).toBe(true);
+    // The exact same reading during an active scrollbar/touch drag releases.
+    expect(shouldHold(state(2400, 9000), 8400, undefined, true)).toBe(false);
   });
 });
 

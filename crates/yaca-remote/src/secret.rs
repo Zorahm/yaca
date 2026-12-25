@@ -13,7 +13,15 @@ use crate::error::Error;
 pub(crate) fn random_token(bytes: usize) -> Result<String, Error> {
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf).map_err(|e| Error::Random(e.to_string()))?;
-    Ok(URL_SAFE_NO_PAD.encode(buf))
+    let encoded = URL_SAFE_NO_PAD.encode(&buf);
+    for b in &mut buf {
+        // SAFETY: `b` points to valid initialized element inside `buf`.
+        unsafe {
+            std::ptr::write_volatile(b, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    Ok(encoded)
 }
 
 /// Equality without an early exit, so the time taken does not reveal how many
@@ -23,7 +31,10 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    let diff = a.iter().zip(b).fold(0u8, |acc, (&x, &y)| {
+        std::hint::black_box(acc | (std::hint::black_box(x) ^ std::hint::black_box(y)))
+    });
+    std::hint::black_box(diff) == 0
 }
 
 /// Used for the certificate fingerprint and for hashing device tokens, which

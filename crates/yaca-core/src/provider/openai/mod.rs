@@ -15,11 +15,14 @@ mod body;
 mod events;
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use super::cloud;
 use super::http;
 use super::registry::ProviderSpec;
+use super::vertex_pacer::{self, PermitStream, VertexPacer};
 use super::{Provider, ProviderRequest, ProviderStream};
 use crate::error::ProviderError;
 use body::MaxField;
@@ -29,6 +32,9 @@ pub struct OpenAiProvider {
     spec: ProviderSpec,
     key: Option<String>,
     deepseek: bool,
+    cloud_kind: Option<cloud::RequestKind>,
+    /// Shared adaptive rate pacer — populated ONLY for Google Vertex endpoints.
+    vertex_pacer: Option<Arc<VertexPacer>>,
     /// Whether the provider asked for `max_completion_tokens` instead of `max_tokens`.
     ///
     /// It lives on the provider, not in the description: this is a property of the model, not of
@@ -49,11 +55,16 @@ impl OpenAiProvider {
             .read_timeout(http::STREAM_IDLE_TIMEOUT)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let cloud_kind = cloud::request_kind(&spec);
+        let vertex_pacer =
+            vertex_pacer::is_vertex_provider(&spec).then(|| vertex_pacer::pacer_for(&spec));
         OpenAiProvider {
             http,
             spec,
             key,
             deepseek,
+            cloud_kind,
+            vertex_pacer,
             completion_tokens: AtomicBool::new(false),
         }
     }
@@ -73,17 +84,56 @@ impl OpenAiProvider {
     ) -> Result<ProviderStream, ProviderError> {
         let headers = http::header_map(&self.spec, self.key.as_deref())?;
 
+        let openrouter_provider = if super::openrouter::is_openrouter_spec(&self.spec) {
+            let model_routing = self
+                .spec
+                .model(&req.model)
+                .and_then(|m| m.openrouter_routing.as_ref());
+            super::openrouter::build_provider_param(
+                self.spec.openrouter_routing.as_ref(),
+                model_routing,
+            )
+        } else {
+            None
+        };
+
+        let permit = match &self.vertex_pacer {
+            Some(pacer) => Some(pacer.acquire(None).await?),
+            None => None,
+        };
+
         let resp = self
             .http
             .post(self.spec.api("/chat/completions"))
             .headers(headers)
-            .json(&body::build_body(req, max_field, self.deepseek))
+            .json(&body::build_body(
+                req,
+                max_field,
+                self.deepseek,
+                self.cloud_kind.as_ref(),
+                openrouter_provider,
+            ))
             .send()
             .await
             .map_err(http::network_error)?;
 
-        let resp = http::check_status(resp, &self.spec, self.key.as_deref()).await?;
-        Ok(http::pump(resp, events::Decoder::default()))
+        let resp = match http::check_status(resp, &self.spec, self.key.as_deref()).await {
+            Ok(resp) => resp,
+            Err(err) => {
+                // Always drop the concurrency permit before returning so a retry
+                // wait never holds a slot.
+                drop(permit);
+                return Err(err);
+            }
+        };
+        if let Some(pacer) = &self.vertex_pacer {
+            pacer.on_success();
+        }
+        let stream = http::pump(resp, events::Decoder::default());
+        Ok(match permit {
+            Some(permit) => Box::pin(PermitStream::new(stream, permit)),
+            None => stream,
+        })
     }
 }
 
@@ -123,6 +173,12 @@ impl Provider for OpenAiProvider {
                 self.post(&req, MaxField::MaxCompletionTokens).await
             }
             other => other,
+        }
+    }
+
+    fn on_rate_limit(&self, backoff: std::time::Duration) {
+        if let Some(pacer) = &self.vertex_pacer {
+            pacer.on_rate_limit(backoff);
         }
     }
 }

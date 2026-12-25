@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Yaca
+Comment=Yaca desktop application
+Exec=yaca-desktop
+Icon=yaca-desktop
+Terminal=false
+Categories=Development;Utility;
+StartupWMClass=yaca-desktop

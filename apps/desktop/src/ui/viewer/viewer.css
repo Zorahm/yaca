@@ -64,11 +64,11 @@
 }
 
 .viewer-stage[data-bg="dark"] {
-  background: rgb(18 21 24);
+  background: var(--stage-dark-bg);
 }
 
 .viewer-stage[data-bg="light"] {
-  background: rgb(244 246 245);
+  background: var(--stage-light-bg);
 }
 
 .viewer-stage[data-bg="checker"] {
@@ -83,11 +83,11 @@
 }
 
 .viewer-stage[data-bg="dark"] .viewer-note {
-  color: rgb(231 235 233);
+  color: var(--stage-dark-ink);
 }
 
 .viewer-stage[data-bg="light"] .viewer-note {
-  color: rgb(27 32 36);
+  color: var(--stage-light-ink);
 }
 
 .viewer-image {
@@ -249,7 +249,7 @@
   color: var(--err);
 }
 
-/* --- picture in an expanded `ReadImage` row ----------------------------- */
+/* --- picture in an expanded image-read row ------------------------------ */
 
 .thumb {
   display: block;

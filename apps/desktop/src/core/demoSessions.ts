@@ -111,6 +111,7 @@ function seeded(): SessionMeta[] {
     tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 },
     files: seed.files,
     forkedFrom: null,
+    pinned: false,
   }));
 }
 
@@ -127,9 +128,11 @@ function find(project: string, id: SessionId): SessionMeta | undefined {
 }
 
 export const demoSessions = {
-  /** Freshest first, as the store returns them. */
+  /** Pinned first, then freshest, as the store returns them. */
   list(project: string): SessionMeta[] {
-    return [...of(project)].sort((a, b) => b.updatedAt - a.updatedAt);
+    return [...of(project)].sort(
+      (a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt,
+    );
   },
 
   /** By title and by the paths a session changed: there are no messages here. */
@@ -152,6 +155,11 @@ export const demoSessions = {
     if (session) Object.assign(session, { title, titleCustom: true });
   },
 
+  setPinned(project: string, id: SessionId, pinned: boolean): void {
+    const session = find(project, id);
+    if (session) Object.assign(session, { pinned });
+  },
+
   remove(project: string, id: SessionId): void {
     store.set(
       project,
@@ -169,6 +177,7 @@ export const demoSessions = {
       createdAt: now,
       updatedAt: now,
       forkedFrom: source.id,
+      pinned: false,
     };
     nextCopy += 1;
     store.set(project, [...of(project), copy]);

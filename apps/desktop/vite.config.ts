@@ -1,6 +1,75 @@
+import { readFileSync, existsSync } from "node:fs";
+import { resolve } from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import type { Plugin } from "postcss";
+import type { Plugin as VitePlugin } from "vite";
+
+const DEVICONS_VIRTUAL_ID = "virtual:devicons-index";
+const DEVICONS_RESOLVED_ID = `\0${DEVICONS_VIRTUAL_ID}`;
+const DARK_FILLS = new Set([
+  "#000",
+  "#000000",
+  "#111",
+  "#111111",
+  "#181818",
+  "#1a1a1a",
+  "#222",
+  "#222222",
+  "#333",
+  "#333333",
+  "black",
+  "currentcolor",
+]);
+
+/**
+ * Exposes all export names from `@dev.icons/react` without bundling 5 MB of
+ * SVGs into the main chunk. Also detects dark/black-only marks so dark themes
+ * automatically fall back to `@dev.icons/react/mono` (`currentColor`).
+ */
+const deviconsIndex: VitePlugin = {
+  name: "yaca-devicons-index",
+  resolveId(id) {
+    if (id === DEVICONS_VIRTUAL_ID) return DEVICONS_RESOLVED_ID;
+  },
+  load(id) {
+    if (id !== DEVICONS_RESOLVED_ID) return;
+    const pkgDir = resolve(__dirname, "node_modules/@dev.icons/react/dist");
+    const indexSrc = readFileSync(resolve(pkgDir, "index.mjs"), "utf8");
+    const names = [
+      ...new Set(
+        [...indexSrc.matchAll(/export\s*\{([^}]+)\}/g)].flatMap((match) =>
+          match[1]
+            .split(",")
+            .map((part) => part.trim().split(/\s+as\s+/).pop()?.trim() ?? "")
+            .filter(Boolean),
+        ),
+      ),
+    ];
+
+    const darkOnly: string[] = [];
+    for (const name of names) {
+      const iconFile = resolve(pkgDir, "ssr", `${name}.mjs`);
+      if (!existsSync(iconFile)) continue;
+      const src = readFileSync(iconFile, "utf8");
+      const colors = [
+        ...new Set(
+          [...src.matchAll(/(?:fill|stroke|stopColor):\s*"([^"]+)"/g)].map((m) =>
+            m[1].toLowerCase(),
+          ),
+        ),
+      ].filter((c) => c !== "none" && !c.startsWith("url("));
+      if (colors.length === 0 || colors.every((c) => DARK_FILLS.has(c))) {
+        darkOnly.push(name);
+      }
+    }
+
+    return [
+      `export const DEVICON_EXPORTS = ${JSON.stringify(names)};`,
+      `export const DARK_ONLY_DEVICONS = ${JSON.stringify(darkOnly)};`,
+    ].join("\n");
+  },
+};
 
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
@@ -33,7 +102,7 @@ const hoverOnly: Plugin = {
 
 // https://vite.dev/config/
 export default defineConfig(async () => ({
-  plugins: [react()],
+  plugins: [react(), deviconsIndex],
 
   css: {
     postcss: { plugins: [hoverOnly] },

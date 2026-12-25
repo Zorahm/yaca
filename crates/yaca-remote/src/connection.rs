@@ -8,7 +8,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use rustls::ServerConfig;
@@ -24,6 +24,7 @@ use crate::attach::Attachments;
 use crate::chats::ChatsWatch;
 use crate::error::Error;
 use crate::handshake;
+use crate::protocol::DeviceId;
 use crate::reader;
 use crate::shared::Shared;
 use crate::writer::{self, Outbox};
@@ -41,6 +42,7 @@ const MAX_MESSAGE_BYTES: usize = 1 << 20;
 #[derive(Clone)]
 pub(crate) struct Conn {
     pub(crate) shared: Arc<Shared>,
+    pub(crate) device: DeviceId,
     pub(crate) outbox: Outbox,
     /// Cancelled when the connection ends, or when its device is revoked.
     pub(crate) token: CancellationToken,
@@ -69,11 +71,12 @@ async fn run(socket: TcpStream, peer: SocketAddr, shared: &Arc<Shared>, token: &
             return;
         }
         Err(_) => {
+            shared.limiter.record(peer.ip(), Instant::now());
             tracing::debug!(%peer, "connection timed out before the websocket opened");
             return;
         }
     };
-    let Some(_live) = handshake::run(&mut ws, shared, peer.ip(), token).await else {
+    let Some(live) = handshake::run(&mut ws, shared, peer.ip(), token).await else {
         return;
     };
 
@@ -81,6 +84,7 @@ async fn run(socket: TcpStream, peer: SocketAddr, shared: &Arc<Shared>, token: &
     let (outbox, messages) = writer::channel();
     let conn = Conn {
         shared: Arc::clone(shared),
+        device: live.device.clone(),
         outbox,
         token: token.clone(),
         attachments: Arc::default(),

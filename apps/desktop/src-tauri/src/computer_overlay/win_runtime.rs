@@ -7,12 +7,14 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -25,17 +27,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_CONTROL, VK_ESCAPE, VK_F12, VK_LBUTTON, VK_MENU, VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW,
-    KillTimer, LoadCursorW, PostMessageW, RegisterClassW, SetCursor, SetTimer, SetWindowPos,
-    SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx,
-    EVENT_OBJECT_LOCATIONCHANGE, HHOOK, HMENU, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
-    KBDLLHOOKSTRUCT, LLKHF_INJECTED, MA_NOACTIVATE, MSG, OBJID_WINDOW, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WH_KEYBOARD_LL,
-    WINEVENT_OUTOFCONTEXT, WM_APP, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_SETCURSOR, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GetCursorPos, GetMessageExtraInfo, GetMessageW, KillTimer, LoadCursorW, PostMessageW,
+    PostQuitMessage, RegisterClassW, SetCursor, SetTimer, SetWindowPos, SetWindowsHookExW,
+    ShowWindow, TranslateMessage, UnhookWindowsHookEx, EVENT_OBJECT_LOCATIONCHANGE, HHOOK, HMENU,
+    HWND_TOPMOST, IDC_ARROW, IDC_HAND, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MA_NOACTIVATE, MSG,
+    OBJID_WINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOWNOACTIVATE, WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CAPTURECHANGED,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_SETCURSOR,
+    WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
-use yaca_core::computer::{Point, Rect};
+use yaca_core::computer::{Point, Rect, YACA_INPUT_EXTRA_INFO};
 use yaca_core::permission::PermissionAnswer;
 
 use super::glow::{
@@ -48,7 +51,7 @@ use super::win_bar::{
 use super::win_d2d::{
     monitor_for_point, monitor_for_rect, move_strips_atomically, primary_monitor,
     resolve_target_frame, set_capture_excluded, show_strips_atomically, z_order_above_target,
-    D2dContext, LayeredSurface,
+    D2dContext, LayeredSurface, PaintResult,
 };
 use super::win_prompt::{
     draw_prompt, PromptAction, PromptLayout, PROMPT_BODY_W_DIP, PROMPT_SHADOW_DIP,
@@ -59,7 +62,20 @@ use crate::prefs::OverlayBarDock;
 pub const SUPPORTED: bool = true;
 
 const WM_APP_WAKE: u32 = WM_APP + 17;
+const WM_APP_DISMISS_POPUPS: u32 = WM_APP + 18;
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const HOOK_PHASE_IDLE: u8 = 0;
+const HOOK_PHASE_ACTIVE: u8 = 1;
+const HOOK_PHASE_STOPPED: u8 = 2;
+
+struct HookShared {
+    phase: Arc<AtomicU8>,
+    wake_hwnd: Arc<AtomicUsize>,
+    on_stop: Arc<dyn Fn(bool) + Send + Sync>,
+    on_dismiss: Arc<dyn Fn() + Send + Sync>,
+}
+
+static HOOK_SHARED: RwLock<Option<Arc<HookShared>>> = RwLock::new(None);
 const TIMER_ID: usize = 1;
 const FRAME_MS: u32 = 16; // ~60 fps for smooth fade, aim easing, and click ripples; stopped when idle.
 const COMPOSE_INTERVAL_MS: u128 = 32; // ~30 fps for slow aurora drift to keep CPU low.
@@ -70,6 +86,7 @@ enum RuntimeMsg {
     Command(OverlayCommand),
     SetCaptureExcluded(bool, Arc<(Mutex<bool>, Condvar)>),
     AvoidInput(Point, Arc<(Mutex<bool>, Condvar)>),
+    Shutdown(Arc<(Mutex<bool>, Condvar)>),
 }
 
 struct SharedQueue {
@@ -98,18 +115,39 @@ pub struct PlatformRuntime {
 }
 
 impl PlatformRuntime {
-    pub fn start(callbacks: OverlayCallbacks) -> Self {
+    pub fn start(callbacks: OverlayCallbacks, kb_hook_active: Arc<AtomicBool>) -> Self {
         let queue = Arc::new(SharedQueue {
             items: Mutex::new(VecDeque::new()),
             wake_hwnd: Mutex::new(None),
         });
+        let hook_phase = Arc::new(AtomicU8::new(HOOK_PHASE_IDLE));
+        let wake_hwnd_atomic = Arc::new(AtomicUsize::new(0));
+        let shared = Arc::new(HookShared {
+            phase: hook_phase.clone(),
+            wake_hwnd: wake_hwnd_atomic.clone(),
+            on_stop: callbacks.on_stop.clone(),
+            on_dismiss: callbacks.on_dismiss.clone(),
+        });
+        if let Ok(mut guard) = HOOK_SHARED.write() {
+            *guard = Some(shared);
+        }
+
         let q_thread = queue.clone();
         let ready = Arc::new((Mutex::new(false), Condvar::new()));
         let ready_thread = ready.clone();
 
         let _ = thread::Builder::new()
             .name("yaca-computer-overlay".into())
-            .spawn(move || run_overlay_thread(q_thread, callbacks, ready_thread));
+            .spawn(move || {
+                run_overlay_thread(
+                    q_thread,
+                    callbacks,
+                    ready_thread,
+                    kb_hook_active,
+                    hook_phase,
+                    wake_hwnd_atomic,
+                )
+            });
 
         // Wait briefly for the overlay HWND to register so early commands wake cleanly.
         let (lock, cvar) = &*ready;
@@ -138,6 +176,14 @@ impl PlatformRuntime {
         let (lock, cvar) = &*ack;
         let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let _ = cvar.wait_timeout_while(guard, Duration::from_millis(120), |done| !*done);
+    }
+
+    pub fn shutdown(&self) {
+        let ack = Arc::new((Mutex::new(false), Condvar::new()));
+        self.queue.push(RuntimeMsg::Shutdown(ack.clone()));
+        let (lock, cvar) = &*ack;
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = cvar.wait_timeout_while(guard, Duration::from_millis(250), |done| !*done);
     }
 }
 
@@ -201,6 +247,23 @@ struct OverlayThread {
     ripple: Option<RippleAnim>,
     kb_hook: Option<HHOOK>,
     loc_hook: Option<HWINEVENTHOOK>,
+    kb_hook_active: Arc<AtomicBool>,
+    hook_phase: Arc<AtomicU8>,
+    deferred: Vec<Box<dyn FnOnce()>>,
+}
+
+impl Drop for OverlayThread {
+    fn drop(&mut self) {
+        self.uninstall_keyboard_hook();
+        self.uninstall_location_hook();
+        unsafe {
+            for hwnd in self.all_hwnds() {
+                if !hwnd.0.is_null() {
+                    let _ = DestroyWindow(hwnd);
+                }
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -208,24 +271,47 @@ thread_local! {
 }
 
 fn with_state<R>(f: impl FnOnce(&mut OverlayThread) -> R) -> Option<R> {
-    THREAD_STATE.with(|cell| cell.borrow_mut().as_mut().map(f))
+    let (res, deferred) = THREAD_STATE.with(|cell| {
+        let Ok(mut guard) = cell.try_borrow_mut() else {
+            return (None, Vec::new());
+        };
+        let Some(state) = guard.as_mut() else {
+            return (None, Vec::new());
+        };
+        let out = f(state);
+        let deferred = std::mem::take(&mut state.deferred);
+        (Some(out), deferred)
+    });
+    for job in deferred {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+    }
+    res
 }
 
 fn run_overlay_thread(
     queue: Arc<SharedQueue>,
     callbacks: OverlayCallbacks,
     ready: Arc<(Mutex<bool>, Condvar)>,
+    kb_hook_active: Arc<AtomicBool>,
+    hook_phase: Arc<AtomicU8>,
+    wake_hwnd_atomic: Arc<AtomicUsize>,
 ) {
     unsafe {
         let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 
-    let created = create_overlay_state(queue.clone(), callbacks);
+    let created = create_overlay_state(
+        queue.clone(),
+        callbacks,
+        kb_hook_active.clone(),
+        hook_phase.clone(),
+    );
     let wake_hwnd = created.as_ref().map(|s| s.bar_hwnd.0 as usize);
 
     if let Some(state) = created {
         *queue.wake_hwnd.lock().unwrap_or_else(|e| e.into_inner()) = wake_hwnd;
+        wake_hwnd_atomic.store(wake_hwnd.unwrap_or(0), Ordering::Release);
         THREAD_STATE.with(|cell| {
             *cell.borrow_mut() = Some(state);
         });
@@ -238,6 +324,7 @@ fn run_overlay_thread(
     }
 
     if wake_hwnd.is_none() {
+        kb_hook_active.store(false, Ordering::Release);
         unsafe { CoUninitialize() };
         return;
     }
@@ -247,24 +334,47 @@ fn run_overlay_thread(
 
     unsafe {
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
     }
 
+    *queue.wake_hwnd.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    wake_hwnd_atomic.store(0, Ordering::Release);
+    hook_phase.store(HOOK_PHASE_IDLE, Ordering::Release);
     THREAD_STATE.with(|cell| {
-        if let Some(mut state) = cell.borrow_mut().take() {
-            state.uninstall_keyboard_hook();
-            state.uninstall_location_hook();
-        }
+        drop(cell.borrow_mut().take());
     });
+    kb_hook_active.store(false, Ordering::Release);
     unsafe { CoUninitialize() };
+}
+
+struct PartialHwnds(Vec<HWND>);
+
+impl PartialHwnds {
+    fn disarm(mut self) {
+        self.0.clear();
+    }
+}
+
+impl Drop for PartialHwnds {
+    fn drop(&mut self) {
+        unsafe {
+            for hwnd in self.0.drain(..) {
+                if !hwnd.0.is_null() {
+                    let _ = DestroyWindow(hwnd);
+                }
+            }
+        }
+    }
 }
 
 fn create_overlay_state(
     queue: Arc<SharedQueue>,
     callbacks: OverlayCallbacks,
+    kb_hook_active: Arc<AtomicBool>,
+    hook_phase: Arc<AtomicU8>,
 ) -> Option<OverlayThread> {
     unsafe {
         let hinst = GetModuleHandleW(None).ok()?;
@@ -319,7 +429,8 @@ fn create_overlay_state(
             | WS_EX_NOACTIVATE;
         let hud_ex = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
 
-        let make = |cls: PCWSTR, ex| -> Option<HWND> {
+        let mut partial = PartialHwnds(Vec::with_capacity(8));
+        let mut make = |cls: PCWSTR, ex| -> Option<HWND> {
             let hwnd = CreateWindowExW(
                 ex,
                 cls,
@@ -336,6 +447,7 @@ fn create_overlay_state(
             )
             .ok()?;
             set_capture_excluded(hwnd, true);
+            partial.0.push(hwnd);
             Some(hwnd)
         };
 
@@ -349,6 +461,7 @@ fn create_overlay_state(
         let bar_hwnd = make(bar_cls, hud_ex)?;
         let menu_hwnd = make(menu_cls, hud_ex)?;
         let prompt_hwnd = make(prompt_cls, hud_ex)?;
+        partial.disarm();
 
         let config = OverlayConfig::from(&crate::prefs::Preferences::default());
         let style = config.style;
@@ -359,6 +472,7 @@ fn create_overlay_state(
             target_bounds: None,
             aim_point: None,
             pending_approval: None,
+            background_driver: false,
             config,
             labels: OverlayLabels::default(),
         };
@@ -424,6 +538,9 @@ fn create_overlay_state(
             ripple: None,
             kb_hook: None,
             loc_hook: None,
+            kb_hook_active,
+            hook_phase,
+            deferred: Vec::new(),
         })
     }
 }
@@ -467,6 +584,17 @@ impl OverlayThread {
                     *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
                     cvar.notify_all();
                 }
+                RuntimeMsg::Shutdown(ack) => {
+                    self.uninstall_keyboard_hook();
+                    self.uninstall_location_hook();
+                    unsafe {
+                        PostQuitMessage(0);
+                    }
+                    let (lock, cvar) = &*ack;
+                    *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                    cvar.notify_all();
+                    break;
+                }
             }
         }
     }
@@ -483,6 +611,12 @@ impl OverlayThread {
             self.snapshot.config.show_in_recordings != next.config.show_in_recordings;
 
         self.snapshot = next;
+        let phase_code = match self.snapshot.phase {
+            OverlayPhase::Idle => HOOK_PHASE_IDLE,
+            OverlayPhase::Stopped => HOOK_PHASE_STOPPED,
+            OverlayPhase::Working | OverlayPhase::WaitingApproval => HOOK_PHASE_ACTIVE,
+        };
+        self.hook_phase.store(phase_code, Ordering::Release);
 
         if style_changed {
             self.glow_ramp = GlowRamp::for_style(self.snapshot.config.style, self.snapshot.phase);
@@ -509,7 +643,11 @@ impl OverlayThread {
             self.bar_displaced = None;
         } else {
             self.install_keyboard_hook();
-            self.install_location_hook();
+            if !self.snapshot.background_driver && self.snapshot.config.glow {
+                self.install_location_hook();
+            } else {
+                self.uninstall_location_hook();
+            }
             if self.snapshot.config.bar {
                 self.render_and_show_bar();
                 if self.menu_visible {
@@ -532,7 +670,12 @@ impl OverlayThread {
     }
 
     fn apply_capture_affinity(&self) {
-        let excluded = self.capture_override_excluded || !self.snapshot.config.show_in_recordings;
+        // In `background_driver` mode Yaca has no BeforeCapture/AfterCapture
+        // hook with `cua-driver`, so keep the bar capture-excluded to prevent
+        // it from appearing inside `cua-driver` screenshots.
+        let excluded = self.capture_override_excluded
+            || self.snapshot.background_driver
+            || !self.snapshot.config.show_in_recordings;
         for hwnd in self.all_hwnds() {
             // The permission approval card must never appear in screenshots or
             // recordings so the agent cannot inspect or click its own prompt.
@@ -547,6 +690,7 @@ impl OverlayThread {
 
     fn install_keyboard_hook(&mut self) {
         if self.kb_hook.is_some() {
+            self.kb_hook_active.store(true, Ordering::Release);
             return;
         }
         unsafe {
@@ -558,11 +702,15 @@ impl OverlayThread {
                 0,
             ) {
                 self.kb_hook = Some(hook);
+                self.kb_hook_active.store(true, Ordering::Release);
+            } else {
+                self.kb_hook_active.store(false, Ordering::Release);
             }
         }
     }
 
     fn uninstall_keyboard_hook(&mut self) {
+        self.kb_hook_active.store(false, Ordering::Release);
         if let Some(hook) = self.kb_hook.take() {
             unsafe {
                 let _ = UnhookWindowsHookEx(hook);
@@ -634,6 +782,18 @@ impl OverlayThread {
             return;
         }
         let (_, work, scale) = monitor_for_rect(self.bar_rect);
+        if self.menu_visible && !self.menu_rect.is_empty() {
+            let margin = (20.0 * scale).round() as i32;
+            let expanded = Rect {
+                x: self.menu_rect.x - margin,
+                y: self.menu_rect.y - margin,
+                width: self.menu_rect.width.saturating_add((margin * 2) as u32),
+                height: self.menu_rect.height.saturating_add((margin * 2) as u32),
+            };
+            if point_in_rect(pt.x, pt.y, expanded) {
+                self.close_menu();
+            }
+        }
         let pad = (BAR_SHADOW_DIP * scale).round() as i32;
         let visible_body = Rect {
             x: self.bar_rect.x + pad,
@@ -667,7 +827,8 @@ impl OverlayThread {
         }
 
         let prev_alpha = self.glow_alpha;
-        let want_glow = self.snapshot.config.glow
+        let want_glow = !self.snapshot.background_driver
+            && self.snapshot.config.glow
             && matches!(
                 self.snapshot.phase,
                 OverlayPhase::Working | OverlayPhase::WaitingApproval
@@ -920,12 +1081,13 @@ impl OverlayThread {
         let (_, _, scale) = monitor_for_point(anim.point);
         let size = (RIPPLE_SIZE_DIP * scale).round().max(16.0) as u32;
         let style = self.snapshot.config.style;
-        let ok = if let Some(d2d) = &self.d2d {
-            self.ripple_surface
-                .paint_d2d(d2d, size, size, |rt| draw_ripple(rt, size, progress, style, scale))
-        } else {
-            false
-        };
+        let ok = paint_surface_with_d2d(
+            &mut self.d2d,
+            &mut self.ripple_surface,
+            size,
+            size,
+            |rt, _| draw_ripple(rt, size, progress, style, scale),
+        );
         if ok {
             let x = anim.point.x - (size as i32) / 2;
             let y = anim.point.y - (size as i32) / 2;
@@ -998,17 +1160,17 @@ impl OverlayThread {
         let pressed = self.bar_pressed;
         let menu_open = self.menu_visible;
 
-        let ok = if let Some(d2d) = &self.d2d {
-            self.bar_surface
-                .paint_d2d(d2d, metrics.total_w, metrics.total_h, |rt| {
-                    draw_bar(
-                        rt, d2d, &metrics, phase, &detail, style, &labels, hover, pressed,
-                        menu_open,
-                    );
-                })
-        } else {
-            false
-        };
+        let ok = paint_surface_with_d2d(
+            &mut self.d2d,
+            &mut self.bar_surface,
+            metrics.total_w,
+            metrics.total_h,
+            |rt, d2d| {
+                draw_bar(
+                    rt, d2d, &metrics, phase, &detail, style, &labels, hover, pressed, menu_open,
+                );
+            },
+        );
 
         if ok {
             self.bar_surface
@@ -1084,6 +1246,7 @@ impl OverlayThread {
             &self.snapshot.config,
             &self.snapshot.labels,
             scale,
+            self.snapshot.background_driver,
         );
 
         let bar_pad = (BAR_SHADOW_DIP * scale).round() as i32;
@@ -1114,14 +1277,15 @@ impl OverlayThread {
 
         let hover = self.menu_hover;
         let pressed = self.menu_pressed;
-        let ok = if let Some(d2d) = &self.d2d {
-            self.menu_surface
-                .paint_d2d(d2d, layout.total_w, layout.total_h, |rt| {
-                    draw_menu(rt, d2d, &layout, hover, pressed);
-                })
-        } else {
-            false
-        };
+        let ok = paint_surface_with_d2d(
+            &mut self.d2d,
+            &mut self.menu_surface,
+            layout.total_w,
+            layout.total_h,
+            |rt, d2d| {
+                draw_menu(rt, d2d, &layout, hover, pressed);
+            },
+        );
 
         self.menu_layout = Some(layout);
 
@@ -1143,6 +1307,11 @@ impl OverlayThread {
         }
     }
 
+    fn defer_update_config(&mut self, mutate: super::PrefsMutator) {
+        let cb = self.callbacks.on_update_config.clone();
+        self.deferred.push(Box::new(move || cb(mutate)));
+    }
+
     fn execute_menu_action(&mut self, action: MenuAction) {
         match action {
             MenuAction::BackToMain => {
@@ -1157,47 +1326,52 @@ impl OverlayThread {
                 self.menu_pressed = None;
                 self.render_and_show_menu();
             }
-            MenuAction::ToggleGlow => {
+            MenuAction::ToggleGlow if !self.snapshot.background_driver => {
                 self.snapshot.config.glow = !self.snapshot.config.glow;
                 let v = self.snapshot.config.glow;
-                (self.callbacks.on_update_config)(Box::new(move |p| p.computer_use_glow = v));
+                self.defer_update_config(Box::new(move |p| p.computer_use_glow = v));
                 self.render_and_show_menu();
             }
-            MenuAction::CycleBrightness => {
+            MenuAction::CycleBrightness if !self.snapshot.background_driver => {
                 let next = self.snapshot.config.brightness.next();
                 self.snapshot.config.brightness = next;
-                (self.callbacks.on_update_config)(Box::new(move |p| {
+                self.defer_update_config(Box::new(move |p| {
                     p.computer_use_glow_brightness = next;
                 }));
                 self.render_and_show_menu();
             }
-            MenuAction::CycleStyle => {
+            MenuAction::CycleStyle if !self.snapshot.background_driver => {
                 let next = self.snapshot.config.style.toggle();
                 self.snapshot.config.style = next;
                 self.glow_ramp = GlowRamp::for_style(next, self.snapshot.phase);
-                (self.callbacks.on_update_config)(Box::new(move |p| {
+                self.defer_update_config(Box::new(move |p| {
                     p.computer_use_glow_style = next;
                 }));
                 self.render_and_show_bar();
                 self.render_and_show_menu();
             }
-            MenuAction::ToggleRipple => {
+            MenuAction::ToggleRipple if !self.snapshot.background_driver => {
                 self.snapshot.config.click_ripple = !self.snapshot.config.click_ripple;
                 let v = self.snapshot.config.click_ripple;
-                (self.callbacks.on_update_config)(Box::new(move |p| {
+                self.defer_update_config(Box::new(move |p| {
                     p.computer_use_click_ripple = v;
                 }));
                 self.render_and_show_menu();
             }
-            MenuAction::ToggleRecordings => {
+            MenuAction::ToggleRecordings if !self.snapshot.background_driver => {
                 self.snapshot.config.show_in_recordings = !self.snapshot.config.show_in_recordings;
                 let v = self.snapshot.config.show_in_recordings;
                 self.apply_capture_affinity();
-                (self.callbacks.on_update_config)(Box::new(move |p| {
+                self.defer_update_config(Box::new(move |p| {
                     p.computer_use_show_in_recordings = v;
                 }));
                 self.render_and_show_menu();
             }
+            MenuAction::ToggleGlow
+            | MenuAction::CycleBrightness
+            | MenuAction::CycleStyle
+            | MenuAction::ToggleRipple
+            | MenuAction::ToggleRecordings => {}
             MenuAction::PickDock(dock) => {
                 self.snapshot.config.dock = dock;
                 self.snapshot.config.bar_x = None;
@@ -1205,7 +1379,7 @@ impl OverlayThread {
                 self.bar_displaced = None;
                 self.close_menu();
                 self.render_and_show_bar();
-                (self.callbacks.on_update_config)(Box::new(move |p| {
+                self.defer_update_config(Box::new(move |p| {
                     p.computer_use_bar_dock = dock;
                     p.computer_use_bar_x = None;
                     p.computer_use_bar_y = None;
@@ -1216,7 +1390,8 @@ impl OverlayThread {
             }
             MenuAction::OpenAllSettings => {
                 self.close_menu();
-                (self.callbacks.on_open_settings)();
+                let cb = self.callbacks.on_open_settings.clone();
+                self.deferred.push(Box::new(move || cb()));
             }
         }
     }
@@ -1319,13 +1494,14 @@ impl OverlayThread {
                 if self.prompt_visible {
                     self.render_and_show_prompt();
                 }
-                (self.callbacks.on_update_config)(Box::new(move |p| {
+                self.defer_update_config(Box::new(move |p| {
                     p.computer_use_bar_dock = dock;
                     p.computer_use_bar_x = fx;
                     p.computer_use_bar_y = fy;
                 }));
             } else if self.snapshot.phase == OverlayPhase::WaitingApproval {
-                (self.callbacks.on_focus_yaca)();
+                let cb = self.callbacks.on_focus_yaca.clone();
+                self.deferred.push(Box::new(move || cb()));
             }
             return;
         }
@@ -1338,9 +1514,11 @@ impl OverlayThread {
                 BarHit::StopOrClose => {
                     self.close_menu();
                     if self.snapshot.phase == OverlayPhase::Stopped {
-                        (self.callbacks.on_dismiss)();
+                        let cb = self.callbacks.on_dismiss.clone();
+                        self.deferred.push(Box::new(move || cb()));
                     } else {
-                        (self.callbacks.on_stop)(false);
+                        let cb = self.callbacks.on_stop.clone();
+                        self.deferred.push(Box::new(move || cb(false)));
                     }
                 }
                 BarHit::Settings => self.toggle_menu(),
@@ -1460,14 +1638,15 @@ impl OverlayThread {
 
         let hover = self.prompt_hover;
         let pressed = self.prompt_pressed;
-        let ok = if let Some(d2d) = &self.d2d {
-            self.prompt_surface
-                .paint_d2d(d2d, layout.total_w, layout.total_h, |rt| {
-                    draw_prompt(rt, d2d, &layout, &approval, &labels, hover, pressed);
-                })
-        } else {
-            false
-        };
+        let ok = paint_surface_with_d2d(
+            &mut self.d2d,
+            &mut self.prompt_surface,
+            layout.total_w,
+            layout.total_h,
+            |rt, d2d| {
+                draw_prompt(rt, d2d, &layout, &approval, &labels, hover, pressed);
+            },
+        );
 
         self.prompt_layout = Some(layout);
 
@@ -1533,11 +1712,10 @@ impl OverlayThread {
                     PromptAction::Deny => PermissionAnswer::Deny { reason: None },
                 };
                 self.hide_prompt();
-                (self.callbacks.on_answer_permission)(
-                    approval.session_id,
-                    approval.request_id,
-                    answer,
-                );
+                let cb = self.callbacks.on_answer_permission.clone();
+                let sid = approval.session_id;
+                let rid = approval.request_id;
+                self.deferred.push(Box::new(move || cb(sid, rid, answer)));
                 return;
             }
         }
@@ -1547,14 +1725,50 @@ impl OverlayThread {
     }
 }
 
+fn paint_surface_with_d2d(
+    d2d_slot: &mut Option<D2dContext>,
+    surface: &mut LayeredSurface,
+    width: u32,
+    height: u32,
+    draw: impl Fn(&ID2D1DCRenderTarget, &D2dContext),
+) -> bool {
+    for attempt in 0..2 {
+        let Some(ctx) = d2d_slot.as_ref() else {
+            if attempt == 0 {
+                *d2d_slot = D2dContext::new().ok();
+                continue;
+            }
+            return false;
+        };
+        match surface.paint_d2d(ctx, width, height, |rt| draw(rt, ctx)) {
+            PaintResult::Ok => return true,
+            PaintResult::RecreateTarget => {
+                *d2d_slot = D2dContext::new().ok();
+            }
+            PaintResult::Failed => return false,
+        }
+    }
+    false
+}
+
+unsafe fn is_yaca_injected_input() -> bool {
+    GetMessageExtraInfo().0 as usize == YACA_INPUT_EXTRA_INFO
+}
+
 unsafe extern "system" fn wnd_proc_passive(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_MOUSEACTIVATE {
-        return LRESULT(MA_NOACTIVATE as isize);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if msg == WM_MOUSEACTIVATE {
+            return Some(LRESULT(MA_NOACTIVATE as isize));
+        }
+        None
+    }));
+    if let Ok(Some(res)) = result {
+        return res;
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
@@ -1565,20 +1779,38 @@ unsafe extern "system" fn wnd_proc_bar(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    match msg {
-        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match msg {
+        WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
         WM_APP_WAKE => {
             let _ = with_state(OverlayThread::drain_queue);
-            return LRESULT(0);
+            Some(LRESULT(0))
+        }
+        WM_APP_DISMISS_POPUPS => {
+            let _ = with_state(|s| {
+                s.close_menu();
+                s.hide_prompt();
+            });
+            Some(LRESULT(0))
         }
         WM_TIMER if wparam.0 == TIMER_ID => {
             let _ = with_state(OverlayThread::tick_frame);
-            return LRESULT(0);
+            Some(LRESULT(0))
+        }
+        WM_CAPTURECHANGED => {
+            let _ = with_state(|s| {
+                s.dragging = false;
+                s.drag_moved = false;
+                s.bar_pressed = BarHit::None;
+            });
+            Some(LRESULT(0))
         }
         WM_MOUSEMOVE => {
+            if is_yaca_injected_input() {
+                return Some(LRESULT(0));
+            }
             let (x, y) = unpack_lparam_xy(lparam);
             let _ = with_state(|s| s.on_bar_mouse_move(x, y));
-            return LRESULT(0);
+            Some(LRESULT(0))
         }
         WM_MOUSELEAVE => {
             let _ = with_state(|s| {
@@ -1588,17 +1820,23 @@ unsafe extern "system" fn wnd_proc_bar(
                     s.render_and_show_bar();
                 }
             });
-            return LRESULT(0);
+            Some(LRESULT(0))
         }
         WM_LBUTTONDOWN => {
+            if is_yaca_injected_input() {
+                return Some(LRESULT(0));
+            }
             let (x, y) = unpack_lparam_xy(lparam);
             let _ = with_state(|s| s.on_bar_mouse_down(x, y));
-            return LRESULT(0);
+            Some(LRESULT(0))
         }
         WM_LBUTTONUP => {
+            if is_yaca_injected_input() {
+                return Some(LRESULT(0));
+            }
             let (x, y) = unpack_lparam_xy(lparam);
             let _ = with_state(|s| s.on_bar_mouse_up(x, y));
-            return LRESULT(0);
+            Some(LRESULT(0))
         }
         WM_SETCURSOR => {
             let hand = with_state(|s| {
@@ -1611,9 +1849,12 @@ unsafe extern "system" fn wnd_proc_bar(
             if let Ok(cur) = LoadCursorW(None, cursor_id) {
                 SetCursor(Some(cur));
             }
-            return LRESULT(1);
+            Some(LRESULT(1))
         }
-        _ => {}
+        _ => None,
+    }));
+    if let Ok(Some(res)) = result {
+        return res;
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
@@ -1624,12 +1865,15 @@ unsafe extern "system" fn wnd_proc_menu(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    match msg {
-        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match msg {
+        WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
         WM_MOUSEMOVE => {
+            if is_yaca_injected_input() {
+                return Some(LRESULT(0));
+            }
             let (x, y) = unpack_lparam_xy(lparam);
             let _ = with_state(|s| s.on_menu_mouse_move(x, y));
-            return LRESULT(0);
+            Some(LRESULT(0))
         }
         WM_MOUSELEAVE => {
             let _ = with_state(|s| {
@@ -1639,17 +1883,23 @@ unsafe extern "system" fn wnd_proc_menu(
                     s.render_and_show_menu();
                 }
             });
-            return LRESULT(0);
+            Some(LRESULT(0))
         }
         WM_LBUTTONDOWN => {
+            if is_yaca_injected_input() {
+                return Some(LRESULT(0));
+            }
             let (x, y) = unpack_lparam_xy(lparam);
             let _ = with_state(|s| s.on_menu_mouse_down(x, y));
-            return LRESULT(0);
+            Some(LRESULT(0))
         }
         WM_LBUTTONUP => {
+            if is_yaca_injected_input() {
+                return Some(LRESULT(0));
+            }
             let (x, y) = unpack_lparam_xy(lparam);
             let _ = with_state(|s| s.on_menu_mouse_up(x, y));
-            return LRESULT(0);
+            Some(LRESULT(0))
         }
         WM_SETCURSOR => {
             let hand = with_state(|s| s.menu_hover.is_some()).unwrap_or(false);
@@ -1657,9 +1907,12 @@ unsafe extern "system" fn wnd_proc_menu(
             if let Ok(cur) = LoadCursorW(None, cursor_id) {
                 SetCursor(Some(cur));
             }
-            return LRESULT(1);
+            Some(LRESULT(1))
         }
-        _ => {}
+        _ => None,
+    }));
+    if let Ok(Some(res)) = result {
+        return res;
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
@@ -1670,12 +1923,15 @@ unsafe extern "system" fn wnd_proc_prompt(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    match msg {
-        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match msg {
+        WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
         WM_MOUSEMOVE => {
+            if is_yaca_injected_input() {
+                return Some(LRESULT(0));
+            }
             let (x, y) = unpack_lparam_xy(lparam);
             let _ = with_state(|s| s.on_prompt_mouse_move(x, y));
-            return LRESULT(0);
+            Some(LRESULT(0))
         }
         WM_MOUSELEAVE => {
             let _ = with_state(|s| {
@@ -1685,17 +1941,23 @@ unsafe extern "system" fn wnd_proc_prompt(
                     s.render_and_show_prompt();
                 }
             });
-            return LRESULT(0);
+            Some(LRESULT(0))
         }
         WM_LBUTTONDOWN => {
+            if is_yaca_injected_input() {
+                return Some(LRESULT(0));
+            }
             let (x, y) = unpack_lparam_xy(lparam);
             let _ = with_state(|s| s.on_prompt_mouse_down(x, y));
-            return LRESULT(0);
+            Some(LRESULT(0))
         }
         WM_LBUTTONUP => {
+            if is_yaca_injected_input() {
+                return Some(LRESULT(0));
+            }
             let (x, y) = unpack_lparam_xy(lparam);
             let _ = with_state(|s| s.on_prompt_mouse_up(x, y));
-            return LRESULT(0);
+            Some(LRESULT(0))
         }
         WM_SETCURSOR => {
             let hand = with_state(|s| s.prompt_hover.is_some()).unwrap_or(false);
@@ -1703,9 +1965,12 @@ unsafe extern "system" fn wnd_proc_prompt(
             if let Ok(cur) = LoadCursorW(None, cursor_id) {
                 SetCursor(Some(cur));
             }
-            return LRESULT(1);
+            Some(LRESULT(1))
         }
-        _ => {}
+        _ => None,
+    }));
+    if let Ok(Some(res)) = result {
+        return res;
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
@@ -1715,41 +1980,42 @@ unsafe extern "system" fn low_level_keyboard_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if code >= 0 && (wparam.0 as u32 == WM_KEYDOWN || wparam.0 as u32 == WM_SYSKEYDOWN) {
-        let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
-        // Ignore synthetic keystrokes injected by ComputerAct itself.
-        if (kb.flags.0 & LLKHF_INJECTED.0) == 0 {
-            let is_esc = kb.vkCode == u32::from(VK_ESCAPE.0);
-            let is_backup_kill = kb.vkCode == u32::from(VK_F12.0)
-                && (GetAsyncKeyState(i32::from(VK_CONTROL.0)) as u16 & 0x8000) != 0
-                && (GetAsyncKeyState(i32::from(VK_MENU.0)) as u16 & 0x8000) != 0;
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if code >= 0 && (wparam.0 as u32 == WM_KEYDOWN || wparam.0 as u32 == WM_SYSKEYDOWN) {
+            let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+            // Ignore synthetic keystrokes injected by ComputerAct itself.
+            if (kb.flags.0 & LLKHF_INJECTED.0) == 0 {
+                let is_esc = kb.vkCode == u32::from(VK_ESCAPE.0);
+                let is_backup_kill = kb.vkCode == u32::from(VK_F12.0)
+                    && (GetAsyncKeyState(i32::from(VK_CONTROL.0)) as u16 & 0x8000) != 0
+                    && (GetAsyncKeyState(i32::from(VK_MENU.0)) as u16 & 0x8000) != 0;
 
-            if is_esc || is_backup_kill {
-                let stop_cb = with_state(|s| {
-                    if s.snapshot.phase == OverlayPhase::Stopped {
-                        // Pressing Esc on Stopped just dismisses the notice.
-                        let cb = s.callbacks.on_dismiss.clone();
-                        return Some((cb, false));
+                if is_esc || is_backup_kill {
+                    let shared = HOOK_SHARED.try_read().ok().and_then(|g| g.clone());
+                    if let Some(shared) = shared {
+                        match shared.phase.load(Ordering::Acquire) {
+                            HOOK_PHASE_STOPPED => {
+                                (shared.on_dismiss)();
+                            }
+                            HOOK_PHASE_ACTIVE => {
+                                let wake = shared.wake_hwnd.load(Ordering::Acquire);
+                                if wake != 0 {
+                                    let _ = PostMessageW(
+                                        Some(HWND(wake as *mut std::ffi::c_void)),
+                                        WM_APP_DISMISS_POPUPS,
+                                        WPARAM(0),
+                                        LPARAM(0),
+                                    );
+                                }
+                                (shared.on_stop)(true);
+                            }
+                            _ => {}
+                        }
                     }
-                    if s.snapshot.phase != OverlayPhase::Idle {
-                        s.close_menu();
-                        s.hide_prompt();
-                        let cb = s.callbacks.on_stop.clone();
-                        return Some((
-                            Arc::new(move || cb(true)) as Arc<dyn Fn() + Send + Sync>,
-                            true,
-                        ));
-                    }
-                    None
-                })
-                .flatten();
-
-                if let Some((cb, _)) = stop_cb {
-                    cb();
                 }
             }
         }
-    }
+    }));
     CallNextHookEx(None, code, wparam, lparam)
 }
 
@@ -1762,9 +2028,11 @@ unsafe extern "system" fn win_event_location_proc(
     _id_event_thread: u32,
     _dwms_event_time: u32,
 ) {
-    if id_object == OBJID_WINDOW.0 && id_child == 0 && !hwnd.0.is_null() {
-        let _ = with_state(|s| s.sync_glow_location_fast(hwnd));
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if id_object == OBJID_WINDOW.0 && id_child == 0 && !hwnd.0.is_null() {
+            let _ = with_state(|s| s.sync_glow_location_fast(hwnd));
+        }
+    }));
 }
 
 fn unpack_lparam_xy(lparam: LPARAM) -> (i32, i32) {

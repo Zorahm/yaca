@@ -43,7 +43,7 @@ impl Cdp {
         // Either the handler or the failed call answers, whichever comes.
         let tx = Arc::new(Mutex::new(Some(tx)));
         let answer = move |tx: &Arc<Mutex<Option<oneshot::Sender<Result<String>>>>>, result| {
-            if let Some(tx) = tx.lock().unwrap().take() {
+            if let Some(tx) = tx.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 let _ = tx.send(result);
             }
         };
@@ -100,13 +100,19 @@ impl Cdp {
         names: &'static [&'static str],
         sink: mpsc::UnboundedSender<Event>,
     ) -> Result<()> {
+        let subscribe_err = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+        let err_out = subscribe_err.clone();
         self.webview
             .with_webview(move |platform| {
                 // SAFETY: as in `call`: the UI thread, and COM objects that
                 // the webview keeps alive for as long as it lives.
                 let core: ICoreWebView2 = match unsafe { platform.controller().CoreWebView2() } {
                     Ok(core) => core,
-                    Err(_) => return,
+                    Err(e) => {
+                        *err_out.lock().unwrap_or_else(|p| p.into_inner()) =
+                            Some(format!("CoreWebView2 unavailable: {e}"));
+                        return;
+                    }
                 };
                 for &name in names {
                     let sink = sink.clone();
@@ -131,15 +137,23 @@ impl Cdp {
                         ));
                     let mut token = 0i64;
                     // SAFETY: see above.
-                    let _ = unsafe {
+                    if let Err(e) = unsafe {
                         core.GetDevToolsProtocolEventReceiver(&HSTRING::from(name))
                             .and_then(|receiver| {
                                 receiver.add_DevToolsProtocolEventReceived(&handler, &mut token)
                             })
-                    };
+                    } {
+                        *err_out.lock().unwrap_or_else(|p| p.into_inner()) =
+                            Some(format!("failed to subscribe to {name}: {e}"));
+                        return;
+                    }
                 }
             })
-            .map_err(|e| format!("the browser is gone: {e}"))
+            .map_err(|e| format!("the browser is gone: {e}"))?;
+        if let Some(why) = subscribe_err.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            return Err(why);
+        }
+        Ok(())
     }
 }
 

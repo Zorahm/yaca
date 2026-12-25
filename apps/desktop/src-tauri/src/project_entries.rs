@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub struct ProjectDetails {
     pub name: String,
     pub additional_folders: Vec<PathBuf>,
+    pub pinned: bool,
 }
 
 /// The primary path stays stable so renaming a project never disconnects its journals.
@@ -20,10 +21,11 @@ pub struct ProjectEntry {
     pub path: String,
     pub name: String,
     pub folders: Vec<String>,
+    pub pinned: bool,
 }
 
 pub fn entries(settings: &AppSettings) -> Vec<ProjectEntry> {
-    settings
+    let mut list: Vec<ProjectEntry> = settings
         .projects()
         .into_iter()
         .map(|path| {
@@ -44,9 +46,13 @@ pub fn entries(settings: &AppSettings) -> Vec<ProjectEntry> {
                 path: path.to_string_lossy().into_owned(),
                 name,
                 folders,
+                pinned: details.pinned,
             }
         })
-        .collect()
+        .collect();
+    // Stable sort keeps recent-first order within both pinned and unpinned groups.
+    list.sort_by_key(|entry| !entry.pinned);
+    list
 }
 
 #[tauri::command]
@@ -72,6 +78,7 @@ fn validated(name: &str, folders: &[String]) -> Result<(PathBuf, ProjectDetails)
         ProjectDetails {
             name: name.to_owned(),
             additional_folders: workspace.additional().to_vec(),
+            pinned: false,
         },
     ))
 }
@@ -91,23 +98,45 @@ fn save_entry(
     name: String,
     folders: Vec<String>,
 ) -> Result<Vec<ProjectEntry>, String> {
-    let (primary, details) = validated(&name, &folders)?;
+    let (primary, mut details) = validated(&name, &folders)?;
     if let Some(path) = &path {
         if project_path(path)? != primary {
             return Err("the primary project folder cannot be changed".into());
         }
     }
-    let mut settings = AppSettings::load(dir);
-    if path.is_none() {
-        if settings.projects().contains(&primary.as_path()) {
-            return Err("a project with this primary folder already exists".into());
+    let (settings, ()) = AppSettings::try_update(dir, |settings| {
+        if path.is_none() {
+            if settings.projects().contains(&primary.as_path()) {
+                return Err("a project with this primary folder already exists".to_string());
+            }
+            settings.remember_project(primary.clone());
+        } else if !settings.projects().contains(&primary.as_path()) {
+            return Err("project is no longer in the project list".to_string());
+        } else {
+            details.pinned = settings.project_details(&primary).pinned;
         }
-        settings.remember_project(primary.clone());
-    } else if !settings.projects().contains(&primary.as_path()) {
-        return Err("project is no longer in the project list".into());
-    }
-    settings.set_project_details(primary, details);
-    settings.save(dir).map_err(|e| e.to_string())?;
+        settings.set_project_details(primary, details);
+        Ok::<(), String>(())
+    })?;
+    Ok(entries(&settings))
+}
+
+#[tauri::command]
+pub fn set_project_pinned(path: String, pinned: bool) -> Result<Vec<ProjectEntry>, String> {
+    set_pinned(&config_dir()?, &path, pinned)
+}
+
+fn set_pinned(dir: &std::path::Path, path: &str, pinned: bool) -> Result<Vec<ProjectEntry>, String> {
+    let primary = project_path(path)?;
+    let (settings, ()) = AppSettings::try_update(dir, |settings| {
+        if !settings.projects().contains(&primary.as_path()) {
+            return Err("project is no longer in the project list".to_string());
+        }
+        let mut details = settings.project_details(&primary);
+        details.pinned = pinned;
+        settings.set_project_details(primary, details);
+        Ok::<(), String>(())
+    })?;
     Ok(entries(&settings))
 }
 
@@ -264,6 +293,7 @@ mod tests {
             ProjectDetails {
                 name: "Workspace".into(),
                 additional_folders: vec![extra.clone()],
+                pinned: false,
             },
         );
         let chats = dirs.0.join("chats");
@@ -284,5 +314,36 @@ mod tests {
         );
         assert!(session_folders(&settings, &primary, Some("older"), &store).is_empty());
         assert!(session_folders(&settings, &primary, None, &store).is_empty());
+    }
+
+    #[test]
+    fn project_entries_pin_sorts_first_and_survives_edits() {
+        let dirs = Folders::new();
+        let primary = dirs.folder("primary");
+        let extra = dirs.folder("extra");
+        let after_first = save_entry(&dirs.0, None, "First".into(), vec![primary.clone()]).unwrap();
+        let after_second = save_entry(&dirs.0, None, "Second".into(), vec![extra.clone()]).unwrap();
+        assert_eq!(after_second[0].name, "Second");
+        assert_eq!(after_second[1].name, "First");
+
+        let pinned = set_pinned(&dirs.0, &after_first[0].path, true).unwrap();
+        assert_eq!(pinned[0].name, "First");
+        assert!(pinned[0].pinned);
+        assert_eq!(pinned[1].name, "Second");
+        assert!(!pinned[1].pinned);
+
+        let edited = save_entry(
+            &dirs.0,
+            Some(after_first[0].path.clone()),
+            "First Renamed".into(),
+            vec![primary],
+        )
+        .unwrap();
+        assert_eq!(edited[0].name, "First Renamed");
+        assert!(edited[0].pinned);
+
+        let unpinned = set_pinned(&dirs.0, &after_first[0].path, false).unwrap();
+        assert_eq!(unpinned[0].name, "Second");
+        assert!(!unpinned[1].pinned);
     }
 }

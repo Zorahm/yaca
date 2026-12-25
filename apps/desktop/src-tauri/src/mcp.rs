@@ -40,8 +40,8 @@ pub fn save_global_mcp_servers(servers: Servers) -> Result<(), String> {
 /// What the project's `.mcp.json` declares, for showing beside the project's
 /// own list.
 #[tauri::command]
-pub fn project_mcp_file(project: String) -> Result<Servers, String> {
-    config::load_project_file(&crate::project_path(&project)?).map_err(|e| e.to_string())
+pub fn project_mcp_file(app: tauri::AppHandle, project: String) -> Result<Servers, String> {
+    config::load_project_file(&crate::allowed_project(&app, &project)?).map_err(|e| e.to_string())
 }
 
 /// The servers of an open chat as they are now.

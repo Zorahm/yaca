@@ -33,12 +33,16 @@ export function Notices({
   onOpenMcp,
   onOpenLsp,
   onApproveProjectTrust,
+  onApproveSandboxTrust,
+  onRejectSandboxTrust,
 }: {
   feed: Feed;
   onCompact: () => void;
   onOpenMcp: () => void;
   onOpenLsp: () => void;
   onApproveProjectTrust?: () => void;
+  onApproveSandboxTrust?: () => void;
+  onRejectSandboxTrust?: () => void;
 }) {
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   const hide = (id: string) => setDismissed(new Set(dismissed).add(id));
@@ -87,9 +91,52 @@ export function Notices({
   const trustId = trustPending
     ? `project-trust:${trustPending.hooks}:${trustPending.hasVerify}:${trustPending.rules}:${trustPending.mcpServers}`
     : "";
+  const sandboxPending = feed.state?.sandboxTrustPending ?? null;
+  const sandboxParts: string[] = [];
+  if (sandboxPending) {
+    if (sandboxPending.addedDomains.length > 0) {
+      sandboxParts.push(
+        t("notice.sandbox_domains", { items: sandboxPending.addedDomains.join(", ") }),
+      );
+    }
+    if (sandboxPending.addedPushBranches.length > 0) {
+      sandboxParts.push(
+        t("notice.sandbox_branches", { items: sandboxPending.addedPushBranches.join(", ") }),
+      );
+    }
+    if (sandboxPending.addedWritePaths.length > 0) {
+      sandboxParts.push(
+        t("notice.sandbox_paths", { items: sandboxPending.addedWritePaths.join(", ") }),
+      );
+    }
+  }
+  const sandboxId = sandboxPending ? `sandbox-trust:${sandboxPending.manifestHash}` : "";
 
   return (
     <>
+      {sandboxPending !== null && !dismissed.has(sandboxId) && (
+        <div className="bar">
+          <span className="bar-icon"><Warning size={15} /></span>
+          <span className="bar-note">
+            {t("notice.sandbox_trust", { items: sandboxParts.join(" · ") })}
+          </span>
+          {onApproveSandboxTrust && (
+            <button className="btn btn-small btn-accent" onClick={onApproveSandboxTrust}>
+              {t("notice.approve")}
+            </button>
+          )}
+          <button
+            className="bar-close"
+            onClick={() => {
+              hide(sandboxId);
+              onRejectSandboxTrust?.();
+            }}
+            aria-label={t("notice.dismiss")}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
       {trustPending !== null && !dismissed.has(trustId) && (
         <div className="bar">
           <span className="bar-icon"><Warning size={15} /></span>

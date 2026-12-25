@@ -18,7 +18,6 @@ use crate::error::ToolError;
 use crate::intent::Intent;
 use crate::lsp::format::{self, locate};
 use crate::lsp::{Lsp, LspError};
-use crate::profile::Profile;
 use crate::uri::file_uri;
 
 /// A lookup is not a build: a server that takes longer is stuck or indexing,
@@ -107,13 +106,18 @@ impl Tool for LspQuery {
         &[Intent::Plan, Intent::Agent]
     }
 
-    /// A language server knows nothing about a report: it is offered to code.
-    fn profiles(&self) -> &'static [Profile] {
-        &[Profile::Code]
-    }
-
     fn target(&self, input: &Value) -> Option<String> {
         input["path"].as_str().map(str::to_owned)
+    }
+
+    fn permission(
+        &self,
+        ws: &crate::workspace::Workspace,
+        input: &Value,
+    ) -> Option<crate::permission::PermissionNeed> {
+        let raw = input["path"].as_str()?;
+        let abs = ws.resolve_new(raw).ok()?;
+        super::files::read_need(ws, self.name(), raw, abs)
     }
 
     async fn run(&self, ctx: &ToolCtx, input: Value) -> Result<ToolOutput, ToolError> {

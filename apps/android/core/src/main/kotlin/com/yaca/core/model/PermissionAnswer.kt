@@ -45,6 +45,12 @@ data class ScopeKeyMcpServer(
     val server: String,
 ) : ScopeKey
 
+@Serializable
+@SerialName("sandboxGitBranch")
+data class ScopeKeySandboxGitBranch(
+    val branch: String,
+) : ScopeKey
+
 /** The human's answer to a permission request. */
 @Serializable
 @JsonClassDiscriminator("type")
