@@ -14,6 +14,8 @@
 //! what is missing elsewhere is an engine (`engine`), and until there is one
 //! the window offers no browser at all rather than one that cannot open.
 
+#![cfg_attr(not(windows), allow(dead_code))]
+
 mod act;
 mod commands;
 mod engine;
@@ -129,9 +131,7 @@ impl Tabs {
 
 pub struct Browser {
     app: AppHandle,
-    #[cfg_attr(not(windows), allow(dead_code))]
     me: Weak<Browser>,
-    #[cfg_attr(not(windows), allow(dead_code))]
     label: String,
     session: Mutex<Option<SessionId>>,
     /// Held while the page is being made, so two first calls make one.
@@ -400,7 +400,6 @@ impl Browser {
 }
 
 /// Where the browsers keep their cookies and storage.
-#[cfg_attr(not(windows), allow(dead_code))]
 fn profile() -> Result<PathBuf, String> {
     Ok(crate::config_dir()?.join("browser"))
 }

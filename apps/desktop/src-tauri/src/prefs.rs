@@ -72,6 +72,7 @@ pub enum GlowBrightness {
     Bright,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 impl GlowBrightness {
     pub fn next(self) -> Self {
         match self {
@@ -102,6 +103,7 @@ pub enum GlowStyle {
     Teal,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 impl GlowStyle {
     pub fn toggle(self) -> Self {
         match self {
