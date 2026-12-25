@@ -6,6 +6,7 @@ mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -17,7 +18,7 @@ use yaca_core::runtime_verify::{
 };
 use yaca_core::{Command, Mode, SessionConfig};
 
-use common::{calls, is_turn_over, until, TempProject};
+use common::{calls, is_turn_over, until, until_within, TempProject};
 
 async fn spawn_flaky_http_server(first_status: u16, second_status: u16, secret: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -150,7 +151,7 @@ async fn multi_round_verify_and_fix_loop_passes_and_emits_report_before_turn_fin
         .await
         .unwrap();
 
-    let events = until(&mut rx, is_turn_over).await;
+    let events = until_within(&mut rx, Duration::from_secs(30), is_turn_over).await;
     let report_pos = events
         .iter()
         .position(|e| matches!(e, AgentEvent::VerifyReportReady { .. }))
@@ -229,7 +230,7 @@ async fn loop_breaker_returns_blocked_env_on_repeated_signature() {
         })
         .await
         .unwrap();
-    let events = until(&mut rx, is_turn_over).await;
+    let events = until_within(&mut rx, Duration::from_secs(30), is_turn_over).await;
 
     let report = events
         .iter()
@@ -311,7 +312,7 @@ async fn remote_db_prompt_shadow_egress_blocking_and_secret_scrubbing() {
         .await
         .unwrap();
 
-    let events = until(&mut rx, is_turn_over).await;
+    let events = until_within(&mut rx, Duration::from_secs(30), is_turn_over).await;
     let report = events
         .iter()
         .find_map(|e| match e {
@@ -419,7 +420,7 @@ async fn abort_verify_tears_down_immediately() {
     })
     .await;
     handle.send(Command::AbortVerify).await.unwrap();
-    let events = until(&mut rx, is_turn_over).await;
+    let events = until_within(&mut rx, Duration::from_secs(30), is_turn_over).await;
     let report = events.iter().find_map(|e| match e {
         AgentEvent::VerifyReportReady { report } => Some(report.clone()),
         _ => None,
@@ -459,7 +460,7 @@ async fn strict_mode_runs_readonly_verifier_subagent() {
         .await
         .unwrap();
 
-    let events = until(&mut rx, is_turn_over).await;
+    let events = until_within(&mut rx, Duration::from_secs(30), is_turn_over).await;
     let report = events
         .iter()
         .find_map(|e| match e {
@@ -541,7 +542,7 @@ async fn real_cdp_browser_smoke_test() {
         .await
         .unwrap();
 
-    let events = until(&mut rx, is_turn_over).await;
+    let events = until_within(&mut rx, Duration::from_secs(30), is_turn_over).await;
     let report = events
         .iter()
         .find_map(|e| match e {

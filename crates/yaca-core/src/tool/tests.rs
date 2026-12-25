@@ -144,11 +144,11 @@ fn schema_order_is_stable_otherwise_prompt_cache_is_invalidated() {
 }
 
 #[test]
-fn send_is_capitalized_and_requires_only_a_path() {
+fn send_is_capitalized_and_requires_files() {
     let registry = ToolRegistry::standard();
     let schemas = registry.schemas(Intent::Agent);
     let schema = schemas.iter().find(|s| s.name == "Send").unwrap();
-    assert_eq!(schema.input_schema["required"], json!(["path"]));
+    assert_eq!(schema.input_schema["required"], json!(["files"]));
     assert!(registry.get("send", Intent::Agent).is_none());
 }
 

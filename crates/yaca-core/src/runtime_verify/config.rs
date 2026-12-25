@@ -28,8 +28,11 @@ const ALLOWED_BROWSER_BASENAMES: &[&str] = &[
     "chrome-headless-shell.exe",
     "google-chrome",
     "google-chrome-stable",
+    "google chrome",
     "microsoft-edge",
     "microsoft-edge-stable",
+    "microsoft edge",
+    "brave browser",
     "arc",
     "arc.exe",
 ];
@@ -182,7 +185,8 @@ impl VerifyProjectConfig {
 
 /// Checks whether a path's basename belongs to a known Chromium browser binary.
 pub fn is_allowed_browser_path(raw: &str) -> bool {
-    let Some(name) = Path::new(raw).file_name().and_then(|s| s.to_str()) else {
+    let trimmed = raw.trim().trim_end_matches(['/', '\\']);
+    let Some(name) = trimmed.rsplit(['/', '\\']).next().filter(|s| !s.is_empty()) else {
         return false;
     };
     let lower = name.to_ascii_lowercase();

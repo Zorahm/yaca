@@ -224,25 +224,34 @@ pub fn tool_result_of(
 }
 
 /// A program built from `examples/`, by name. `cargo test` builds the examples
-/// of the package next to its test binaries: `target/<profile>/examples`
-/// beside `target/<profile>/deps`, where this binary is.
+/// of the package in `target/<profile>/examples`, while test binaries may live
+/// in either `target/<profile>/deps` or `target/<profile>/build/<pkg>/<hash>/out`
+/// depending on Cargo version.
 pub fn fixture(name: &str) -> PathBuf {
     let me = std::env::current_exe().unwrap();
     let profile = me
-        .parent()
-        .and_then(Path::parent)
-        .expect("a test binary lives in deps/");
+        .ancestors()
+        .find(|dir| {
+            dir.parent().is_some()
+                && matches!(
+                    dir.file_name().and_then(|n| n.to_str()),
+                    Some("debug" | "release")
+                )
+        })
+        .or_else(|| me.parent().and_then(Path::parent))
+        .expect("a test binary lives inside target/<profile>/");
     let path = profile
         .join("examples")
         .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
 
     // `cargo test --test <one>` builds that one target and no examples. Built
-    // here then, once per test binary; the build directory is not locked while
-    // tests run. Also when the binary is older than its source: a fixture
-    // edited since the last build would otherwise answer as the old one did.
-    // Not on every run, because the build here goes without the caller's
+    // here then, once per fixture per test binary; the build directory is not
+    // locked while tests run. Also when the binary is older than its source: a
+    // fixture edited since the last build would otherwise answer as the old one
+    // did. Not on every run, because the build here goes without the caller's
     // `--config`, and would rebuild the library under another profile.
-    static BUILT: std::sync::Once = std::sync::Once::new();
+    static BUILT: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("examples")
         .join(format!("{name}.rs"));
@@ -253,7 +262,11 @@ pub fn fixture(name: &str) -> PathBuf {
         _ => false,
     };
     if stale {
-        BUILT.call_once(|| {
+        let mut built = BUILT
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if built.insert(name.to_string()) {
             let mut cargo = std::process::Command::new(env!("CARGO"));
             cargo.args(["build", "--quiet", "-p", "yaca-core", "--example", name]);
             if profile.file_name().is_some_and(|dir| dir == "release") {
@@ -261,7 +274,7 @@ pub fn fixture(name: &str) -> PathBuf {
             }
             let status = cargo.status().expect("cargo did not start");
             assert!(status.success(), "the example {name} did not build");
-        });
+        }
     }
     assert!(path.exists(), "{} is not built", path.display());
     path

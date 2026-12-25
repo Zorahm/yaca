@@ -235,10 +235,11 @@ async fn the_state_that_is_not_journaled_is_taken_from_the_live_session() {
 
     let events = replayed(&handle, handle.attach().replay).await;
 
-    let kinds: Vec<_> = events.iter().rev().take(6).map(|e| e.kind()).collect();
+    let kinds: Vec<_> = events.iter().rev().take(7).map(|e| e.kind()).collect();
     assert_eq!(
         kinds,
         vec![
+            "verifyStatusChanged",
             "checkpointsUpdated",
             "queueUpdated",
             "processesUpdated",
@@ -248,7 +249,11 @@ async fn the_state_that_is_not_journaled_is_taken_from_the_live_session() {
         ],
         "the tail is the live state, in a fixed order"
     );
-    match events.last() {
+    match events
+        .iter()
+        .rev()
+        .find(|e| matches!(e, AgentEvent::CheckpointsUpdated { .. }))
+    {
         Some(AgentEvent::CheckpointsUpdated { checkpoints }) => {
             assert!(
                 !checkpoints.is_empty(),
@@ -268,6 +273,6 @@ async fn a_session_without_a_journal_attaches_with_only_its_live_state() {
 
     let events = replayed(&handle, handle.attach().replay).await;
 
-    assert_eq!(events.len(), 6);
+    assert_eq!(events.len(), 7);
     assert!(matches!(events[0], AgentEvent::StateChanged { .. }));
 }

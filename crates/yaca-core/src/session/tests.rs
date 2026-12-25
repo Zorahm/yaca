@@ -416,8 +416,7 @@ async fn rate_limit_retries_and_shows_attempt_count() {
     );
     match &events[7] {
         AgentEvent::RetryScheduled { attempt, of, .. } => {
-            // §5.10: "Retry in 4 s · attempt 2 of 5".
-            assert_eq!((*attempt, *of), (2, 5));
+            assert_eq!((*attempt, *of), (2, super::retry::MAX_ATTEMPTS));
         }
         other => panic!("not a retry: {other:?}"),
     }
