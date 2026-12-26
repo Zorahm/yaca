@@ -121,8 +121,11 @@ extern "C" {
 }
 
 #[link(name = "AppKit", kind = "framework")]
+extern "C" {}
 #[link(name = "Foundation", kind = "framework")]
+extern "C" {}
 #[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {}
 #[link(name = "QuartzCore", kind = "framework")]
 extern "C" {}
 

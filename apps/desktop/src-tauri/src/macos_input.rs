@@ -110,7 +110,7 @@ mod macos {
     #[link(name = "objc", kind = "dylib")]
     extern "C" {
         fn objc_getClass(name: *const c_char) -> *mut c_void;
-        fn sel_registerName(name: *const c_char) -> *mut c_void;
+        fn sel_registerName(name: *const c_char) -> *const c_void;
         fn objc_msgSend();
     }
 
@@ -121,7 +121,7 @@ mod macos {
 
     #[inline]
     unsafe fn sel(name: &CStr) -> *mut c_void {
-        sel_registerName(name.as_ptr())
+        sel_registerName(name.as_ptr()) as *mut c_void
     }
 
     #[inline]
