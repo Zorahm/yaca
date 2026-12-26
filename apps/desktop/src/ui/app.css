@@ -132,6 +132,7 @@
   border: 1px solid var(--accent);
   border-radius: var(--radius-s);
   background: var(--surface);
+  -webkit-user-select: text;
   user-select: text;
 }
 
@@ -447,6 +448,7 @@
   resize: none;
   font: 400 14px/1.5 var(--sans);
   color: var(--ink);
+  -webkit-user-select: text;
   user-select: text;
 }
 

@@ -6,6 +6,7 @@
 
 pub mod cua;
 pub mod keys;
+pub(crate) mod macos_logic;
 pub mod state;
 
 pub use cua::{ComputerUseMode, CuaDriverConfig, CuaDriverStatus};
@@ -17,6 +18,10 @@ mod windows_uia;
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod macos_ax;
+#[cfg(target_os = "macos")]
+mod macos_ffi;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -438,6 +443,15 @@ pub trait ComputerObserver: Send + Sync {
     /// presses via an OS hook, so tools should not also poll `GetAsyncKeyState`
     /// (which cannot distinguish synthetic `Esc` keys sent by the agent itself).
     fn handles_physical_escape(&self) -> bool {
+        false
+    }
+
+    /// Lowers the host application's own window behind other windows without
+    /// activating, minimizing, or hiding floating overlay panels. Returns
+    /// `true` when handled natively (e.g. macOS `[NSWindow orderBack:nil]` on
+    /// the main thread); otherwise callers fall back to
+    /// [`ComputerBackend::send_window_to_back`].
+    fn lower_host_window(&self) -> bool {
         false
     }
 }

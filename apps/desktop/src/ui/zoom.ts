@@ -102,6 +102,7 @@ export function useUiZoom(prefs: Preferences): number | null {
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
+      if (e.isComposing || e.keyCode === 229 || e.key === "Process" || e.key === "Dead") return;
       const action = zoomAction(e);
       if (action === null) return;
       e.preventDefault();

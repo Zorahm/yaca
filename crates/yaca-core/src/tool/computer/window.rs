@@ -9,8 +9,8 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    active_window_note, capture_snapshot, check_abort, foreground_line, map_error, permission_need,
-    resolve_window, sleep_interruptible, SnapshotOpts,
+    capture_snapshot, check_abort, foreground_line, map_error, permission_need, resolve_window,
+    sleep_interruptible, target_window_note, SnapshotOpts,
 };
 use crate::computer::state::ComputerState;
 use crate::computer::{ComputerError, ComputerEvent, Rect, WindowAction, WindowInfo};
@@ -136,7 +136,7 @@ impl Tool for ComputerWindow {
         }
         let mut need = permission_need(self.name(), target, detail);
         if action != "launch" {
-            if let Some(win_note) = active_window_note(&self.state) {
+            if let Some(win_note) = target_window_note(&self.state, input) {
                 need = need.note(win_note);
             }
         }
@@ -217,15 +217,31 @@ fn run_blocking(
                 let windows = backend.list_windows().unwrap_or_default();
                 if let Some(found) = windows
                     .iter()
-                    .find(|w| pid.is_some_and(|p| w.pid == p))
+                    .find(|w| !state.is_host_window(w.id) && pid.is_some_and(|p| w.pid == p))
                     .or_else(|| {
                         windows.iter().find(|w| {
-                            !before_ids.contains(&w.id.0)
+                            !state.is_host_window(w.id)
+                                && !before_ids.contains(&w.id.0)
                                 && (w.process_name.to_ascii_lowercase().contains(&stem)
                                     || w.title.to_ascii_lowercase().contains(&stem))
                         })
                     })
-                    .or_else(|| windows.iter().find(|w| !before_ids.contains(&w.id.0)))
+                    .or_else(|| {
+                        // On macOS, `open -a <app>` activates an already-running app's
+                        // existing window without creating a new window id.
+                        windows.iter().find(|w| {
+                            !state.is_host_window(w.id)
+                                && w.focused
+                                && !w.minimized
+                                && (w.process_name.to_ascii_lowercase().contains(&stem)
+                                    || w.title.to_ascii_lowercase().contains(&stem))
+                        })
+                    })
+                    .or_else(|| {
+                        windows
+                            .iter()
+                            .find(|w| !state.is_host_window(w.id) && !before_ids.contains(&w.id.0))
+                    })
                 {
                     state.set_active_window(found.id);
                     appeared = Some(found.clone());
@@ -307,9 +323,9 @@ fn run_blocking(
             let default_observe = matches!(action, "focus" | "maximize" | "restore");
             if input["observe"].as_bool().unwrap_or(default_observe) {
                 let refreshed = backend
-                    .list_windows()
+                    .window_by_id(win.id)
                     .ok()
-                    .and_then(|list| list.into_iter().find(|w| w.id == win.id))
+                    .flatten()
                     .unwrap_or(win);
                 return capture_snapshot(
                     state,
@@ -382,9 +398,9 @@ fn run_blocking(
             );
             if input["observe"].as_bool().unwrap_or(true) {
                 let refreshed = backend
-                    .list_windows()
+                    .window_by_id(win.id)
                     .ok()
-                    .and_then(|list| list.into_iter().find(|w| w.id == win.id))
+                    .flatten()
                     .unwrap_or(win);
                 return capture_snapshot(
                     state,

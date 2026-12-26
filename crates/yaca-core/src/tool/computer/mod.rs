@@ -44,6 +44,19 @@ pub(super) fn permission_need(
     PermissionNeed::new(PermissionKind::ComputerUse, tool, target).detail(detail)
 }
 
+fn format_window_note(win: &WindowInfo) -> Option<String> {
+    if win.title.is_empty() && win.process_name.is_empty() {
+        return None;
+    }
+    if win.process_name.is_empty() {
+        Some(format!("\"{}\"", win.title))
+    } else if win.title.is_empty() {
+        Some(win.process_name.clone())
+    } else {
+        Some(format!("\"{}\" ({})", win.title, win.process_name))
+    }
+}
+
 /// Formats the active external window (if known) for permission prompts and the
 /// safety reviewer so Decision/LLM sees which application is being controlled.
 pub(super) fn active_window_note(state: &ComputerState) -> Option<String> {
@@ -59,16 +72,99 @@ pub(super) fn active_window_note(state: &ComputerState) -> Option<String> {
                 .flatten()
                 .filter(|w| !state.is_host_window(w.id))
         })?;
-    if win.title.is_empty() && win.process_name.is_empty() {
-        return None;
+    format_window_note(&win)
+}
+
+/// Resolves the concrete target application/window for a tool call's permission
+/// prompt and safety review: explicit window selector -> coordinate hit-test ->
+/// observation's target window -> active/foreground external window.
+pub(super) fn target_window_note(state: &ComputerState, input: &Value) -> Option<String> {
+    let backend = state.backend();
+    let host_id = state.host_window();
+
+    // 1. Explicit window_id / window_title / process_name.
+    if let Some(id) = input["window_id"].as_u64() {
+        if let Ok(Some(win)) = backend.window_by_id(WindowId(id)) {
+            if !state.is_host_window(win.id) {
+                if let Some(note) = format_window_note(&win) {
+                    return Some(note);
+                }
+            }
+        }
     }
-    if win.process_name.is_empty() {
-        Some(format!("\"{}\"", win.title))
-    } else if win.title.is_empty() {
-        Some(win.process_name)
+    if input["window_title"].is_string() || input["process_name"].is_string() {
+        if let Ok(Some(win)) = resolve_window(backend.as_ref(), input) {
+            if !state.is_host_window(win.id) {
+                if let Some(note) = format_window_note(&win) {
+                    return Some(note);
+                }
+            }
+        }
+    }
+
+    // 2. Coordinate target (single action or first step of a batch) -> hit-test Z-order.
+    let coord_source = if input["action"].as_str() == Some("batch") {
+        input["steps"]
+            .as_array()
+            .and_then(|steps| steps.first())
+            .unwrap_or(input)
     } else {
-        Some(format!("\"{}\" ({})", win.title, win.process_name))
+        input
+    };
+    let obs_id = coord_source["observation_id"]
+        .as_str()
+        .or_else(|| input["observation_id"].as_str());
+    let raw_screen = coord_source["raw_screen_coords"]
+        .as_bool()
+        .or_else(|| input["raw_screen_coords"].as_bool())
+        .unwrap_or(false);
+
+    let pt_opt = match (
+        coord_source["x"].as_f64().or_else(|| coord_source["from_x"].as_f64()),
+        coord_source["y"].as_f64().or_else(|| coord_source["from_y"].as_f64()),
+    ) {
+        (Some(x), Some(y)) if x.is_finite() && y.is_finite() => {
+            if raw_screen {
+                Some(Point {
+                    x: x.round() as i32,
+                    y: y.round() as i32,
+                })
+            } else {
+                state
+                    .observation(obs_id)
+                    .ok()
+                    .and_then(|obs| obs.coord_map)
+                    .and_then(|map| map.image_to_screen(x, y).ok())
+            }
+        }
+        _ => None,
+    };
+
+    if let Some(pt) = pt_opt {
+        if let Ok(Some(win)) = backend.window_at_point(pt.x, pt.y, host_id) {
+            if !state.is_host_window(win.id) {
+                if let Some(note) = format_window_note(&win) {
+                    return Some(note);
+                }
+            }
+        }
     }
+
+    // 3. Observation's recorded target window.
+    if let Ok(obs) = state.observation(obs_id) {
+        if let Some(win_id) = obs.target_window {
+            if !state.is_host_window(win_id) {
+                if let Ok(Some(win)) = backend.window_by_id(win_id) {
+                    if let Some(note) = format_window_note(&win) {
+                        return Some(note);
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Fallback to session's remembered active window or live foreground window.
+    active_window_note(state)
 }
 
 pub(super) fn map_error(err: ComputerError) -> ToolError {
@@ -284,10 +380,18 @@ pub(super) fn ensure_target_ready(
 
                 if needs_restore || !info.focused || covered_at_point {
                     let _ = backend.window_action(win_id, WindowAction::Focus);
-                    let settle = if needs_restore { 160 } else { 90 };
-                    sleep_interruptible(settle, state, cancel)?;
-                    if let Ok(Some(refreshed)) = backend.window_by_id(win_id) {
-                        info = refreshed;
+                    // Wait until the OS finishes unminimizing (macOS animations can take
+                    // ~250-350 ms) and focusing the target window before injecting input.
+                    let max_wait = if needs_restore { 360 } else { 180 };
+                    let deadline = Instant::now() + Duration::from_millis(max_wait);
+                    loop {
+                        sleep_interruptible(40, state, cancel)?;
+                        if let Ok(Some(refreshed)) = backend.window_by_id(win_id) {
+                            info = refreshed;
+                        }
+                        if (!info.minimized && info.focused) || Instant::now() >= deadline {
+                            break;
+                        }
                     }
                 }
 
@@ -323,7 +427,9 @@ pub(super) fn ensure_target_ready(
             .flatten()
             .is_some_and(|top| top.id == host);
         if host_on_top {
-            let _ = backend.send_window_to_back(host);
+            if !state.lower_host_window() {
+                let _ = backend.send_window_to_back(host);
+            }
             sleep_interruptible(70, state, cancel)?;
         }
     }
@@ -393,9 +499,15 @@ pub(super) fn capture_snapshot(
         Some(mut win) => {
             if win.minimized {
                 let _ = backend.window_action(win.id, WindowAction::Focus);
-                sleep_interruptible(150, state, cancel).map_err(map_error)?;
-                if let Ok(Some(refreshed)) = backend.window_by_id(win.id) {
-                    win = refreshed;
+                let deadline = Instant::now() + Duration::from_millis(360);
+                loop {
+                    sleep_interruptible(40, state, cancel).map_err(map_error)?;
+                    if let Ok(Some(refreshed)) = backend.window_by_id(win.id) {
+                        win = refreshed;
+                    }
+                    if !win.minimized || Instant::now() >= deadline {
+                        break;
+                    }
                 }
             }
             if !state.is_host_window(win.id) {

@@ -12,9 +12,6 @@
  * (`./frame`, `ui/TitleBar`). The stand has no system menu to put anything in.
  */
 
-// Type only: the module itself is loaded on demand, and never in the stand.
-import type { Submenu as HelpSubmenu } from "@tauri-apps/api/menu";
-
 import { inTauri } from "./demo";
 import { ownTitleBar } from "./frame";
 
@@ -27,38 +24,32 @@ export type HelpMenu = {
 /**
  * Puts the Help menu in place, replacing the one from a previous call.
  *
- * On macOS the menu bar is the system's and carries Edit, without which
- * `⌘C` and `⌘V` stop working in the webview — so the default menu is kept and
- * the items go into its own Help. On Linux there is no default worth keeping,
- * and Help is the whole bar.
+ * On macOS the Help submenu is updated in place in Rust (`set_macos_help_menu`)
+ * rather than rebuilding `Menu.default()` and calling `setAsAppMenu()`: replacing
+ * `NSApp.mainMenu` after launch strips AppKit's automatic `Start Dictation…` and
+ * `Emoji & Symbols` items from the Edit menu. On Linux there is no default worth
+ * keeping, and Help is the whole bar.
  */
 export async function setHelpMenu(help: HelpMenu): Promise<void> {
   // A window that draws its own title bar has Help in it (`ui/TitleBar`), and
   // a system menu bar under that would be the second strip the bar replaced.
   if (!inTauri || ownTitleBar) return;
-  const { Menu, MenuItem, Submenu } = await import("@tauri-apps/api/menu");
 
+  if (navigator.userAgent.includes("Mac")) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("set_macos_help_menu", {
+      title: help.title,
+      items: help.items.map(({ id, text }) => ({ id, text })),
+    });
+    return;
+  }
+
+  const { Menu, MenuItem, Submenu } = await import("@tauri-apps/api/menu");
   const items = await Promise.all(
     help.items.map((item) =>
       MenuItem.new({ id: item.id, text: item.text, action: item.action }),
     ),
   );
-
-  if (navigator.userAgent.includes("Mac")) {
-    const menu = await Menu.default();
-    // The default Help is found by the name Tauri gives it; if a later
-    // version renames it, the items get a menu of their own instead of
-    // disappearing.
-    let own: HelpSubmenu | null = null;
-    for (const entry of await menu.items()) {
-      if (entry instanceof Submenu && (await entry.text()) === "Help") own = entry;
-    }
-    if (own !== null) await own.append(items);
-    else await menu.append(await Submenu.new({ text: help.title, items }));
-    await menu.setAsAppMenu();
-    return;
-  }
-
   const menu = await Menu.new({
     items: [await Submenu.new({ text: help.title, items })],
   });

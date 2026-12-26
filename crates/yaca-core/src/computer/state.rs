@@ -223,6 +223,12 @@ impl ComputerState {
             .is_some_and(|observer| observer.handles_physical_escape())
     }
 
+    pub fn lower_host_window(&self) -> bool {
+        self.observer
+            .as_ref()
+            .is_some_and(|observer| observer.lower_host_window())
+    }
+
     pub fn record_observation(
         &self,
         target_window: Option<WindowId>,

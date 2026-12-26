@@ -13,6 +13,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 pub mod glow;
+pub mod macos_model;
 
 #[cfg(windows)]
 mod win_bar;
@@ -23,7 +24,14 @@ mod win_prompt;
 #[cfg(windows)]
 mod win_runtime;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+mod macos_objc;
+#[cfg(target_os = "macos")]
+mod macos_panel;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod stub;
 
 use std::collections::{HashMap, HashSet};
@@ -51,7 +59,9 @@ pub use glow::OverlayPhase;
 
 #[cfg(windows)]
 use win_runtime as platform;
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+use macos as platform;
+#[cfg(not(any(windows, target_os = "macos")))]
 use stub as platform;
 
 /// Event telling the main window to open Settings on a specific section (`"tools"`).
@@ -294,6 +304,8 @@ struct Inner {
     stop_gen: u64,
     overlay_capture_depth: usize,
     host_capture_depth: usize,
+    focus_restore_gen: u64,
+    pending_focus_restore: Option<u64>,
 }
 
 /// Shell-owned manager for the Computer Use native desktop overlay.
@@ -318,6 +330,8 @@ impl OverlayManager {
                 stop_gen: 0,
                 overlay_capture_depth: 0,
                 host_capture_depth: 0,
+                focus_restore_gen: 0,
+                pending_focus_restore: None,
             }),
             kb_hook_active: Arc::new(AtomicBool::new(false)),
             runtime: OnceLock::new(),
@@ -339,7 +353,8 @@ impl OverlayManager {
         let app_focus = app.clone();
         let app_settings = app.clone();
         let app_prefs = app.clone();
-        let app_answer = app;
+        let app_answer = app.clone();
+        let app_runtime = app;
 
         let callbacks = OverlayCallbacks {
             on_stop: Arc::new(move |via_esc| {
@@ -387,6 +402,7 @@ impl OverlayManager {
         };
 
         let _ = self.runtime.set(platform::PlatformRuntime::start(
+            app_runtime,
             callbacks,
             self.kb_hook_active.clone(),
         ));
@@ -486,6 +502,7 @@ impl OverlayManager {
             };
             inner.stopped_notice = Some(reason);
             inner.stop_gen = inner.stop_gen.wrapping_add(1);
+            cancel_focus_restore(&mut inner);
             let gen = inner.stop_gen;
             let snap = build_snapshot(&inner);
             (to_cancel, was_preview, snap, gen)
@@ -527,9 +544,22 @@ impl OverlayManager {
         self.push_snapshot(snap);
     }
 
+    fn flush_pending_focus_restore(&self, expected_gen: Option<u64>) {
+        let should_restore = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            take_focus_restore(&mut inner, expected_gen)
+        };
+        if should_restore {
+            if let Some(rt) = self.runtime.get() {
+                rt.restore_focus_if_active();
+            }
+        }
+    }
+
     fn on_core_event(&self, session_id: &SessionId, event: ComputerEvent) {
         match event {
             ComputerEvent::BeforeCapture { hide_host } => {
+                self.flush_pending_focus_restore(None);
                 let wait_host_frame = {
                     let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                     resolve_pending_observers(&mut inner);
@@ -551,6 +581,7 @@ impl OverlayManager {
                     }
                 };
                 if let Some(rt) = self.runtime.get() {
+                    rt.snapshot_frontmost_focus();
                     rt.capture_excluded_sync(true);
                 }
                 if hide_host {
@@ -581,6 +612,7 @@ impl OverlayManager {
                 }
             }
             ComputerEvent::BeforeInput { point, click } => {
+                self.flush_pending_focus_restore(None);
                 if let Some(pt) = point {
                     let (want_bar, want_ripple) = {
                         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -602,6 +634,10 @@ impl OverlayManager {
                 point,
                 label,
             } => {
+                self.flush_pending_focus_restore(None);
+                if let Some(rt) = self.runtime.get() {
+                    rt.snapshot_frontmost_focus();
+                }
                 let snap = {
                     let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                     resolve_pending_observers(&mut inner);
@@ -639,6 +675,11 @@ impl OverlayManager {
             reduce_agent_event(&mut inner, session_id, event)
         };
 
+        if outcome.snapshot_frontmost {
+            if let Some(rt) = self.runtime.get() {
+                rt.snapshot_frontmost_focus();
+            }
+        }
         if outcome.release_host {
             if let Some(app) = self.app.get() {
                 set_host_capture_excluded(app, false);
@@ -652,6 +693,11 @@ impl OverlayManager {
         if let Some(snap) = outcome.snap {
             self.push_snapshot(snap);
         }
+        if let Some(restore_gen) = outcome.focus_restore_gen {
+            if let Some(app) = self.app.get() {
+                spawn_focus_restore_timer(app, restore_gen);
+            }
+        }
         if let Some(stop_gen) = outcome.stop_timer_gen {
             if let Some(app) = self.app.get() {
                 spawn_stop_dismiss_timer(app, stop_gen);
@@ -664,6 +710,9 @@ impl OverlayManager {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let (ro, rh) = release_session_captures(&mut inner, session_id);
             let removed = inner.sessions.remove(session_id).is_some();
+            if !inner.sessions.values().any(|s| s.engaged_this_turn) {
+                cancel_focus_restore(&mut inner);
+            }
             let snap = removed.then(|| build_snapshot(&inner));
             (snap, ro, rh)
         };
@@ -694,6 +743,8 @@ struct ReduceOutcome {
     stop_timer_gen: Option<u64>,
     release_overlay: bool,
     release_host: bool,
+    snapshot_frontmost: bool,
+    focus_restore_gen: Option<u64>,
 }
 
 impl ReduceOutcome {
@@ -703,6 +754,8 @@ impl ReduceOutcome {
             stop_timer_gen: None,
             release_overlay: false,
             release_host: false,
+            snapshot_frontmost: false,
+            focus_restore_gen: None,
         }
     }
 
@@ -712,6 +765,44 @@ impl ReduceOutcome {
             ..Self::none()
         }
     }
+}
+
+fn schedule_focus_restore(inner: &mut Inner) -> u64 {
+    inner.focus_restore_gen = inner.focus_restore_gen.wrapping_add(1);
+    let gen = inner.focus_restore_gen;
+    inner.pending_focus_restore = Some(gen);
+    gen
+}
+
+fn cancel_focus_restore(inner: &mut Inner) {
+    inner.pending_focus_restore = None;
+}
+
+fn take_focus_restore(inner: &mut Inner, expected_gen: Option<u64>) -> bool {
+    let Some(pending) = inner.pending_focus_restore else {
+        return false;
+    };
+    if expected_gen.is_some_and(|g| g != pending) {
+        return false;
+    }
+    inner.pending_focus_restore = None;
+    inner
+        .sessions
+        .values()
+        .any(|s| s.engaged_this_turn && s.pending_permissions.is_empty())
+}
+
+fn spawn_focus_restore_timer(app: &AppHandle, restore_gen: u64) {
+    let app_restore = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // Defer briefly so an immediately following `ToolCallDenied` or
+        // `TurnCancelled` cancels focus restoration instead of hiding Yaca
+        // when the user clicks Deny or Stop in Yaca's main window.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        app_restore
+            .state::<OverlayManager>()
+            .flush_pending_focus_restore(Some(restore_gen));
+    });
 }
 
 fn spawn_stop_dismiss_timer(app: &AppHandle, stop_gen: u64) {
@@ -764,6 +855,7 @@ fn reduce_agent_event(
             if request.kind == PermissionKind::ComputerUse =>
         {
             inner.stopped_notice = None;
+            cancel_focus_restore(inner);
             let entry = inner.sessions.entry(session_id.clone()).or_default();
             if let Some(esc) = &entry.escaped {
                 esc.store(false, Ordering::Release);
@@ -797,19 +889,29 @@ fn reduce_agent_event(
                 position: request.position,
                 total: request.total,
             });
-            ReduceOutcome::with_snap(build_snapshot(inner))
+            let mut out = ReduceOutcome::with_snap(build_snapshot(inner));
+            out.snapshot_frontmost = true;
+            out
         }
         AgentEvent::PermissionResolved { request_id, .. } => {
-            if let Some(entry) = inner.sessions.get_mut(session_id) {
+            let outcome = if let Some(entry) = inner.sessions.get_mut(session_id) {
                 let before = entry.pending_permissions.len();
                 entry
                     .pending_permissions
                     .retain(|p| p.request_id != request_id.0);
                 if entry.pending_permissions.len() != before {
-                    ReduceOutcome::with_snap(build_snapshot(inner))
+                    Some(entry.pending_permissions.is_empty() && entry.engaged_this_turn)
                 } else {
-                    ReduceOutcome::none()
+                    None
                 }
+            } else {
+                None
+            };
+            if let Some(should_restore) = outcome {
+                let focus_restore_gen = should_restore.then(|| schedule_focus_restore(inner));
+                let mut out = ReduceOutcome::with_snap(build_snapshot(inner));
+                out.focus_restore_gen = focus_restore_gen;
+                out
             } else {
                 ReduceOutcome::none()
             }
@@ -831,11 +933,11 @@ fn reduce_agent_event(
             if let Some(t) = target.as_deref().filter(|s| !s.is_empty()) {
                 entry.detail = t.to_string();
             }
-            ReduceOutcome::with_snap(build_snapshot(inner))
+            let mut out = ReduceOutcome::with_snap(build_snapshot(inner));
+            out.snapshot_frontmost = true;
+            out
         }
-        AgentEvent::ToolCallFinished { call_id, .. }
-        | AgentEvent::ToolCallFailed { call_id, .. }
-        | AgentEvent::ToolCallRejected { call_id, .. } => {
+        AgentEvent::ToolCallFinished { call_id, .. } => {
             if let Some(entry) = inner.sessions.get_mut(session_id) {
                 if entry.active_calls.remove(&call_id.0) {
                     ReduceOutcome::with_snap(build_snapshot(inner))
@@ -846,9 +948,23 @@ fn reduce_agent_event(
                 ReduceOutcome::none()
             }
         }
+        AgentEvent::ToolCallFailed { call_id, .. }
+        | AgentEvent::ToolCallRejected { call_id, .. } => {
+            let removed = inner
+                .sessions
+                .get_mut(session_id)
+                .is_some_and(|entry| entry.active_calls.remove(&call_id.0));
+            if removed {
+                cancel_focus_restore(inner);
+                ReduceOutcome::with_snap(build_snapshot(inner))
+            } else {
+                ReduceOutcome::none()
+            }
+        }
         AgentEvent::ToolCallDenied {
             call_id, stopped, ..
         } => {
+            cancel_focus_restore(inner);
             if let Some(entry) = inner.sessions.get_mut(session_id) {
                 let had = entry.active_calls.remove(&call_id.0) || entry.engaged_this_turn;
                 if had {
@@ -877,6 +993,7 @@ fn reduce_agent_event(
             }
         }
         AgentEvent::TurnFinished { .. } | AgentEvent::TurnCancelled { .. } => {
+            cancel_focus_restore(inner);
             let (release_overlay, release_host) = release_session_captures(inner, session_id);
             let snap = inner
                 .sessions
@@ -887,6 +1004,8 @@ fn reduce_agent_event(
                 stop_timer_gen: None,
                 release_overlay,
                 release_host,
+                snapshot_frontmost: false,
+                focus_restore_gen: None,
             }
         }
         _ => ReduceOutcome::none(),
@@ -1012,6 +1131,10 @@ impl ComputerObserver for SessionComputerObserver {
         main_window_id(&self.app)
     }
 
+    fn lower_host_window(&self) -> bool {
+        lower_host_window(&self.app)
+    }
+
     fn is_escaped(&self) -> bool {
         self.escaped.load(Ordering::Acquire)
     }
@@ -1056,7 +1179,12 @@ fn main_window_id(app: &AppHandle) -> Option<WindowId> {
     Some(WindowId(hwnd.0 as usize as u64))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn main_window_id(app: &AppHandle) -> Option<WindowId> {
+    macos::main_window_id(app)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn main_window_id(_app: &AppHandle) -> Option<WindowId> {
     None
 }
@@ -1073,8 +1201,29 @@ fn set_host_capture_excluded(app: &AppHandle, excluded: bool) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn set_host_capture_excluded(app: &AppHandle, excluded: bool) {
+    macos::set_host_capture_excluded(app, excluded);
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn set_host_capture_excluded(_app: &AppHandle, _excluded: bool) {}
+
+#[cfg(target_os = "macos")]
+fn lower_host_window(app: &AppHandle) -> bool {
+    macos::lower_host_window(app)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn lower_host_window(_app: &AppHandle) -> bool {
+    false
+}
+
+/// Whether this platform presents `PermissionKind::ComputerUse` prompts via a
+/// native non-activating floating approval panel on screen.
+pub(crate) fn has_native_approval_panel() -> bool {
+    platform::HAS_APPROVAL_PANEL
+}
 
 /// Whether this OS build renders the native Computer Use glow & floating bar overlay.
 #[tauri::command]
@@ -1147,6 +1296,8 @@ mod tests {
             stop_gen: 0,
             overlay_capture_depth: 0,
             host_capture_depth: 0,
+            focus_restore_gen: 0,
+            pending_focus_restore: None,
         };
         let sid = SessionId::from("s1".to_string());
 
@@ -1220,5 +1371,136 @@ mod tests {
             },
         );
         assert!(inner.sessions.get(&sid).unwrap().active_calls.is_empty());
+    }
+
+    #[test]
+    fn reduce_agent_event_tracks_focus_snapshot_and_restore_triggers() {
+        let mut inner = Inner {
+            config: OverlayConfig::from(&Preferences::default()),
+            labels: OverlayLabels::default(),
+            sessions: HashMap::new(),
+            pending_observers: Vec::new(),
+            preview: false,
+            preview_window: None,
+            stopped_notice: None,
+            stop_gen: 0,
+            overlay_capture_depth: 0,
+            host_capture_depth: 0,
+            focus_restore_gen: 0,
+            pending_focus_restore: None,
+        };
+        let sid = SessionId::from("s_focus".to_string());
+
+        let start = reduce_agent_event(
+            &mut inner,
+            &sid,
+            &AgentEvent::ToolCallStarted {
+                turn_id: TurnId("t1".into()),
+                call_id: CallId("c1".into()),
+                tool: "ComputerAct".into(),
+                target: Some("click".into()),
+                description: None,
+                input: serde_json::json!({}),
+                parent: None,
+            },
+        );
+        assert!(start.snapshot_frontmost);
+        assert!(start.focus_restore_gen.is_none());
+
+        let make_req = |id: &str, pos: u32, total: u32| AgentEvent::PermissionRequested {
+            request: PermissionRequest {
+                id: RequestId(id.into()),
+                call_id: CallId("c1".into()),
+                kind: PermissionKind::ComputerUse,
+                target: "click".into(),
+                detail: "ComputerAct: click".into(),
+                note: None,
+                size_bytes: None,
+                files: None,
+                invariant: None,
+                unsaved: None,
+                server: None,
+                scopes: vec![ScopeKey::Tool {
+                    name: "ComputerAct".into(),
+                }],
+                position: pos,
+                total,
+            },
+        };
+
+        let req1 = reduce_agent_event(&mut inner, &sid, &make_req("r1", 1, 2));
+        assert!(req1.snapshot_frontmost);
+        let req2 = reduce_agent_event(&mut inner, &sid, &make_req("r2", 2, 2));
+        assert!(req2.snapshot_frontmost);
+
+        // Resolving the first while a second is still pending must NOT schedule focus restore yet.
+        let res1 = reduce_agent_event(
+            &mut inner,
+            &sid,
+            &AgentEvent::PermissionResolved {
+                request_id: RequestId("r1".into()),
+            },
+        );
+        assert!(res1.focus_restore_gen.is_none());
+
+        // Resolving the last pending ComputerUse permission schedules deferred focus restore.
+        let res2 = reduce_agent_event(
+            &mut inner,
+            &sid,
+            &AgentEvent::PermissionResolved {
+                request_id: RequestId("r2".into()),
+            },
+        );
+        let restore_gen = res2.focus_restore_gen.expect("expected scheduled focus restore");
+        assert!(take_focus_restore(&mut inner, Some(restore_gen)));
+        // Consuming once clears pending restore so a later timer tick is a no-op.
+        assert!(!take_focus_restore(&mut inner, Some(restore_gen)));
+
+        // Deny path: `PermissionResolved` followed by `ToolCallDenied` must cancel focus restore.
+        let _ = reduce_agent_event(&mut inner, &sid, &make_req("r3", 1, 1));
+        let res3 = reduce_agent_event(
+            &mut inner,
+            &sid,
+            &AgentEvent::PermissionResolved {
+                request_id: RequestId("r3".into()),
+            },
+        );
+        let deny_gen = res3.focus_restore_gen.expect("scheduled before ToolCallDenied");
+        let _ = reduce_agent_event(
+            &mut inner,
+            &sid,
+            &AgentEvent::ToolCallDenied {
+                call_id: CallId("c1".into()),
+                reason: None,
+                stopped: false,
+            },
+        );
+        assert!(
+            !take_focus_restore(&mut inner, Some(deny_gen)),
+            "ToolCallDenied must cancel pending focus restore"
+        );
+
+        // Cancel path: `PermissionResolved` followed by `TurnCancelled` must cancel focus restore.
+        let _ = reduce_agent_event(&mut inner, &sid, &make_req("r4", 1, 1));
+        let res4 = reduce_agent_event(
+            &mut inner,
+            &sid,
+            &AgentEvent::PermissionResolved {
+                request_id: RequestId("r4".into()),
+            },
+        );
+        let cancel_gen = res4.focus_restore_gen.expect("scheduled before TurnCancelled");
+        let _ = reduce_agent_event(
+            &mut inner,
+            &sid,
+            &AgentEvent::TurnCancelled {
+                turn_id: TurnId("t1".into()),
+                at: yaca_core::event::TsMillis(0),
+            },
+        );
+        assert!(
+            !take_focus_restore(&mut inner, Some(cancel_gen)),
+            "TurnCancelled must cancel pending focus restore"
+        );
     }
 }

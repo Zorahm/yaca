@@ -56,6 +56,7 @@ import { builtinFor, menuFor, type Builtin, type MenuCommand, type SlashItem } f
 import { ContextWindow } from "./ContextWindow";
 import { ContextRing } from "./ContextRing";
 import { useBrowserCover } from "./browser/cover";
+import { isCompositionKeyEvent, syncTextareaHeight } from "./composerInput";
 
 
 export type ComposerActions = {
@@ -311,6 +312,8 @@ export function Composer({
   const [caret, setCaret] = useState(0);
   /** Where to put the caret when the field gets text that shifts it. */
   const pendingCaret = useRef<number | null>(null);
+  /** Active IME or macOS Dictation marked-text session. */
+  const composing = useRef(false);
   const mentions = useMentions({
     text,
     caret,
@@ -335,24 +338,13 @@ export function Composer({
   // Auto-height up to twelve lines, then an internal scroll (§7).
   // Hold the field wrapper's height while measuring `scrollHeight` so the
   // temporary `height: auto` reset does not collapse the composer row and
-  // clamp the feed's scrollTop upward on every keystroke.
+  // clamp the feed's scrollTop upward on every keystroke. Avoid collapsing or
+  // moving selection while IME/macOS Dictation composition is active.
   useLayoutEffect(() => {
     const node = field.current;
     if (!node) return;
-    const parent = node.parentElement;
-    const prevHeight = node.offsetHeight;
-    if (parent && prevHeight > 0) {
-      parent.style.minHeight = `${prevHeight}px`;
-    }
-    node.style.height = "auto";
-    node.style.height = `${node.scrollHeight}px`;
-    if (parent) {
-      parent.style.minHeight = "";
-    }
-    const pending = pendingCaret.current;
-    if (pending !== null) {
+    if (syncTextareaHeight(node, composing.current, pendingCaret.current)) {
       pendingCaret.current = null;
-      node.setSelectionRange(pending, pending);
     }
   }, [text]);
 
@@ -510,15 +502,37 @@ export function Composer({
               value={text}
               disabled={disabled}
               placeholder={t("composer.placeholder")}
-              onChange={(e) => {
-                setText(e.target.value);
-                setCaret(e.target.selectionStart);
+              aria-label={t("composer.placeholder")}
+              spellCheck={true}
+              autoCorrect="on"
+              autoCapitalize="sentences"
+              inputMode="text"
+              onCompositionStart={() => {
+                composing.current = true;
+              }}
+              onCompositionEnd={(e) => {
+                composing.current = false;
+                const node = e.currentTarget;
+                setText(node.value);
+                setCaret(node.selectionStart);
+                if (syncTextareaHeight(node, false, pendingCaret.current)) {
+                  pendingCaret.current = null;
+                }
                 actions.typed?.();
               }}
-              onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+              onChange={(e) => {
+                setText(e.target.value);
+                if (!composing.current) {
+                  setCaret(e.target.selectionStart);
+                  actions.typed?.();
+                }
+              }}
+              onSelect={(e) => {
+                if (!composing.current) setCaret(e.currentTarget.selectionStart);
+              }}
               onPaste={pasteImages}
               onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (isCompositionKeyEvent(e.nativeEvent, composing.current)) return;
                 // While the command menu §7.3 is open, the arrows, `⇥` and `⏎` belong
                 // to it. `⇧⇥` is not touched: it is the mode switch §13.
                 if (slash !== null) {

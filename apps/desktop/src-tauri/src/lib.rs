@@ -13,6 +13,7 @@ mod decision;
 mod files;
 #[cfg(target_os = "windows")]
 mod keymenu;
+mod macos_input;
 mod mcp;
 mod notify;
 mod prefs;
@@ -950,7 +951,11 @@ pub fn run() {
                 if let Err(why) = keymenu::install(&window) {
                     eprintln!("warning: could not suppress Windows keymenu: {why}");
                 }
+                #[cfg(target_os = "macos")]
+                macos_input::ensure_webview_first_responder(&window);
             }
+            #[cfg(target_os = "macos")]
+            macos_input::prepare_edit_menu(app.handle());
             app.state::<AppState>().set_prefs(loaded_prefs.clone());
             app.state::<computer_overlay::OverlayManager>()
                 .init(app.handle().clone(), &loaded_prefs);
@@ -985,7 +990,18 @@ pub fn run() {
             remote::start_saved(app.handle().clone());
             Ok(())
         })
-        .on_window_event(tray::on_window_event)
+        .on_menu_event(|app, event| {
+            macos_input::on_menu_event(app, event.id().as_ref());
+        })
+        .on_window_event(|window, event| {
+            tray::on_window_event(window, event);
+            #[cfg(target_os = "macos")]
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Focused(true)) {
+                if let Some(webview) = window.app_handle().get_webview_window("main") {
+                    macos_input::ensure_webview_first_responder(&webview);
+                }
+            }
+        })
         .invoke_handler(only_the_window(tauri::generate_handler![
             projects,
             project_entries::project_entries,
@@ -1100,6 +1116,7 @@ pub fn run() {
             computer_overlay::computer_overlay_preview_active,
             computer_overlay::cua_driver_status,
             tray::set_tray_labels,
+            macos_input::set_macos_help_menu,
             update::check_for_updates,
             update::update_status,
             update::install::install_app_update,
@@ -1148,6 +1165,10 @@ pub fn run() {
         .build(context)
         .expect("could not start the application")
         .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::RunEvent::Ready) {
+                macos_input::ensure_edit_menu_dictation(app);
+            }
             if matches!(
                 event,
                 tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit

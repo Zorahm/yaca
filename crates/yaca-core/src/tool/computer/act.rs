@@ -13,8 +13,8 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    active_window_note, capture_snapshot, check_abort, ensure_target_ready, foreground_line,
-    is_aborted, map_error, permission_need, sleep_interruptible, SnapshotOpts,
+    capture_snapshot, check_abort, ensure_target_ready, foreground_line, is_aborted, map_error,
+    permission_need, sleep_interruptible, target_window_note, SnapshotOpts,
 };
 use crate::computer::keys::{parse_chord, parse_modifier, parse_single_key, Key, KeyChord, Modifier};
 use crate::computer::state::{ComputerState, StoredElement};
@@ -225,7 +225,7 @@ impl Tool for ComputerAct {
         let target = summarize_action_with_state(&self.state, action, input);
         let detail = format_act_detail(&self.state, action, input);
         let mut need = permission_need(self.name(), target, detail);
-        if let Some(win_note) = active_window_note(&self.state) {
+        if let Some(win_note) = target_window_note(&self.state, input) {
             need = need.note(win_note);
         }
         Some(need)

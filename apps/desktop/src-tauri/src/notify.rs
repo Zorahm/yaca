@@ -10,7 +10,7 @@
 //! API lives on mobile. A toast you cannot click does not solve the problem.
 
 use yaca_core::event::AgentEvent;
-use yaca_core::permission::PermissionRequest;
+use yaca_core::permission::{PermissionKind, PermissionRequest};
 use yaca_core::question::QuestionRequest;
 
 use tauri::{AppHandle, Manager};
@@ -61,7 +61,12 @@ pub async fn watch(app: AppHandle, mut events: Receiver<AgentEvent>, stop: Cance
                     // Both asked at event time rather than tracked: the
                     // setting can be switched in the other window mid-turn,
                     // and a copy taken at subscribe time would be stale.
-                    let asked = unattended(enabled(&app), focused(&app), &event);
+                    let asked = unattended(
+                        enabled(&app),
+                        focused(&app),
+                        crate::computer_overlay::has_native_approval_panel(),
+                        &event,
+                    );
                     if let Some(asked) = asked {
                         push(&app, &asked.body());
                     }
@@ -76,17 +81,33 @@ pub async fn watch(app: AppHandle, mut events: Receiver<AgentEvent>, stop: Cance
     }
 }
 
-/// Decides whether an event warrants a notification: a pure function of three
-/// pieces of data — the setting (§10), window focus and the kind of event.
-/// Separated from delivery so the test argues with it, not with the OS.
+/// Decides whether an event warrants a notification: a pure function of four
+/// pieces of data — the setting (§10), window focus, whether Computer Use
+/// permissions already render in a native non-activating floating panel, and
+/// the kind of event. Separated from delivery so the test argues with it, not
+/// with the OS.
 ///
 /// `Some` carries the request itself: its target, or its question, is what
 /// the human reads on the toast.
-fn unattended(enabled: bool, focused: bool, event: &AgentEvent) -> Option<Asked<'_>> {
+fn unattended(
+    enabled: bool,
+    focused: bool,
+    has_cu_panel: bool,
+    event: &AgentEvent,
+) -> Option<Asked<'_>> {
     if !enabled || focused {
         return None;
     }
     match event {
+        // When the native non-activating floating approval panel is available
+        // (Windows & macOS), Computer Use prompts are already displayed right
+        // above the target app; raising an OS toast would invite clicking it
+        // and stealing focus back to Yaca's main window.
+        AgentEvent::PermissionRequested { request }
+            if has_cu_panel && request.kind == PermissionKind::ComputerUse =>
+        {
+            None
+        }
         AgentEvent::PermissionRequested { request } => Some(Asked::Permission(request)),
         // A question holds the turn until someone answers it, as a permission
         // does, so the same toast is what brings the human back.
@@ -207,14 +228,25 @@ mod tests {
     /// Window minimized or unfocused — a permission request makes noise.
     #[test]
     fn unfocused_request_notifies() {
-        assert!(unattended(true, false, &permission("cargo test")).is_some());
+        assert!(unattended(true, false, true, &permission("cargo test")).is_some());
+    }
+
+    /// Computer Use permissions already render on screen via the non-activating
+    /// floating panel on Windows/macOS, so no redundant OS toast is raised.
+    #[test]
+    fn computer_use_request_skips_toast_when_floating_panel_is_present() {
+        let mut cu = request("click \"Send\"");
+        cu.kind = PermissionKind::ComputerUse;
+        let event = AgentEvent::PermissionRequested { request: cu };
+        assert!(unattended(true, false, true, &event).is_none());
+        assert!(unattended(true, false, false, &event).is_some());
     }
 
     /// The window is being watched — the inline block is seen on its own,
     /// a toast would be a duplicate.
     #[test]
     fn focused_request_stays_silent() {
-        assert!(unattended(true, true, &permission("cargo test")).is_none());
+        assert!(unattended(true, true, true, &permission("cargo test")).is_none());
     }
 
     /// Only a permission request: other events require no noise even
@@ -242,7 +274,7 @@ mod tests {
             },
         ];
         for event in &events {
-            assert!(unattended(true, false, event).is_none(), "{event:?}");
+            assert!(unattended(true, false, true, event).is_none(), "{event:?}");
         }
     }
 
@@ -250,14 +282,14 @@ mod tests {
     /// feed still waits; only the toast goes away.
     #[test]
     fn a_switched_off_setting_silences_an_unfocused_request() {
-        assert!(unattended(false, false, &permission("cargo test")).is_none());
+        assert!(unattended(false, false, true, &permission("cargo test")).is_none());
     }
 
     /// The toast carries what the human will read — the request target.
     #[test]
     fn toast_carries_request_target() {
         assert_eq!(
-            unattended(true, false, &permission("git commit"))
+            unattended(true, false, true, &permission("git commit"))
                 .unwrap()
                 .body(),
             toast_body("git commit")
@@ -278,7 +310,7 @@ mod tests {
                 other_placeholder: None,
             },
         };
-        let asked = unattended(true, false, &event).expect("no toast for a question");
+        let asked = unattended(true, false, true, &event).expect("no toast for a question");
         assert!(asked.body().ends_with("Which path?"));
     }
 

@@ -60,6 +60,7 @@ use super::{OverlayCallbacks, OverlayCommand, OverlayConfig, OverlayLabels, Over
 use crate::prefs::OverlayBarDock;
 
 pub const SUPPORTED: bool = true;
+pub const HAS_APPROVAL_PANEL: bool = true;
 
 const WM_APP_WAKE: u32 = WM_APP + 17;
 const WM_APP_DISMISS_POPUPS: u32 = WM_APP + 18;
@@ -115,7 +116,11 @@ pub struct PlatformRuntime {
 }
 
 impl PlatformRuntime {
-    pub fn start(callbacks: OverlayCallbacks, kb_hook_active: Arc<AtomicBool>) -> Self {
+    pub fn start(
+        _app: tauri::AppHandle,
+        callbacks: OverlayCallbacks,
+        kb_hook_active: Arc<AtomicBool>,
+    ) -> Self {
         let queue = Arc::new(SharedQueue {
             items: Mutex::new(VecDeque::new()),
             wake_hwnd: Mutex::new(None),
@@ -177,6 +182,10 @@ impl PlatformRuntime {
         let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let _ = cvar.wait_timeout_while(guard, Duration::from_millis(120), |done| !*done);
     }
+
+    pub fn snapshot_frontmost_focus(&self) {}
+
+    pub fn restore_focus_if_active(&self) {}
 
     pub fn shutdown(&self) {
         let ack = Arc::new((Mutex::new(false), Condvar::new()));

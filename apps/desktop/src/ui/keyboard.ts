@@ -46,7 +46,15 @@ export function useShortcuts(shortcuts: Shortcuts): void {
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       const s = current.current;
-      if (s.suspended || event.defaultPrevented || event.isComposing || event.keyCode === 229 || hasOpenModal()) return;
+      if (
+        s.suspended ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.key === "Process" ||
+        event.key === "Dead" ||
+        hasOpenModal()
+      ) return;
 
       const meta = event.ctrlKey || event.metaKey;
 

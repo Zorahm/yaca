@@ -780,3 +780,190 @@ async fn act_restores_minimized_target_adjusts_moved_window_and_lowers_host_wind
         .unwrap()
         .contains(&RecordedAction::SendWindowToBack(host_id)));
 }
+
+#[tokio::test]
+async fn permission_note_resolves_window_by_id_and_click_point_ignoring_host() {
+    use crate::computer::{ComputerEvent, ComputerObserver, WindowInfo};
+
+    struct HostObserver(WindowId);
+    impl ComputerObserver for HostObserver {
+        fn on_event(&self, _event: ComputerEvent) {}
+        fn host_window(&self) -> Option<WindowId> {
+            Some(self.0)
+        }
+    }
+
+    let dir = TempDir::new();
+    let ws = crate::workspace::Workspace::open(dir.path()).unwrap();
+    let backend = Arc::new(MockComputerBackend::default());
+    let host_id = WindowId(9999);
+    {
+        let mut wins = backend.windows.lock().unwrap();
+        wins[0].focused = false;
+        wins.push(WindowInfo {
+            id: host_id,
+            title: "Yaca".into(),
+            class_name: "TauriWindow".into(),
+            process_name: "Yaca".into(),
+            pid: 1111,
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                width: 3840,
+                height: 2100,
+            },
+            focused: true,
+            minimized: false,
+            maximized: false,
+        });
+    }
+
+    let state = Arc::new(ComputerState::with_observer(
+        backend.clone(),
+        Some(Arc::new(HostObserver(host_id))),
+    ));
+    let win_tool = ComputerWindow::new(state.clone());
+    let act_tool = ComputerAct::new(state.clone());
+
+    // Explicit window_id resolves the target app title/process even when Yaca is focused.
+    let need = win_tool
+        .permission(&ws, &json!({ "action": "focus", "window_id": 1001 }))
+        .unwrap();
+    assert_eq!(
+        need.note.as_deref(),
+        Some("\"Untitled - Notepad\" (notepad.exe)")
+    );
+
+    // Coordinate click hit-tests non-host windows at the point so the reviewer sees the app.
+    let click_need = act_tool
+        .permission(
+            &ws,
+            &json!({
+                "action": "click",
+                "x": 500,
+                "y": 400,
+                "raw_screen_coords": true
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        click_need.note.as_deref(),
+        Some("\"Untitled - Notepad\" (notepad.exe)")
+    );
+}
+
+#[tokio::test]
+async fn observer_lower_host_window_is_used_instead_of_backend_fallback() {
+    use std::sync::atomic::AtomicBool;
+
+    use crate::computer::{ComputerEvent, ComputerObserver, WindowInfo};
+
+    struct LoweringObserver {
+        host: WindowId,
+        lowered: AtomicBool,
+    }
+    impl ComputerObserver for LoweringObserver {
+        fn on_event(&self, _event: ComputerEvent) {}
+        fn host_window(&self) -> Option<WindowId> {
+            Some(self.host)
+        }
+        fn lower_host_window(&self) -> bool {
+            self.lowered.store(true, Ordering::Relaxed);
+            true
+        }
+    }
+
+    let dir = TempDir::new();
+    let backend = Arc::new(MockComputerBackend::default());
+    let host_id = WindowId(9999);
+    {
+        let mut wins = backend.windows.lock().unwrap();
+        wins[0].focused = false;
+        wins.push(WindowInfo {
+            id: host_id,
+            title: "Yaca".into(),
+            class_name: "TauriWindow".into(),
+            process_name: "Yaca".into(),
+            pid: 1111,
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                width: 3840,
+                height: 2100,
+            },
+            focused: true,
+            minimized: false,
+            maximized: false,
+        });
+    }
+    let observer = Arc::new(LoweringObserver {
+        host: host_id,
+        lowered: AtomicBool::new(false),
+    });
+    let state = Arc::new(ComputerState::with_observer(
+        backend.clone(),
+        Some(observer.clone()),
+    ));
+    let (ctx, _ws) = ctx_for(&dir);
+    let act = ComputerAct::new(state);
+
+    act.run(
+        &ctx,
+        json!({
+            "action": "click",
+            "x": 50,
+            "y": 50,
+            "raw_screen_coords": true,
+            "observe": false,
+        }),
+    )
+    .await
+    .unwrap();
+
+    assert!(observer.lowered.load(Ordering::Relaxed));
+    assert!(!backend
+        .recorded()
+        .contains(&RecordedAction::SendWindowToBack(host_id)));
+}
+
+#[test]
+fn retina_2x_screenshot_maps_accurately_to_logical_display_points() {
+    use crate::computer::state::CoordinateMap;
+
+    // macOS 2x Retina window at logical points (200, 120, 1200x800) produces a 2400x1600 PNG.
+    let logical_bounds = Rect {
+        x: 200,
+        y: 120,
+        width: 1200,
+        height: 800,
+    };
+    let retina_png = crate::picture::tests::png(2400, 1600);
+    let pic = crate::picture::prepare(retina_png).unwrap();
+    // 2400x1600 scales down to long edge 1568 -> 1568x1045.
+    assert_eq!(pic.width, 1568);
+    assert_eq!(pic.height, 1045);
+
+    let map = CoordinateMap::new(logical_bounds, pic.width, pic.height);
+    // Center of prepared image maps back to logical center (200 + 600, 120 + 400) = (800, 520).
+    let center = map
+        .image_to_screen(f64::from(pic.width) / 2.0, f64::from(pic.height) / 2.0)
+        .unwrap();
+    assert_eq!(center, Point { x: 800, y: 520 });
+
+    // An AX button at logical (240, 140, 80x30) projects cleanly into image coordinates and back.
+    let ax_btn = Rect {
+        x: 240,
+        y: 140,
+        width: 80,
+        height: 30,
+    };
+    let img_btn = map.screen_to_image(ax_btn);
+    let clicked = map
+        .image_to_screen(
+            f64::from(img_btn.center().x),
+            f64::from(img_btn.center().y),
+        )
+        .unwrap();
+    assert!((clicked.x - ax_btn.center().x).abs() <= 1);
+    assert!((clicked.y - ax_btn.center().y).abs() <= 1);
+}
