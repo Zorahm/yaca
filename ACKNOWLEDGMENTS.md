@@ -40,6 +40,7 @@ Yaca stands on the work of the open-source community, open protocol authors, too
 
 ## Computer Use, Browser & Platform Drivers
 
+- **[Antigravity Computer Use](https://github.com/shayann07/antigravity-computer-use)** — Conceptual inspiration for desktop automation that observes the screen and accessibility tree, then drives real applications. Yaca rewrites this approach for the Rust `yaca-core` engine and its native Windows, macOS, and Linux backends; licensed under MIT.
 - **[CUA Driver (`trycua/cua`)](https://github.com/trycua/cua)** — `cua-driver` (`cua-driver mcp`) integrated over stdio as an optional Computer Use backend for background-first desktop automation across macOS, Windows, and Linux without taking over the user's cursor.
 - **Platform Native Backends & Sandboxing** — Microsoft **WebView2** and **Windows UI Automation (`IUIAutomation`) / Direct2D** on Windows; `osascript`, `screencapture`, and `sandbox-exec` on macOS; `xdotool`, `wmctrl`, `xrandr`, `scrot`, `grim`, and `bubblewrap` (`bwrap`) on Linux.
 
